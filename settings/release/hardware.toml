@@ -499,6 +499,8 @@ pdz_fix_cutscene_cut_through = true
 pdz_fix_fx_attach_smooth_Fri27Nov = true
 pdz_fix_effects_smooth = true
 pdz_cutscene_even_steps_Sat28Nov = true
+# Effects near the camera move every frame in play too (no catch-up jump when a flame comes back into view).
+pdz_fix_fx_near_smooth_Sat28Nov = true
 # Turret mounting and ladders at the frame rate.
 pdz_fix_scripted_smooth = true
 pdz_fix_scripted_smooth_root = true

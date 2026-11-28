@@ -48,6 +48,7 @@ REXCVAR_DECLARE(bool, pdz_snd_sniper_lower);
 REXCVAR_DECLARE(bool, pdz_snd_sniper_idles);
 REXCVAR_DECLARE(bool, pdz_fix_effects_smooth);
 REXCVAR_DECLARE(bool, pdz_fix_fx_attach_smooth_Fri27Nov);
+REXCVAR_DECLARE(bool, pdz_fix_fx_near_smooth_Sat28Nov);
 REXCVAR_DECLARE(bool, pdz_fix_camera_motor_Fri27Nov);
 REXCVAR_DECLARE(double, pdz_camera_motor_hold_s);
 REXCVAR_DECLARE(bool, pdz_fix_ladder_camera_smooth);
@@ -285,13 +286,14 @@ namespace pdz::fixedsteps
     REXLOG_INFO("pdz_settings_now: pacing {} (even steps {}, VRR work {}); sound mix: pdz_snd_wall_cut {}, "
                 "pdz_snd_group_ranges {}, pdz_snd_body_fall_once {}, pdz_fix_round_door_wood {}, pdz_guard_voice_db {:.1f}; "
                 "sniper sounds set / lower / idles {} / {} / {}; cutscene effects: pdz_fix_effects_smooth {}, "
-                "pdz_fix_fx_attach_smooth_Fri27Nov {}; camera whirr {} (hold {:.3f} s); ladder camera {}; cutscene vehicles {}; "
+                "pdz_fix_fx_attach_smooth_Fri27Nov {}, near effects every frame (pdz_fix_fx_near_smooth_Sat28Nov) {}; camera whirr {} (hold {:.3f} s); ladder camera {}; cutscene vehicles {}; "
                 "turret mount {}; character hit sound {}; cutscene even steps {}; lantern fire {}; artefact menu {}",
                 REXCVAR_GET(pdz_present_pacing), REXCVAR_GET(pdz_fixed_even_steps_Sat28Nov), REXCVAR_GET(pdz_vrr_Sat28Nov),
                 REXCVAR_GET(pdz_snd_wall_cut), REXCVAR_GET(pdz_snd_group_ranges), REXCVAR_GET(pdz_snd_body_fall_once),
                 REXCVAR_GET(pdz_fix_round_door_wood), REXCVAR_GET(pdz_guard_voice_db), REXCVAR_GET(pdz_snd_sniper_set),
                 REXCVAR_GET(pdz_snd_sniper_lower), REXCVAR_GET(pdz_snd_sniper_idles), REXCVAR_GET(pdz_fix_effects_smooth),
-                REXCVAR_GET(pdz_fix_fx_attach_smooth_Fri27Nov), REXCVAR_GET(pdz_fix_camera_motor_Fri27Nov),
+                REXCVAR_GET(pdz_fix_fx_attach_smooth_Fri27Nov), REXCVAR_GET(pdz_fix_fx_near_smooth_Sat28Nov),
+                REXCVAR_GET(pdz_fix_camera_motor_Fri27Nov),
                 REXCVAR_GET(pdz_camera_motor_hold_s), REXCVAR_GET(pdz_fix_ladder_camera_smooth),
                 REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth), REXCVAR_GET(pdz_fix_scripted_smooth),
                 REXCVAR_GET(pdz_fix_character_hit_sound), REXCVAR_GET(pdz_cutscene_even_steps_Sat28Nov),

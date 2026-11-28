@@ -2,10 +2,17 @@
 // four-sided glass cube, "_trans_LanternGlass") are silent; the game never asks for a fire sound on the Mansion. Each
 // lantern's flame is one of Rare's placed emitters of the template aid_xml_emitter_level_4fire1 (the Mansion's level
 // data names it 129 times). Here each such flame plays Rare's own STOCK_TORCH_FIRE (the loop Rare plays at its placed
-// torch emitters on the multiplayer map Ruin) at the flame, within a small range (1 m: a small flame), with Rare's own
-// straight-line fade inside it. Only the nearest few play (pdz_snd_lantern_fire_max_Sat28Nov, 3).
+// torch emitters on the multiplayer map Ruin) at the flame. Only the nearest few play (pdz_snd_lantern_fire_max_Sat28Nov, 3).
+//   - Loudness (Sat 28 Nov, last fixes): full within 1 m beside the flame (pdz_snd_lantern_fire_range_m_Sat28Nov;
+//     measured from the listener, the camera, as 1 m plus the height between them: most flames sit low), then a
+//     straight fade to silence over the next 1.5 m (pdz_snd_lantern_fire_fade_m_Sat28Nov). Rare's engine has only
+//     its own straight-line fade (zero at the sound's range, +324), so the range is set to the end of our fade and
+//     the loudness is lifted inside it: every game frame the sound manager copies a sound's loudness (+332) into its
+//     group (+96), which the 3D pass multiplies in (walls_Fri20Nov.cpp), so +332 is set each frame to
+//     wanted / Rare's fade at this distance (at most pdz_snd_lantern_fire_lift_max_Sat28Nov). The send to the group
+//     keeps the start's 1.0.
 //   - Glass intact: muffled (Rare's low-pass, the amount the 3D pass's wall rule sub_821FD928 returns for the sound's
-//     group raised to pdz_snd_lantern_fire_glass_lowpass_Sat28Nov) and quieter (about -6 dB).
+//     group raised to pdz_snd_lantern_fire_glass_lowpass_Sat28Nov) and quieter (0.707 = -3 dB).
 //   - Glass shot out: a bullet whose impact is glass (the surface record's impact cue names GLASS; Rare's impact
 //     routine sub_8223F6B8, the hit data pdz_snd_hit_surface logs) within 0.5 m of a lantern's flame marks that
 //     lantern OPEN for the rest of the level: unmuffled, normal loudness.
@@ -47,12 +54,22 @@ REXCVAR_DEFINE_BOOL(pdz_snd_lantern_fire_Sat28Nov, true, "Gameplay",
                     "(within about 1 m), muffled behind the glass, clear once the glass is shot out")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_range_m_Sat28Nov, 1.0, "Gameplay",
-                      "pdz_snd_lantern_fire_Sat28Nov: the fire's range in metres (Rare's straight-line fade within it)")
+                      "pdz_snd_lantern_fire_Sat28Nov: full loudness within this many metres beside the flame (plus the "
+                      "height between the flame and the listener)")
     .range(0.3, 5.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_fade_m_Sat28Nov, 1.5, "Gameplay",
+                      "pdz_snd_lantern_fire_Sat28Nov: past the full-loudness distance, the fire fades to silence over "
+                      "this many metres (a straight fade)")
+    .range(0.2, 5.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_lift_max_Sat28Nov, 6.0, "Gameplay",
+                      "pdz_snd_lantern_fire_Sat28Nov: the most the loudness is lifted over Rare's own straight-line "
+                      "fade to give the full-then-fade curve")
+    .range(1.0, 10.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_glass_volume_Sat28Nov, 0.707, "Gameplay",
-                      "pdz_snd_lantern_fire_Sat28Nov: the loudness behind intact glass (0.707 = about -6 dB: a placed "
-                      "sound's loudness is applied twice)")
+                      "pdz_snd_lantern_fire_Sat28Nov: the loudness behind intact glass (0.707 = -3 dB)")
     .range(0.0, 1.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_glass_lowpass_Sat28Nov, 0.5, "Gameplay",
@@ -66,8 +83,9 @@ REXCVAR_DEFINE_INT32(pdz_snd_lantern_fire_max_Sat28Nov, 3, "Gameplay",
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(pdz_snd_lantern_fire_log_Sat28Nov, false, "Debug",
-                    "Log only: pdz_snd_lantern_fire_Sat28Nov's search: each new emitter template on the Mansion with the "
-                    "emitter path found in front of it (the flames are the 4fire1 ones)")
+                    "Log only: pdz_snd_lantern_fire_Sat28Nov's search (each new emitter template on the Mansion with the "
+                    "emitter path found in front of it) and, for each playing fire, its loudness each time it changes "
+                    "by a tenth (at most twice a second)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REX_EXTERN(__imp__sub_821FD928); // the 3D pass's wall rule for a sound group (r3 = the group) -> f1 the low-pass amount
@@ -79,6 +97,9 @@ namespace
   constexpr char kPath[] = "emitter\\level\\4fire1\\default.xml";
   constexpr float kOpenHitCm = 50.0f;
   constexpr int kMuffleSlots = 8;
+  // The sound's send to its group is set from +332 when it joins the group (the heard-level meter: 1.04 for a start
+  // written 1.05 on the next frame), so the loudness stays the start's 1.0 until then; the curve applies after it.
+  constexpr int64_t kJoinMs = 400;
 
   uint32_t L32(const uint8_t *base, uint32_t a)
   {
@@ -86,6 +107,13 @@ namespace
     return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
   }
   float LF(const uint8_t *base, uint32_t a) { return std::bit_cast<float>(L32(base, a)); }
+  void WF(uint8_t *base, uint32_t a, float v)
+  {
+    const uint32_t b = std::bit_cast<uint32_t>(v);
+    uint8_t *p = base + a;
+    p[0] = uint8_t(b >> 24), p[1] = uint8_t(b >> 16), p[2] = uint8_t(b >> 8), p[3] = uint8_t(b);
+  }
+  constexpr uint32_t kSoundRange = 324, kSoundVolume = 332; // a sound's range (cm) and loudness (restored_voice)
   bool Guest(uint32_t a) { return a >= 0x10000u && a < 0xF0000000u && (a & 3u) == 0; }
   int64_t NowMs()
   {
@@ -105,6 +133,9 @@ namespace
     bool sound_open = false;
     int64_t logged_ms = -100000;
     int64_t retry_ms = 0; // after a refusal: not asked again before this
+    int64_t level_ms = -100000; // the loudness log (pdz_snd_lantern_fire_log_Sat28Nov)
+    int level_tenth = -1;
+    int64_t start_ms = 0; // the loop's start: its loudness is held at 1.0 for kJoinMs (the group's send is taken then)
   };
 
   std::mutex g_mu;
@@ -116,6 +147,7 @@ namespace
   int64_t g_level_check_ms = 0;
   std::atomic<uint32_t> g_muffle[kMuffleSlots] = {}; // sound groups of the lanterns behind glass (game thread)
   std::atomic<uint32_t> g_lowpass_bits{0};
+  std::atomic<uint32_t> g_probe_em[2] = {}; // the two flames nearest the listener within 3 m (the fx probe's lines)
 
   bool IsLanternTemplate(const uint8_t *base, uint32_t tmpl)
   {
@@ -226,6 +258,28 @@ namespace pdz::lantern
                 em, x, y, z);
   }
 
+  bool NearProbe(uint32_t em)
+  {
+    return em && (g_probe_em[0].load(std::memory_order_relaxed) == em || g_probe_em[1].load(std::memory_order_relaxed) == em);
+  }
+
+  bool IsLantern(uint32_t em)
+  {
+    if (!g_level_on.load(std::memory_order_relaxed))
+    {
+      return false;
+    }
+    std::lock_guard lock(g_mu);
+    for (const Lantern &l : g_lanterns)
+    {
+      if (l.em == em)
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Rare's bullet impact (restored_sounds_r2_Tue17Nov.cpp's hook of sub_8223F6B8, before Rare's code; game thread):
   // object 0 = the level itself (the lanterns are level scenery), where = the hit place.
   void OnBulletHit(PPCContext &ctx, uint8_t *base, uint32_t object, uint32_t surface, uint32_t where)
@@ -328,23 +382,39 @@ namespace pdz::lantern
     // The range is the 1 m beside the flame plus the height between it and the listener (the camera, about a metre
     // over a standing player's feet; most flames sit low), at most 2.5 m more: started just inside it, stopped 50 cm
     // past it.
+    // full = that reach, end = full + the fade: the sound's range is the end (Rare's fade reaches zero there).
+    const float fade_cm = float(REXCVAR_GET(pdz_snd_lantern_fire_fade_m_Sat28Nov)) * 100.0f;
     std::vector<std::pair<float, size_t>> near;
-    std::vector<float> reach(g_lanterns.size(), range_cm);
+    std::vector<float> reach(g_lanterns.size(), range_cm), dist(g_lanterns.size(), -1.0f);
     for (size_t i = 0; i < g_lanterns.size(); ++i)
     {
       float where[3] = {};
       const float d = pdz::snd::ListenerCm(base, g_lanterns[i].pos, where);
+      dist[i] = d;
       if (d < 0.0f)
       {
         continue;
       }
       reach[i] = range_cm + std::clamp(std::fabs(where[1] - g_lanterns[i].pos[1]), 0.0f, 250.0f);
-      if (d < reach[i] + (g_lanterns[i].sound ? 50.0f : -5.0f))
+      if (d < reach[i] + fade_cm + (g_lanterns[i].sound ? 50.0f : -5.0f))
       {
         near.emplace_back(d, i);
       }
     }
     std::sort(near.begin(), near.end());
+    {
+      uint32_t pe[2] = {};
+      int k = 0;
+      for (const auto &[d, i] : near)
+      {
+        if (k < 2 && d < 300.0f)
+        {
+          pe[k++] = g_lanterns[i].em;
+        }
+      }
+      g_probe_em[0].store(pe[0], std::memory_order_relaxed);
+      g_probe_em[1].store(pe[1], std::memory_order_relaxed);
+    }
     std::vector<bool> keep(g_lanterns.size(), false);
     for (size_t k = 0; k < near.size() && int(k) < max_n; ++k)
     {
@@ -361,11 +431,11 @@ namespace pdz::lantern
       if (keep[i] && !l.sound && now >= l.retry_ms)
       {
         pdz::snd::Result why = pdz::snd::Result::kStarted;
-        pdz::snd::NextRangeM(reach[i] / 100.0f);
-        l.sound = pdz::snd::Start(ctx, base, kCue, l.pos,
-                                  l.open ? 1.0f : float(REXCVAR_GET(pdz_snd_lantern_fire_glass_volume_Sat28Nov)), why, 16);
+        pdz::snd::NextRangeM((reach[i] + fade_cm) / 100.0f);
+        l.sound = pdz::snd::Start(ctx, base, kCue, l.pos, 1.0f, why, 16); // (the send stays 1.0; the loudness below)
         pdz::snd::NextRangeM(0.0f);
         l.sound_open = l.open;
+        l.start_ms = now;
         if (!l.sound)
         {
           l.retry_ms = now + 500;
@@ -374,12 +444,35 @@ namespace pdz::lantern
         {
           l.logged_ms = now;
           const float d = pdz::snd::ListenerCm(base, l.pos);
-          REXLOG_INFO("pdz_snd_lantern_fire: lantern {} {}: {} at {:.2f} m from the listener (range {:.2f} m: 1 m beside the "
-                      "flame + the height to the listener), {}", l.index,
+          REXLOG_INFO("pdz_snd_lantern_fire: lantern {} {}: {} at {:.2f} m from the listener (full loudness within {:.2f} m: "
+                      "1 m beside the flame + the height to the listener; silent from {:.2f} m), {}", l.index,
                       l.sound ? "loop started" : "loop NOT started", kCue, d / 100.0f, reach[i] / 100.0f,
+                      (reach[i] + fade_cm) / 100.0f,
                       l.sound ? (l.open ? std::string("glass shot out: clear, full loudness")
                                         : std::string("behind its glass: muffled, quieter"))
                               : std::string(pdz::snd::Text(why)));
+        }
+      }
+      if (l.sound && dist[i] >= 0.0f && now - l.start_ms >= kJoinMs)
+      {
+        // wanted: 1 within full, a straight fade to 0 at end; Rare's own fade at this distance: 1 - d / range
+        const float d = dist[i], full = reach[i], end = reach[i] + fade_cm;
+        const float wanted = d <= full ? 1.0f : std::max(0.0f, (end - d) / fade_cm);
+        const float range = LF(base, l.sound + kSoundRange);
+        const float rare = range > 1.0f ? std::max(0.0f, 1.0f - d / range) : 0.0f;
+        const float lift_max = float(REXCVAR_GET(pdz_snd_lantern_fire_lift_max_Sat28Nov));
+        const float lift = rare > 0.001f ? std::min(lift_max, wanted / rare) : 0.0f;
+        const float gain = l.open ? 1.0f : float(REXCVAR_GET(pdz_snd_lantern_fire_glass_volume_Sat28Nov));
+        WF(base, l.sound + kSoundVolume, gain * lift);
+        const int tenth = int(std::lround(std::min(wanted, rare * lift) * 10.0f));
+        if (REXCVAR_GET(pdz_snd_lantern_fire_log_Sat28Nov) && tenth != l.level_tenth &&
+            (now - l.level_ms >= 500 || now < l.level_ms))
+        {
+          l.level_tenth = tenth;
+          l.level_ms = now;
+          REXLOG_INFO("pdz_snd_lantern_fire: lantern {} loudness {:.2f} of full at {:.2f} m (full within {:.2f} m, silent from "
+                      "{:.2f} m; Rare's fade {:.2f} x our lift {:.2f}, x {:.3f} for the glass: loudness +332 = {:.3f})",
+                      l.index, rare * lift, d / 100.0f, full / 100.0f, end / 100.0f, rare, lift, gain, gain * lift);
         }
       }
       if (l.sound && !l.open && muffled < kMuffleSlots)
