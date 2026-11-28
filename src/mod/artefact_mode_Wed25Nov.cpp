@@ -56,7 +56,7 @@
 #include "mp_announcer.h"
 #include "objective_bots.h"
 
-REXCVAR_DEFINE_BOOL(pdz_artefact_menu, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_artefact_menu, false, "Gameplay",
                     "Artefact Control (Wed 25 Nov test build): the multiplayer scenario list offers ARTEFACT CONTROL "
                     "on the Capture the Flag maps (with pdz_mp_cut_scenarios). Steal the other team's artefact and "
                     "hold it: your team scores while you carry it. Plain Capture the Flag is unchanged")

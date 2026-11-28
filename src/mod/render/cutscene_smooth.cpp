@@ -237,7 +237,7 @@ REXCVAR_DEFINE_BOOL(pdz_fix_cutscene_cut_through, true, "Render",
                     "speed + a small allowance). Fixes the Subway lift lunges. Needs pdz_fix_cutscene_motion_holds; "
                     "render only. Off = as on Fri 27 Nov night")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_fix_effects_smooth, false, "Render",
+REXCVAR_DEFINE_BOOL(pdz_fix_effects_smooth, true, "Render",
                     "Cutscenes (Fri 27 Nov day): the cutscene's effect emitters (jet and jetpack exhaust flames, sparks "
                     "and smoke placed by the scene) follow their animated place every frame, like the vehicles they sit "
                     "on, instead of on Rare's 30-a-second keys (their place and direction tracks are sampled with Rare's "

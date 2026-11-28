@@ -43,6 +43,10 @@ REXCVAR_DEFINE_INT32(pdz_fx_probe_frames, 0, "Debug",
 REXCVAR_DECLARE(bool, pdz_fix_effects_smooth); // cutscene_smooth.cpp
 
 REX_EXTERN(__imp__sub_82610D50);
+namespace pdz::lantern
+{
+  void OnEmitter(const uint8_t *base, uint32_t em); // lantern_fire_Sat28Nov.cpp
+}
 REX_EXTERN(__imp__sub_82613498);
 REX_EXTERN(__imp__sub_82615258);
 
@@ -155,6 +159,7 @@ REX_HOOK_RAW(sub_82613498)
 {
   const uint32_t em = ctx.r3.u32;
   __imp__sub_82613498(ctx, base);
+  pdz::lantern::OnEmitter(base, em); // Sat 28 Nov: pdz_snd_lantern_fire_Sat28Nov (the Mansion's lantern flames)
   if (!On() || !Guest(em))
     return;
   std::lock_guard lock(g_mu);

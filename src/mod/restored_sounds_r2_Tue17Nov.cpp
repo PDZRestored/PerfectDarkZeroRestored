@@ -1604,9 +1604,14 @@ namespace pdz::hitsnd
 }
 
 REXCVAR_DECLARE(bool, pdz_snd_hit_log);
+namespace pdz::lantern
+{
+  void OnBulletHit(PPCContext &ctx, uint8_t *base, uint32_t object, uint32_t surface, uint32_t where); // lantern_fire_Sat28Nov.cpp
+}
 REX_HOOK_RAW(sub_8223F6B8)
 {
   const uint32_t object = ctx.r4.u32, surface = ctx.r6.u32, where = ctx.r7.u32;
+  pdz::lantern::OnBulletHit(ctx, base, object, surface, where); // Sat 28 Nov: a lantern's glass shot out
   uint32_t hit_prev = 0;
   if (REXCVAR_GET(pdz_snd_hit_log)) // Thu 26 Nov: the per-hit log (log only)
   {

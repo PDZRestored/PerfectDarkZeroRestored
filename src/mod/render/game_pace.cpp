@@ -96,6 +96,8 @@
 namespace pdz::fixedsteps
 {
   void LogReleaseSettings(); // fixed_steps_Sat28Nov.cpp
+  double EvenStepS();         // this frame's even step (s), 0 = none
+  bool EvenStepOneFrame();    // ... and it is one frame period
 }
 
 REXCVAR_DEFINE_INT32(pdz_null_refresh_hz, 0, "Render",
@@ -120,6 +122,20 @@ REXCVAR_DEFINE_INT32(pdz_cutscene_step, 0, "Render",
                      "divided by round(rate / 60), so 60 frames/s and Rare's own timing; needs pdz_null_refresh_hz in "
                      "effect, otherwise as 2)")
     .range(0, 3)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+// Sat 28 Nov (final 1.0.3): pdz_cutscene_even_steps_Sat28Nov (on; fixed pacing only, with pdz_fixed_even_steps_Sat28Nov
+// active). The cutscene picture stepped by the real time its whole-millisecond clock moved (16 / 17 / 18 ms at 60) and
+// pdz_cutscene_audio_sync cut or lengthened single steps to follow the sound: an uneven camera pan although every
+// frame is on screen exactly as long. Now each frame's picture step is its display time (the even frame step: the
+// refreshes it is shown x the refresh period, 16.667 ms at 60, 8.333 at 120, a missed refresh adds one), and the
+// picture keeps with its sound by a slow correction of at most 0.2 ms a frame. The first frames of a cutscene, a
+// picture behind its clock (Rare's catch-up) and an error over 50 ms (a stall, a pause) keep the steps as before;
+// camera cuts, joins, holds and the end hand-over are untouched (they are not the step).
+REXCVAR_DEFINE_BOOL(pdz_cutscene_even_steps_Sat28Nov, true, "Render",
+                    "Fixed pacing only: cutscenes step by the time each frame is on screen (16.667 ms at 60, 8.333 at "
+                    "120), kept with their sound by a slow correction, so camera pans are even. Off = the cutscene's "
+                    "millisecond clock with per-frame sound corrections")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(pdz_fix_pacing, true, "Render",
@@ -402,6 +418,12 @@ namespace
   std::atomic<uint64_t> g_cs_last{0}; // picture ms << 32 | the cutscene's clock ms (one frame's pair)
   std::atomic<int64_t> g_cs_last_step_us{0}; // that frame's final step (LastCutsceneStep, pdz_cutscene_frame_dump)
   std::atomic<uint64_t> g_cs_behind{0}, g_cs_ahead{0}, g_cs_real_time{0}, g_cs_step_us{0};
+  // Sat 28 Nov (final 1.0.3): frames whose step pdz_cutscene_even_steps_Sat28Nov set, their steps' sum (us) and sum of
+  // squares (us^2), for the pdz_clock cutscene line's mean and spread
+  std::atomic<uint64_t> g_cs_even{0}, g_cs_even_us{0}, g_cs_even_sq{0};
+  std::atomic<uint64_t> g_cs_even_long{0};
+  std::atomic<uint64_t> g_cs_even_resyncs{0};                   // locked, then over 20 ms off: back to the sync
+  std::atomic<int64_t> g_cs_even_ratio_ppm{0}, g_cs_even_err_max_us{0}; // the learned rate; the largest error while locked
   std::atomic<uint32_t> g_divider{1}; // what the hook / the log thread last set (pdz_cutscene_step 3)
   // The hook's own previous frame (game thread only).
   uint32_t g_prev_this = 0, g_prev_wall = 0;
@@ -531,6 +553,7 @@ void PdzCutsceneStep(PPCRegister &f31, PPCRegister &r3, PPCRegister &r27, PPCReg
     g_cs_av_offset_max_frame.store(0, std::memory_order_relaxed);
     g_cs_av_frames.store(0, std::memory_order_relaxed);
     g_cs_av_synced.store(0, std::memory_order_relaxed);
+    g_cs_even_err_max_us.store(0, std::memory_order_relaxed);
   }
   else
   {
@@ -563,6 +586,10 @@ void PdzCutsceneStep(PPCRegister &f31, PPCRegister &r3, PPCRegister &r27, PPCReg
   // Log 272 (sound ahead of the picture): this frame reaches the screen the frames in flight later (the record
   // thread, the present queue, the latch), its sound plays on the audio output at once, so the picture leads by that
   // much more. Frame time smoothed over the cutscene's frames (pauses and stalls left out).
+  if (REXCVAR_GET(pdz_cutscene_even_steps_Sat28Nov) && pdz::pace::FixedPacing() && pdz::fixedsteps::EvenStepS() > 0.0)
+  {
+    frame_ms = pdz::fixedsteps::EvenStepS() * 1000.0; // (Sat 28 Nov: the display time, not the CPU's wobble)
+  }
   if (frame_ms > 1.0 && frame_ms < 50.0)
   {
     g_av_frame_ms = g_av_frame_ms > 0.0 ? g_av_frame_ms * 0.9 + frame_ms * 0.1 : frame_ms;
@@ -579,6 +606,59 @@ void PdzCutsceneStep(PPCRegister &f31, PPCRegister &r3, PPCRegister &r27, PPCReg
     const double reach = std::max(0.0, (sound_ms + lead_ms + kCutsceneLeadMs - double(picture)) * 0.001);
     f31.f64 = behind ? reach : std::min(f31.f64 + lead_ms * 0.001, reach);
     g_cs_av_synced.fetch_add(1, std::memory_order_relaxed);
+  }
+  // Sat 28 Nov (final 1.0.3): pdz_cutscene_even_steps_Sat28Nov (see its definition).
+  // Locked once the picture is within 2 ms of where its sound wants it (until then, and after any error over
+  // 20 ms, the per-frame sync above keeps doing it, as before).
+  static bool s_even_locked = false;
+  if (new_cutscene)
+  {
+    s_even_locked = false;
+  }
+  if (REXCVAR_GET(pdz_cutscene_even_steps_Sat28Nov) && mode == 1 && !behind && !new_cutscene && av_frame > 5 &&
+      pdz::pace::FixedPacing())
+  {
+    const double even_ms = pdz::fixedsteps::EvenStepS() * 1000.0;
+    if (even_ms > 1.0 && even_ms < 100.0)
+    {
+      // where the picture should be after this step: its sound + the lead for the frames in flight + Rare's 66 ms
+      const double target = sound_ms + lead_ms + double(kCutsceneLeadMs);
+      const double err = target - (double(picture) + even_ms);
+      if (!s_even_locked && std::fabs(target - (double(picture) + f31.f64 * 1000.0)) <= 2.0)
+      {
+        s_even_locked = true; // (the sync's own step brought it there this frame: even steps from the next one)
+      }
+      else if (s_even_locked && std::fabs(err) > 20.0)
+      {
+        s_even_locked = false;
+        g_cs_even_resyncs.fetch_add(1, std::memory_order_relaxed);
+      }
+      else if (s_even_locked)
+      {
+        // Rare's picture moves about 1.6-1.7 % less than the step it is given (Mansion intro at 60 and 120), so a
+        // slowly learned rate (the same for every frame: the steps stay even) takes the steady part, and a small
+        // proportional term (at most 0.05 ms) the rest. The rate is kept for the next cutscene.
+        static double s_ratio = 0.0165; // (the start: what the Mansion intro needed at 60 and at 120)
+        s_ratio = std::clamp(s_ratio + std::clamp(err * 0.00003, -0.0001, 0.0001), -0.03, 0.03);
+        const double step_ms = even_ms * (1.0 + s_ratio) + std::clamp(err * 0.01, -0.05, 0.05);
+        g_cs_even_ratio_ppm.store(int64_t(s_ratio * 1e6), std::memory_order_relaxed);
+        g_cs_even_err_max_us.store(std::max<int64_t>(g_cs_even_err_max_us.load(std::memory_order_relaxed),
+                                                     int64_t(std::fabs(err) * 1000.0)),
+                                   std::memory_order_relaxed);
+        f31.f64 = step_ms * 0.001;
+        const uint64_t us = uint64_t(step_ms * 1000.0 + 0.5);
+        if (pdz::fixedsteps::EvenStepOneFrame())
+        {
+          g_cs_even.fetch_add(1, std::memory_order_relaxed);
+          g_cs_even_us.fetch_add(us, std::memory_order_relaxed);
+          g_cs_even_sq.fetch_add(us * us, std::memory_order_relaxed);
+        }
+        else
+        {
+          g_cs_even_long.fetch_add(1, std::memory_order_relaxed); // a frame that missed a refresh: a longer even step
+        }
+      }
+    }
   }
   const int64_t offset_us =
       int64_t((double(picture) + f31.f64 * 1000.0 - kCutsceneLeadMs - lead_ms - sound_ms) * 1000.0);
@@ -1410,6 +1490,7 @@ namespace pdz::pace
     struct CsCounts
     {
       uint64_t calls = 0, behind = 0, ahead = 0, real_time = 0, step_us = 0;
+      uint64_t even = 0, even_us = 0, even_sq = 0, resyncs = 0, even_long = 0; // Sat 28 Nov: pdz_cutscene_even_steps_Sat28Nov
     };
 
     CsCounts ReadCsCounts()
@@ -1420,6 +1501,11 @@ namespace pdz::pace
       c.ahead = g_cs_ahead.load(std::memory_order_relaxed);
       c.real_time = g_cs_real_time.load(std::memory_order_relaxed);
       c.step_us = g_cs_step_us.load(std::memory_order_relaxed);
+      c.even = g_cs_even.load(std::memory_order_relaxed);
+      c.even_us = g_cs_even_us.load(std::memory_order_relaxed);
+      c.even_sq = g_cs_even_sq.load(std::memory_order_relaxed);
+      c.resyncs = g_cs_even_resyncs.load(std::memory_order_relaxed);
+      c.even_long = g_cs_even_long.load(std::memory_order_relaxed);
       return c;
     }
 
@@ -1558,6 +1644,12 @@ namespace pdz::pace
       const uint64_t behind = s.c1.behind - s.c0.behind, ahead = s.c1.ahead - s.c0.ahead;
       const uint64_t real_time = s.c1.real_time - s.c0.real_time;
       const double step_ms = frames ? double(s.c1.step_us - s.c0.step_us) / 1000.0 / double(frames) : 0.0;
+      // Sat 28 Nov: the even steps' mean and spread (standard deviation), ms
+      const uint64_t even_n = s.c1.even - s.c0.even;
+      const double even_mean_ms = even_n ? double(s.c1.even_us - s.c0.even_us) / double(even_n) / 1000.0 : 0.0;
+      const double even_sd_ms =
+          even_n ? std::sqrt(std::max(0.0, double(s.c1.even_sq - s.c0.even_sq) / double(even_n) / 1e6 - even_mean_ms * even_mean_ms))
+                 : 0.0;
       if (wall_s >= kSegmentTotalS)
       {
         ++g.segments_counted;
@@ -1582,6 +1674,8 @@ namespace pdz::pace
       REXLOG_INFO("pdz_clock: cutscene {:08X} ({}): the picture moved {:.3f} s in {:.3f} s of wall clock (QPC): ratio "
                   "{:.4f}; its own clock {:.3f} s (ratio {:.4f}); {} frames ({:.1f}/s): behind its clock {} (catch-up "
                   "step), not behind {} ({} with the real-time step, the rest Rare's 1/60 s); mean step {:.2f} ms; "
+                  "even steps {} of the frames (one frame period; {} longer, missed refreshes): mean {:.3f} ms, spread {:.3f} ms, picture rate {:+.2f} %, largest picture / sound "
+                  "error while even {:.1f} ms, re-synced {} times (pdz_cutscene_even_steps_Sat28Nov {}); "
                   "pdz_cutscene_step: {} | picture / sound: offset {:+.1f} ms at the end, largest {:+.1f} ms at "
                   "frame {} of {} (the picture's time - 66 ms - the lead - its sound's, after the first 5 frames; + = picture ahead); "
                   "lead for the frames in flight {:.1f} ms ({} frames, pdz_cutscene_av_latency_ms {}, pacing {}); the cutscene's ms "
@@ -1589,7 +1683,10 @@ namespace pdz::pace
                   "ms behind real time (audio output underruns), {} frames set by the sound (pdz_cutscene_audio_sync "
                   "{}); audio output clock {:.3f} s in the same span (ratio {:.4f}){}",
                   s.player, why, picture_s, wall_s, picture_s / wall_s, clock_s, clock_s / wall_s, frames,
-                  double(frames) / wall_s, behind, ahead, real_time, step_ms, StepName(StepMode()), offset_ms,
+                  double(frames) / wall_s, behind, ahead, real_time, step_ms, even_n, s.c1.even_long - s.c0.even_long, even_mean_ms, even_sd_ms,
+                  double(g_cs_even_ratio_ppm.load(std::memory_order_relaxed)) / 1e4,
+                  double(g_cs_even_err_max_us.load(std::memory_order_relaxed)) / 1000.0, s.c1.resyncs - s.c0.resyncs,
+                  REXCVAR_GET(pdz_cutscene_even_steps_Sat28Nov) ? "on" : "off", StepName(StepMode()), offset_ms,
                   offset_max_ms, max_frame, av_frames,
                   double(g_cs_av_lead_us.load(std::memory_order_relaxed)) / 1000.0, g_frames_in_flight,
                   REXCVAR_GET(pdz_cutscene_av_latency_ms), PacingName(), clock_lead_ms, underrun_ms, g_cs_av_synced.load(std::memory_order_relaxed),

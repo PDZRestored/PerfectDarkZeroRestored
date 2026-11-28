@@ -56,6 +56,9 @@ REXCVAR_DECLARE(bool, pdz_fix_scripted_smooth);
 REXCVAR_DECLARE(bool, pdz_fix_character_hit_sound);
 REXCVAR_DECLARE(std::string, pdz_present_pacing);
 REXCVAR_DECLARE(bool, pdz_vrr_Sat28Nov);
+REXCVAR_DECLARE(bool, pdz_cutscene_even_steps_Sat28Nov);
+REXCVAR_DECLARE(bool, pdz_snd_lantern_fire_Sat28Nov);
+REXCVAR_DECLARE(bool, pdz_artefact_menu);
 
 REXCVAR_DEFINE_BOOL(pdz_fixed_even_steps_Sat28Nov, true, "Render",
                     "Fixed pacing (pdz_present_pacing fixed) only: each game frame steps by the time it is shown on the "
@@ -118,6 +121,8 @@ namespace
   }
 
   // Game thread only.
+  double g_last_even_s = 0.0; // this frame's even step (s), 0 = Rare's step or not active (EvenStepS)
+  bool g_last_one_frame = false; // ... and it is one frame period (the frame missed no refresh)
   bool g_synced = false;
   uint32_t g_given = 0;        // guest vblank ticks given to game time so far (wraps with the counter)
   double g_tick_s = 0.0;       // the tick period in use (nominal, then measured)
@@ -182,6 +187,7 @@ namespace pdz::fixedsteps
       }
       g_win_ns0 = now;
     }
+    g_last_even_s = 0.0;
     if (!active)
     {
       if (g_was_active)
@@ -237,6 +243,7 @@ namespace pdz::fixedsteps
       g_given += uint32_t(k);
       step = float(double(k) * g_tick_s);
       rare_kept = false;
+      g_last_one_frame = k == int64_t(per_frame);
       const int64_t frames = (k + per_frame / 2) / per_frame; // in frame periods, for the log
       ++g_win_k[std::clamp<int64_t>(frames, 1, 4) - 1];
     }
@@ -250,6 +257,7 @@ namespace pdz::fixedsteps
       const uint32_t idx = (uint32_t(Load32(base, kVblank + 8) >> 16) + 14u) % 15u;
       StoreF(base, kVblank + 12 + 4 * idx, step);
       ctx.f1.f64 = double(step);
+      g_last_even_s = double(step);
     }
     else
     {
@@ -266,6 +274,11 @@ namespace pdz::fixedsteps
     }
   }
 
+  // Sat 28 Nov (final 1.0.3): this frame's even step in s (the refreshes it is shown x the refresh period), 0 when
+  // the frame kept Rare's step or the switch is not active. Read by the cutscene step (game_pace.cpp), same frame.
+  double EvenStepS() { return g_last_even_s; }
+  bool EvenStepOneFrame() { return g_last_even_s > 0.0 && g_last_one_frame; }
+
   // At startup (game_pace.cpp ChooseAtStartup): one line with the settings the 1.0.3 release defaults set, as read.
   void LogReleaseSettings()
   {
@@ -273,7 +286,7 @@ namespace pdz::fixedsteps
                 "pdz_snd_group_ranges {}, pdz_snd_body_fall_once {}, pdz_fix_round_door_wood {}, pdz_guard_voice_db {:.1f}; "
                 "sniper sounds set / lower / idles {} / {} / {}; cutscene effects: pdz_fix_effects_smooth {}, "
                 "pdz_fix_fx_attach_smooth_Fri27Nov {}; camera whirr {} (hold {:.3f} s); ladder camera {}; cutscene vehicles {}; "
-                "turret mount {}; character hit sound {}",
+                "turret mount {}; character hit sound {}; cutscene even steps {}; lantern fire {}; artefact menu {}",
                 REXCVAR_GET(pdz_present_pacing), REXCVAR_GET(pdz_fixed_even_steps_Sat28Nov), REXCVAR_GET(pdz_vrr_Sat28Nov),
                 REXCVAR_GET(pdz_snd_wall_cut), REXCVAR_GET(pdz_snd_group_ranges), REXCVAR_GET(pdz_snd_body_fall_once),
                 REXCVAR_GET(pdz_fix_round_door_wood), REXCVAR_GET(pdz_guard_voice_db), REXCVAR_GET(pdz_snd_sniper_set),
@@ -281,6 +294,7 @@ namespace pdz::fixedsteps
                 REXCVAR_GET(pdz_fix_fx_attach_smooth_Fri27Nov), REXCVAR_GET(pdz_fix_camera_motor_Fri27Nov),
                 REXCVAR_GET(pdz_camera_motor_hold_s), REXCVAR_GET(pdz_fix_ladder_camera_smooth),
                 REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth), REXCVAR_GET(pdz_fix_scripted_smooth),
-                REXCVAR_GET(pdz_fix_character_hit_sound));
+                REXCVAR_GET(pdz_fix_character_hit_sound), REXCVAR_GET(pdz_cutscene_even_steps_Sat28Nov),
+                REXCVAR_GET(pdz_snd_lantern_fire_Sat28Nov), REXCVAR_GET(pdz_artefact_menu));
   }
 } // namespace pdz::fixedsteps

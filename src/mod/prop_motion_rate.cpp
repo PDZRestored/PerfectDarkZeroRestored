@@ -578,6 +578,10 @@ namespace pdz::camlog
 {
   void Tick(PPCContext &ctx, uint8_t *base); // camera_log_Wed25Nov.cpp
 }
+namespace pdz::lantern
+{
+  void Frame(PPCContext &ctx, uint8_t *base); // lantern_fire_Sat28Nov.cpp
+}
 
 // The physics manager's update: after Havok's step, log the registered props.
 REX_HOOK_RAW(sub_824E8BC8)
@@ -591,6 +595,7 @@ REX_HOOK_RAW(sub_824E8BC8)
   { pdz::spike::Scope s("walls"); pdz::walls::Tick(ctx, base); }           // Fri 20 Nov: pdz_snd_wall_cut
   { pdz::spike::Scope s("by model"); bymodel_sounds::Tick(ctx, base); }    // pdz_snd_fusebox_hum
   { pdz::spike::Scope s("anim sounds rolls"); pdz::animsnd::Tick(ctx, base); } // Wed 25 Nov: animation sounds, motors, rolls
+  { pdz::spike::Scope s("lantern fire"); pdz::lantern::Frame(ctx, base); } // Sat 28 Nov: pdz_snd_lantern_fire_Sat28Nov
   { pdz::spike::Scope s("camera log"); pdz::camlog::Tick(ctx, base); }     // Wed 25 Nov: pdz_camera_frame_log (log only)
   const double dt = ctx.f1.f64;
   __imp__sub_824E8BC8(ctx, base);

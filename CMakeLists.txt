@@ -125,6 +125,7 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/fx_probe_Fri27Nov.cpp
     src/mod/render/step_log_Fri27Nov.cpp
     src/mod/render/fixed_steps_Sat28Nov.cpp
+    src/mod/lantern_fire_Sat28Nov.cpp
     src/mod/camera_motor_Fri27Nov.cpp
     src/mod/camera_log_Wed25Nov.cpp
     src/mod/hit_sound_Thu26Nov.cpp

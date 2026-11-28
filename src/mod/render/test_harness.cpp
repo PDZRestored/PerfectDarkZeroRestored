@@ -392,7 +392,19 @@ namespace pdz::test
         else if (cmd == "cvar" && p == 0)
         {
           Script::CvarSet c;
-          ok = bool(ls >> c.t >> c.name >> c.value);
+          // Sat 28 Nov: the value is the rest of the line (a value with spaces in double quotes, e.g. pdz_test_warp)
+          ok = bool(ls >> c.t >> c.name);
+          if (ok)
+          {
+            std::getline(ls, c.value);
+            const size_t a = c.value.find_first_not_of(" \t"), b = c.value.find_last_not_of(" \t\r");
+            c.value = a == std::string::npos ? std::string() : c.value.substr(a, b - a + 1);
+            if (c.value.size() >= 2 && c.value.front() == '"' && c.value.back() == '"')
+            {
+              c.value = c.value.substr(1, c.value.size() - 2);
+            }
+            ok = !c.value.empty();
+          }
           if (ok) s.cvars.push_back(c);
         }
         else if (cmd == "signin" && p == 1)

@@ -488,7 +488,8 @@ pdz_vrr_Sat28Nov = true
 pdz_vrr_frame_floor_Sat28Nov = true
 pdz_vrr_mouse_clock_Sat28Nov = true
 # Cutscenes at the frame rate: camera, characters, vehicles, the block joins, motion holds, objects through cuts;
-# effects on their objects (the flames). The older effects smoothing stays off (it fights the flames).
+# effects on their objects and moved at the frame rate (the flames, in cutscenes and in play). In fixed pacing each
+# cutscene frame steps by the time it is on screen.
 pdz_fix_cutscene_camera_smooth = true
 pdz_fix_cutscene_characters_smooth = true
 pdz_fix_cutscene_vehicles_smooth = true
@@ -496,7 +497,8 @@ pdz_fix_cutscene_joins = true
 pdz_fix_cutscene_motion_holds = true
 pdz_fix_cutscene_cut_through = true
 pdz_fix_fx_attach_smooth_Fri27Nov = true
-pdz_fix_effects_smooth = false
+pdz_fix_effects_smooth = true
+pdz_cutscene_even_steps_Sat28Nov = true
 # Turret mounting and ladders at the frame rate.
 pdz_fix_scripted_smooth = true
 pdz_fix_scripted_smooth_root = true
@@ -513,6 +515,7 @@ pdz_snd_laptop_idle = true
 pdz_snd_weapon_case = true
 pdz_fix_camera_motor_Fri27Nov = true
 pdz_camera_motor_hold_s = 0.067
+pdz_snd_lantern_fire_Sat28Nov = true
 # The original's sound mix (as on the Xbox 360).
 pdz_snd_wall_cut = false
 pdz_snd_group_ranges = false
@@ -522,6 +525,8 @@ pdz_guard_voice_db = 0.0
 pdz_snd_sniper_set = false
 pdz_snd_sniper_lower = false
 pdz_snd_sniper_idles = false
+# Not in this release: Artefact Control (unfinished).
+pdz_artefact_menu = false
 # Diagnostics off.
 pdz_counterop_p2_unheard_log = false
 pdz_counterop_pvp_log = false
