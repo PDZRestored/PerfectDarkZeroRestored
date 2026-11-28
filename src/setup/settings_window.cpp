@@ -410,9 +410,10 @@ namespace pdz::settings_ui
 
     // The VSync / VRR choices' help lines: On (pdz_present_pacing fixed), VRR (vrr), Off (vsync off).
     constexpr const wchar_t *kVsyncHelp[3] = {
-        L"Locked to your screen's refresh: smooth at 60 and 120 Hz. On a 144 / 165 Hz screen without VRR this runs at "
-        L"72 fps; use VRR there if your screen and driver have it.",
-        L"Only if G-Sync or FreeSync is switched on in your graphics driver for this display. Otherwise choose On.",
+        L"Recommended. Locked to your screen's refresh: smooth at 60 and 120 Hz. On a 144 / 165 Hz screen without VRR "
+        L"this runs at 72 fps; use VRR there if your screen and driver have it.",
+        L"Only if G-Sync or FreeSync really works for this display (switched on in the graphics driver and the TV). If "
+        L"it doesn't, frames repeat a few times a second and the picture skips: choose On.",
         L"Off can cause tearing and judder. Only turn it off for testing.",
     };
 

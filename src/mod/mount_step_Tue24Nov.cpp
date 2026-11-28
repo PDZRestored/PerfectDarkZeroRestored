@@ -90,9 +90,18 @@ namespace
   }
 } // namespace
 
+namespace pdz::sscan
+{
+  void OnRootMotion(PPCContext &ctx, uint8_t *base, uint32_t mover, uint32_t controller, uint32_t layer_index); // (Thu 26 Nov, log only)
+}
+namespace pdz::skel
+{
+  void OnAnimatedMove(const uint8_t *base, uint32_t anim); // skeleton_smooth_Thu26Nov.cpp
+}
 REX_HOOK_RAW(sub_821EA010)
 {
   const uint32_t out_t = ctx.r4.u32, out_q = ctx.r5.u32, lr = uint32_t(ctx.lr);
+  const uint32_t controller = ctx.r3.u32, layer_index = ctx.r6.u32 & 0xFFu;
   __imp__sub_821EA010(ctx, base);
   uint32_t mover = 0;
   float dt = 0.0f;
@@ -101,6 +110,8 @@ REX_HOOK_RAW(sub_821EA010)
   {
     return;
   }
+  pdz::sscan::OnRootMotion(ctx, base, mover, controller, layer_index);
+  pdz::skel::OnAnimatedMove(base, controller);
   Pool *p = nullptr;
   for (Pool &c : g_pool)
   {

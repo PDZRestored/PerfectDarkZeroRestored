@@ -141,7 +141,7 @@ REXCVAR_DEFINE_BOOL(pdz_native_pso_warmup_wait, false, "Render",
                     "threads while the intros and the front end play (pdz_native_pso_level_wait_ms covers a level "
                     "started before it is done)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
-REXCVAR_DEFINE_BOOL(pdz_native_first_use_log, true, "Render",
+REXCVAR_DEFINE_BOOL(pdz_native_first_use_log, false, "Render",
                     "Native renderer: log what is still made at a draw's first use, with its cost in ms: PSOs not ready "
                     "from the warm-up (driver compile, pipeline library load, or a wait for the warm-up), VS bindings "
                     "and pixel shaders resolved (file load, co-issue / variant patch, compile) and shader variants "

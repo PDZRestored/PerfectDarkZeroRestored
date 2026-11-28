@@ -70,6 +70,13 @@
 #include "mp_announcer.h"
 #include "objective_bots.h"
 #include "bot_watch.h"
+namespace pdz::artefact // artefact_mode_Wed25Nov.cpp
+{
+  bool MenuOn();
+  void MatchStart(bool chosen);
+  uint32_t CueName(PPCContext &ctx, uint8_t *base, uint32_t name);
+  bool RefuseFlagDraw(uint8_t *base, uint32_t character, uint32_t item);
+}
 
 #include <algorithm>
 #include <array>
@@ -147,11 +154,13 @@ namespace
   constexpr int32_t kCaptureTheFlag = 2;
   constexpr int32_t kPlantTheFlag = 3;
   constexpr int32_t kProtection = 5;
+  constexpr int32_t kArtefact = 6; // Wed 25 Nov: ARTEFACT CONTROL (artefact_mode_Wed25Nov.cpp), CTF at match start
   constexpr int32_t kDuel = 4;                     // DarkOps
   constexpr int32_t kSabotage = 3;                 // DarkOps
   constexpr const char *kPlantTheFlagName = "PLANT THE FLAG";
   constexpr const char *kProtectionName = "PROTECTION";
   constexpr const char *kDuelName = "DUEL";
+  constexpr const char *kArtefactName = "ARTEFACT CONTROL";
 
   // Level names in the image (sub_823BB108 turns one into a LEVEL value).
   constexpr uint32_t kLevelSubway = 0x82090EAC;
@@ -301,6 +310,10 @@ namespace
     {
       add(kPlantTheFlag);
       add(kProtection);
+      if (pdz::artefact::MenuOn())
+      {
+        add(kArtefact);
+      }
     }
     else if (REXCVAR_GET(pdz_mp_cut_scenarios_duel))
     {
@@ -389,17 +402,26 @@ namespace cut_scenarios
     {
       return "Protect your hacker while they hack the live terminal. Stop the enemy hacker doing the same.";
     }
+    if (value == kArtefact)
+    {
+      return "Steal the other team's artefact and hold on to it: your team scores while you carry it. Your own artefact "
+             "can't be carried: touch it to send it home.";
+    }
     return nullptr;
   }
 
   const char *ScenarioName(int32_t value)
   {
-    return value == kPlantTheFlag ? kPlantTheFlagName : value == kProtection ? kProtectionName : nullptr;
+    return value == kPlantTheFlag ? kPlantTheFlagName : value == kProtection ? kProtectionName
+           : value == kArtefact      ? kArtefactName
+                                     : nullptr;
   }
 
   const char *ScenarioTitle(int32_t value)
   {
-    return value == kPlantTheFlag ? "PLANT\nTHE FLAG" : value == kProtection ? "PROTECTION" : nullptr;
+    return value == kPlantTheFlag ? "PLANT\nTHE FLAG" : value == kProtection ? "PROTECTION"
+           : value == kArtefact      ? "ARTEFACT\nCONTROL"
+                                     : nullptr;
   }
 
   uint32_t ValueText(uint8_t *base, uint32_t id, uint32_t value)
@@ -421,6 +443,10 @@ namespace cut_scenarios
     else if (id == kOptionScenario && int32_t(value) == kProtection)
     {
       name = kProtectionName;
+    }
+    else if (id == kOptionScenario && int32_t(value) == kArtefact && pdz::artefact::MenuOn())
+    {
+      name = kArtefactName;
     }
     else if (id == kOptionDarkOpsScenario && int32_t(value) == kDuel)
     {
@@ -458,7 +484,7 @@ namespace cut_scenarios
   {
     constexpr uint32_t kPanelSwitchRead = 0x823FFC38;
     if (lr == kPanelSwitchRead && id == kOptionScenario && Enabled() &&
-        (int32_t(value) == kPlantTheFlag || int32_t(value) == kProtection))
+        (int32_t(value) == kPlantTheFlag || int32_t(value) == kProtection || int32_t(value) == kArtefact))
     {
       return uint32_t(kCaptureTheFlag);
     }
@@ -663,6 +689,7 @@ REX_HOOK_RAW(sub_82202D20)
   ctx.r4.u64 = lab_stealth::CueName(base, ctx.r4.u32); // Laboratory: the lamp-out comment
   ctx.r4.u64 = lab_grate_sound::CueName(ctx, base, ctx.r4.u32); // Laboratory: a vent grate's fall sound
   ctx.r4.u64 = bymodel_sounds::CueName(ctx, base, ctx.r4.u32); // metal doors, swivel chairs (by model)
+  ctx.r4.u64 = pdz::artefact::CueName(ctx, base, ctx.r4.u32); // Wed 25 Nov: Artefact Control's lines
   ctx.r4.u64 = mp_announcer::CueName(ctx, base, ctx.r4.u32);
   ctx.r4.u64 = PdzProtectionCueName(base, ctx.r4.u32);
   if (Log())
@@ -2214,7 +2241,8 @@ REX_HOOK_RAW(sub_824CC738)
   const uint8_t wanted = uint8_t(ctx.r4.u32);
   const uint32_t settings = Enabled() ? Load32(base, kMatchSettings) : 0;
   const bool ours = IsGuestPointer(settings) &&
-                    ((value == settings + kScenarioValue && wanted == kProtection) ||
+                    ((value == settings + kScenarioValue && (wanted == kProtection ||
+                                                             (wanted == kArtefact && pdz::artefact::MenuOn()))) ||
                      (value == settings + kDarkOpsScenarioValue && wanted == kDuel &&
                       REXCVAR_GET(pdz_mp_cut_scenarios_duel)));
   const uint32_t range = ours ? Load32(base, value + 20) : 0;
@@ -2480,6 +2508,11 @@ REX_HOOK_RAW(sub_824F83B8)
 {
   const uint32_t switcher = ctx.r3.u32;
   const uint32_t weapon = ctx.r4.u32;
+  if (IsGuestPointer(switcher) && pdz::artefact::RefuseFlagDraw(base, Load32(base, switcher + 76), weapon))
+  {
+    ctx.r3.u64 = 0; // Wed 25 Nov: an armed Artefact carrier never draws the artefact
+    return;
+  }
   if (IsGuestPointer(switcher) && NoWeapons(Load32(base, switcher + 76)) && IsGuestPointer(weapon) &&
       Load32(base, weapon + kWeaponType) != kItemDataThief && (ProtectionMatch(base) || PdzDuelMatch(base)))
   {
@@ -2577,6 +2610,11 @@ REX_HOOK_RAW(sub_8254BA98)
 {
   const uint32_t character = ctx.r3.u32;
   const uint32_t weapon = ctx.r4.u32;
+  if (pdz::artefact::RefuseFlagDraw(base, character, weapon))
+  {
+    ctx.r3.u64 = 0; // Wed 25 Nov: an armed Artefact carrier never takes the artefact in hand
+    return;
+  }
   if (NoWeapons(character) && IsGuestPointer(weapon) && Load32(base, weapon + kWeaponType) != kItemDataThief &&
       (ProtectionMatch(base) || PdzDuelMatch(base))) // Duel: the bracket's holstered winners
   {
@@ -3451,7 +3489,7 @@ namespace
   constexpr uint32_t kSabotageLevelIds[] = {0x00, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0C, 0x0D, 0x0F, 0x10};
 
   const char *const kDeathmatchNames[] = {"Killcount",         "Team Killcount", "Capture the Flag",
-                                          "Plant the Flag",    "Territorial Gains", "Protection"};
+                                          "Plant the Flag",    "Territorial Gains", "Protection", "Artefact Control"};
   const char *const kDarkOpsNames[] = {"Eradication", "Onslaught", "Infection", "Sabotage", "Duel"};
 
   // The chosen scenario: option kOptionScenario / kOptionDarkOpsScenario and
@@ -3464,7 +3502,7 @@ namespace
 
   std::string ChoiceName(const Choice &choice)
   {
-    if (choice.option == kOptionScenario && choice.scenario >= 0 && choice.scenario < 6)
+    if (choice.option == kOptionScenario && choice.scenario >= 0 && choice.scenario < 7)
     {
       return kDeathmatchNames[choice.scenario];
     }
@@ -3631,7 +3669,7 @@ namespace
       }
     }
     // Plant the Flag: Rare's rule for Capture the Flag (flag bases).
-    const int32_t value = deathmatch && scenario == kPlantTheFlag ? kCaptureTheFlag : scenario;
+    const int32_t value = deathmatch && (scenario == kPlantTheFlag || scenario == kArtefact) ? kCaptureTheFlag : scenario;
     // Rare's list chooser (823BA444 / 823BA5C0): Facility / Ruin get the
     // small list.
     const bool small =
@@ -4126,6 +4164,35 @@ REX_HOOK_RAW(sub_82432678)
   ApplyDefaultBots(saved, base, "match start");
   PdzTestMpSetupMatchStart(saved, base, false);
   PdzDuelClampPlayers(saved, base);
+  {
+    // Wed 25 Nov: ARTEFACT CONTROL is Rare's Capture the Flag with the Artefact rules (artefact_mode_Wed25Nov.cpp):
+    // the scenario option becomes Capture the Flag before the match start's pass reads it.
+    const bool artefact = Enabled() && pdz::artefact::MenuOn() && Call(saved, base, __imp__sub_823B8340, kOptionMode) == 0 &&
+                          Call(saved, base, __imp__sub_823B8340, kOptionScenario) == kArtefact;
+    if (artefact)
+    {
+      // The points limit: Rare's option 2 picks its object by mode / scenario (823B8340 case 2: CTF +820, Deathmatch
+      // +708), so with the scenario at 6 the setup screen's limit went to +708. Read it before the switch and give it
+      // to Capture the Flag's limit after it (the CTF limit keeps that value afterwards; logged).
+      const int32_t limit = Call(saved, base, __imp__sub_823B8340, 2);
+      Call(saved, base, __imp__sub_823B8AD8, kOptionScenario, uint32_t(kCaptureTheFlag));
+      const int32_t ctf_was = Call(saved, base, __imp__sub_823B8340, 2);
+      if (limit > 0 && limit != ctf_was)
+      {
+        Call(saved, base, __imp__sub_823B8AD8, 2, uint32_t(limit));
+      }
+      pdz::artefact::MatchStart(artefact);
+      REXLOG_INFO("pdz_artefact: points limit: {} from the setup screen (Rare's option 2 with the scenario at 6); Capture "
+                  "the Flag's own limit was {}, now {}{}; team count (option 4) {}",
+                  limit, ctf_was, Call(saved, base, __imp__sub_823B8340, 2),
+                  Call(saved, base, __imp__sub_823B8340, 2) == limit ? "" : " (Rare's range refused the setup value)",
+                  Call(saved, base, __imp__sub_823B8340, 4));
+    }
+    else
+    {
+      pdz::artefact::MatchStart(false);
+    }
+  }
   if (PdzInfectionChosen(saved, base) && !PdzInfection32()) // log 097: the options, not last match's settings
   {
     const int32_t bots = Call(saved, base, __imp__sub_823B8340, kOptionBotCount);

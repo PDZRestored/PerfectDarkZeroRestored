@@ -30,7 +30,7 @@
 
 uint32_t PdzCounterOpAgent(); // counter_op.cpp: the agent's character while a counter-op game runs, else 0
 
-REXCVAR_DEFINE_BOOL(pdz_counterop_regen_log, true, "Testing",
+REXCVAR_DEFINE_BOOL(pdz_counterop_regen_log, false, "Testing",
                     "Counter-Operative: log the agent's health regeneration (log only): a line at each level start with "
                     "the game's rule at that difficulty, then each regen step and each fall of her regen cap (at most "
                     "40 lines a level)")

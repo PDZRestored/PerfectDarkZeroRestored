@@ -52,7 +52,7 @@ REXCVAR_DEFINE_BOOL(pdz_counterop_p2_unheard, true, "Gameplay",
                     "his shots, steps, grenades, blasts and near misses are not heard, and bystanders do not take "
                     "him for an enemy. Off = round 9 (his gunfire alerts them)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_counterop_p2_unheard_log, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_counterop_p2_unheard_log, false, "Gameplay",
                     "Counter-Operative: log what was kept from the guards (the first of each kind, then a count "
                     "every 10 s)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

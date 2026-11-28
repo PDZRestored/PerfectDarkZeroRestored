@@ -45,7 +45,11 @@
 #include "guest_readable_Sat21Nov.h" // Sat 21 Nov: pdz_fix_readable_cache
 
 REXCVAR_DECLARE(bool, pdz_restored_sounds);
-REXCVAR_DEFINE_BOOL(pdz_snd_wall_cut, true, "Gameplay",
+namespace pdz::rocket_listener
+{
+  uint32_t SteeredRocket(); // rocket_sound_log_Tue24Nov.cpp: the guided rocket heard from (pdz_fix_rocket_listener), or 0
+}
+REXCVAR_DEFINE_BOOL(pdz_snd_wall_cut, false, "Gameplay",
                     "Restored sound (Fri 20 Nov, to try by ear): each wall or floor between a sound and the player "
                     "makes it a quarter quieter (never below 40 %), on top of the game's own muffling. Not for the "
                     "player's own sounds, radio voices, music, the HUD or the background. Needs pdz_restored_sounds")
@@ -100,8 +104,13 @@ REXCVAR_DEFINE_INT32(pdz_snd_wall_cut_inside_walls, 3, "Gameplay",
                      "more walls. 0 = off")
     .range(0, 6)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_snd_wall_cut_log, true, "Debug",
+REXCVAR_DEFINE_BOOL(pdz_snd_wall_cut_log, false, "Debug",
                     "Log only: every 30 s a 'pdz_snd_wall_cut:' line (groups cut, wall counts made, their cost)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_snd_cutscene_sound_log, false, "Debug",
+                    "Log only (Fri 27 Nov): every 100 ms, each playing cutscene sound (names with CUTSCENE, INTROCUT, "
+                    "OUTROCUT or _SFX_): its kind and flags (placed or not), its place, the listener's place and distance, "
+                    "Rare's loudness for it, and the wall cut applied (walls counted, factor)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REX_EXTERN(__imp__sub_8275E708); // the 3D pass's X3DAudio step (f2 = the group's loudness; r31 = the group in the caller)
@@ -388,9 +397,72 @@ namespace pdz::walls
                        now, st, sy % 100, sy / 100, Factor(now), m20, m40, m60, enclosed(src), enclosed(ears));
   }
 
+  // Fri 27 Nov (pdz_snd_cutscene_sound_log): the cutscene sounds as the 3D pass and the wall cut see them.
+  int64_t g_cs_trace_ms = 0;
+  uint32_t g_cs_trace_lines = 0;
+  void CutsceneSoundTrace(const uint8_t *base)
+  {
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now < g_cs_trace_ms || g_cs_trace_lines > 6000)
+      return;
+    g_cs_trace_ms = now + 100;
+    const uint32_t array = Load32(base, kPool + 20);
+    if (!Guest(array) || !pdz::guestmem::Ok(base, array, kPoolSize * kStride))
+      return;
+    std::array<bool, kPoolSize> free{};
+    for (uint32_t f = Load32(base, kPool + 4), n = 0; Guest(f) && n <= uint32_t(kPoolSize); ++n, f = Load32(base, f))
+    {
+      const uint32_t i = (f - array) / kStride;
+      if (f < array || i >= uint32_t(kPoolSize) || (f - array) % kStride)
+        break;
+      free[i] = true;
+    }
+    for (int i = 0; i < kPoolSize; ++i)
+    {
+      if (free[size_t(i)])
+        continue;
+      const uint32_t snd = array + uint32_t(i) * kStride;
+      const char *name = reinterpret_cast<const char *>(base + snd + 52);
+      const std::string n(name, strnlen(name, 96));
+      if (n.find("CUTSCENE") == std::string::npos && n.find("INTROCUT") == std::string::npos &&
+          n.find("OUTROCUT") == std::string::npos && n.find("_SFX_") == std::string::npos)
+        continue;
+      const uint32_t flags = Load32(base, snd + 336), state = Load32(base, snd + 340), kind = Load32(base, snd + 312) & 63u;
+      const uint32_t link = Load32(base, snd);
+      const uint32_t group = Guest(link) && pdz::guestmem::Ok(base, link, 16) ? Load32(base, link + 12) : 0;
+      std::string where = "no group";
+      if (Guest(group) && pdz::guestmem::Ok(base, group, kGroupPlace + 12) && pdz::guestmem::Ok(base, group, 100))
+      {
+        const uint32_t li = Load32(base, group + kGroupListener);
+        const uint32_t listener = Load32(base, kListeners + 4 * (li < 6 ? li : 0));
+        const float src[3] = {LoadF(base, group + kGroupPlace), LoadF(base, group + kGroupPlace + 4), LoadF(base, group + kGroupPlace + 8)};
+        float ears[3] = {};
+        if (Guest(listener) && pdz::guestmem::Ok(base, listener, 140))
+          for (int j = 0; j < 3; ++j)
+            ears[j] = LoadF(base, listener + 128 + 4 * j);
+        const float dx = src[0] - ears[0], dy = src[1] - ears[1], dz = src[2] - ears[2];
+        const Slot *slot = Find(group);
+        where = fmt::format("group {:08X} at ({:.0f} {:.0f} {:.0f}), listener {} at ({:.0f} {:.0f} {:.0f}), {:.1f} m; Rare's loudness "
+                            "{:.3f} (group +96); wall cut {}",
+                            group, src[0], src[1], src[2], li, ears[0], ears[1], ears[2],
+                            std::sqrt(dx * dx + dy * dy + dz * dz) / 100.0f, LoadF(base, group + 96),
+                            slot ? fmt::format("{} walls, factor {:.2f} (target {:.2f}){}", slot->walls,
+                                               slot->applied.load(std::memory_order_relaxed), slot->target,
+                                               g_keep.count(group) ? ", kept (never cut)" : "")
+                                 : std::string("none (not a cut group)"));
+      }
+      ++g_cs_trace_lines;
+      REXLOG_INFO("pdz_snd_cutscene_sound: {} kind {} flags {:08X} ({}) state {} loudness {:.3f} (sound +332) | {}",
+                  n.size() > 15 ? n.substr(15) : n, kind, flags, (flags & 0x10u) ? "placed in the world: 3D pass" : "not placed",
+                  state, LoadF(base, snd + 332), where);
+    }
+  }
+
   void Tick(PPCContext &ctx, uint8_t *base)
   {
     const bool on = REXCVAR_GET(pdz_restored_sounds) && REXCVAR_GET(pdz_snd_wall_cut);
+    if (REXCVAR_GET(pdz_snd_cutscene_sound_log))
+      CutsceneSoundTrace(base);
     if (!on)
     {
       if (g_was_on)
@@ -463,6 +535,9 @@ namespace pdz::walls
         {
           keep = owner == h; // (a player's own sound: her steps, her gun, her clothes)
         }
+        // Tue 24 Nov night (pdz_fix_rocket_listener, test, off): the guided rocket in flight is where the player hears
+        // from, so its own sounds (the thruster loop) get no wall cut measured from Jo's place.
+        keep = keep || (owner != 0 && owner == pdz::rocket_listener::SteeredRocket());
         g_known_groups.insert(group);
         if (keep)
         {

@@ -116,7 +116,7 @@ REXCVAR_DEFINE_BOOL(pdz_snd_body_fall_rare_range, true, "Gameplay",
                     "Restored sound (Fri 20 Nov): the game's own body falls (its death animations) are heard to "
                     "pdz_snd_body_fall_range_m (12 m) instead of the game's 4 m. Needs pdz_restored_sounds")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_snd_group_ranges, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_snd_group_ranges, false, "Gameplay",
                     "Restored sound (Fri 20 Nov, to try by ear): sounds the game gives its 50 m default get the game's "
                     "own shorter figures by group: bullet impacts, fly-bys and props breaking or knocked (drums, boxes, "
                     "bottles, crates, phones, monitors, chairs, glass, cameras) 20 m like its ricochets; machine hums "
@@ -870,7 +870,9 @@ REX_HOOK_RAW(sub_82206888)
     }
     if (REXCVAR_GET(pdz_snd_group_ranges))
     {
-      if (const int g = GroupOf(name); g != 0)
+      if (const int g = GroupOf(name); g != 0 &&
+                                       !(g == 2 && pdz::snd::CameraMotorRareRange() &&
+                                         std::strncmp(name, "XACT_SOUNDBANK_STOCK_SEC_CAM_MOTOR_LP", 64) == 0))
       {
         StoreF(base, out, g == 1 ? 2000.0f : 500.0f); // Rare's bullet-hit figure / its substation hum
         return;

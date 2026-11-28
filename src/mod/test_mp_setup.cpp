@@ -91,6 +91,9 @@
 
 REX_EXTERN(__imp__sub_823B8340); // option getter (id) -> value
 REX_EXTERN(sub_823B8AD8);        // option setter (id, value): the hooked one (cut_scenarios.cpp)
+REX_EXTERN(sub_824CC0C0);        // a replicated byte value's setter (value object, v), range-checked
+REX_EXTERN(sub_82187D18);        // Rare's team-list filing (character), as after every MP write of +128
+void PdzTestMpSplitBots(PPCContext &ctx, uint8_t *base, const char *when);
 REX_EXTERN(__imp__sub_823BB108); // level name -> LEVEL position
 REX_EXTERN(sub_8248C658);        // local humans in the setup
 REX_EXTERN(__imp__sub_823BD140);
@@ -176,7 +179,7 @@ namespace
   };
   constexpr Scenario kScenarios[] = {
       {"dm", 0, 0},          {"killcount", 0, 0}, {"tkc", 0, 1},        {"teamkillcount", 0, 1},
-      {"ctf", 0, 2},         {"tg", 0, 4},        {"territorial", 0, 4}, {"eradication", 1, 0},
+      {"ctf", 0, 2},  {"artefact", 0, 6},         {"tg", 0, 4},        {"territorial", 0, 4}, {"eradication", 1, 0},
       {"onslaught", 1, 1},   {"infection", 1, 2}, {"sabotage", 1, 3},  {"duel", 1, 4}, {"teamduel", 1, 4},
       {"ptf", 0, 3},         {"protection", 0, 5}, // the cut Deathmatch scenarios (pdz_mp_cut_scenarios)
   };
@@ -186,6 +189,8 @@ namespace
     std::string text; // the cvar value this was parsed from
     bool active = false;
     int32_t bots = -1, points = -1, time = -1, teams = -1, skill = -1;
+    bool split = false; // Wed 25 Nov: 'split=1' deals the bots out over the teams (Rare's set-team handler 824743E8)
+    std::vector<std::pair<uint32_t, int32_t>> options; // Wed 25 Nov: 'optN=V', any option id N (e.g. opt21 = BOT_TEAMALLOC)
     const Level *level = nullptr; // map by name
     int32_t level_position = -1;  // map by number (a LEVEL position)
     const Scenario *scenario = nullptr;
@@ -244,6 +249,10 @@ namespace
       {
         w.teams = ParseInt(value, ok); // DARKVALUE_TEAM_COUNT (option 4)
       }
+      else if (key == "split")
+      {
+        w.split = ParseInt(value, ok) != 0;
+      }
       else if (key == "skill")
       {
         w.skill = ParseInt(value, ok); // bot difficulty (option 20, as cut_scenarios.cpp's 'bot difficulty' line)
@@ -262,6 +271,17 @@ namespace
         if (!ok)
         {
           w.level_position = ParseInt(value, ok); // a LEVEL position (map pack maps have no name string)
+        }
+      }
+      else if (key.rfind("opt", 0) == 0 && key.size() > 3)
+      {
+        bool ok_id = false;
+        const int32_t id = ParseInt(key.substr(3), ok_id);
+        const int32_t v = ParseInt(value, ok);
+        ok = ok && ok_id;
+        if (ok)
+        {
+          w.options.emplace_back(uint32_t(id), v);
         }
       }
       else if (key == "scenario")
@@ -387,6 +407,10 @@ namespace
     {
       set(20, "bot difficulty", w.skill);
     }
+    for (const auto &[id, v] : w.options)
+    {
+      set(id, fmt::format("option {}", id).c_str(), v);
+    }
     t_applying = false;
     if (!changes.empty() || !refused.empty())
     {
@@ -463,7 +487,7 @@ namespace
     return {-1, -1};
   }
 
-  void OnSpawned(uint8_t *base, uint32_t character, bool human)
+  void OnSpawned(PPCContext &ctx, uint8_t *base, uint32_t character, bool human)
   {
     if (!IsGuestPointer(character))
     {
@@ -516,6 +540,7 @@ namespace
     if (!g_all_logged && participants && spawned == participants)
     {
       g_all_logged = true;
+      PdzTestMpSplitBots(ctx, base, "all spawned");
       REXLOG_INFO("pdz_test_mp: all {} participants spawned: {} bots, {} humans{}", participants, bots, humans,
                   bots + humans == participants ? "" : fmt::format(", {} other", participants - bots - humans));
     }
@@ -644,9 +669,144 @@ namespace
   }
 } // namespace
 
+// Thu 26 Nov (hit sounds): "distance_cm,part[,which]": player 1 is put that far from the nearest living NPC (class 33)
+// or, with which = corpse, the nearest corpse (class 43), on the line from it to her, and aimed at a part of it: head
+// (+160 cm above its position, his feet), chest (+115), legs (+45) or a number (cm above its position). Once per new value; the
+// input script then fires. The NPC's place, name and the aim are logged.
+REXCVAR_DEFINE_STRING(pdz_test_aim_at, "", "Testing",
+                      "TESTING TOOL (Thu 26 Nov): \"distance_cm,head|chest|legs|cm[,corpse|armour|tag]\": player 1 is put "
+                      "that far from the nearest living NPC (or corpse, or NPC wearing armour pieces) and aimed at that "
+                      "part of it. Once per new value (a third word that is a tag only makes the value new)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+namespace
+{
+  void TestAimAtTick(PPCContext &ctx, uint8_t *base)
+  {
+    static std::string applied;
+    const std::string value = REXCVAR_GET(pdz_test_aim_at);
+    if (value.empty() || value == applied)
+    {
+      if (value.empty())
+        applied.clear();
+      return;
+    }
+    constexpr uint32_t kPlayerOne = 0x82E3C3E4, kWorld = 0x82D6BFD8 + 24, kViews = 0x82D69048;
+    constexpr uint32_t kWorldFirst = 43212, kWorldEnd = 43216, kHealth = 120, kHidden = 6272;
+    const auto ok = [base](uint32_t a, uint32_t n) { return pdz::guestmem::Ok(base, a, n); };
+    const uint32_t jo = ok(kPlayerOne, 4) ? Load32(base, kPlayerOne) : 0;
+    if (!ok(jo, 0x1680) || Load32(base, jo + kCharacterType) != 2 || !ok(kWorld, 4))
+      return; // no player yet: tried again next tick
+    applied = value;
+    std::string text = value;
+    for (char &c : text)
+      if (c == ',' || c == '"')
+        c = ' ';
+    std::istringstream in(text);
+    float dist = 200.0f;
+    std::string part, which;
+    in >> dist >> part >> which;
+    // (an NPC's position is at his feet: log b1 before, Nightclub)
+    const float above = part == "head" ? 160.0f : part == "chest" ? 115.0f : part == "legs" ? 45.0f : float(std::atof(part.c_str()));
+    const bool corpse = which.rfind("corpse", 0) == 0; // (corpse1, armour2 ...: a tag after the word makes the value new)
+    const float aim_above = corpse ? 15.0f : above; // a corpse lies on the floor: just above its position
+    const float jx = LoadFloat(base, jo + kCharacterPosition), jy = LoadFloat(base, jo + kCharacterPosition + 4),
+                jz = LoadFloat(base, jo + kCharacterPosition + 8);
+    const uint32_t world = Load32(base, kWorld);
+    const uint32_t end = ok(world + kWorldFirst, 8) ? Load32(base, world + kWorldEnd) : 0;
+    uint32_t node = ok(world + kWorldFirst, 8) ? Load32(base, world + kWorldFirst) : 0;
+    uint32_t best = 0;
+    float best_d2 = 1e30f;
+    for (int i = 0; node != end && ok(node, 16) && i < 16384; ++i, node = Load32(base, node + 12))
+    {
+      const uint32_t o = Load32(base, node + 4);
+      if (!ok(o, kHidden + 4) || o == jo || Load32(base, o + kCharacterType) != (corpse ? 43u : 33u) || (Load32(base, o + kHidden) & 0x10))
+        continue;
+      if (!corpse && !(LoadFloat(base, o + kHealth) > 0.0f))
+        continue;
+      if (which.rfind("armour", 0) == 0) // only an NPC wearing armour pieces (children of type 0x19 with +0x3C8 set)
+      {
+        int pieces = 0;
+        uint32_t child = ok(o + 0x58, 4) ? Load32(base, o + 0x58) : 0;
+        for (int k = 0; ok(child, 0x3CC) && k < 64; ++k, child = Load32(base, child + 0x60))
+          pieces += Load32(base, child + 12) == 0x19 && Load32(base, child + 0x3C8) != 0;
+        if (pieces == 0)
+          continue;
+      }
+      const float dx = LoadFloat(base, o + kCharacterPosition) - jx, dy = LoadFloat(base, o + kCharacterPosition + 4) - jy,
+                  dz = LoadFloat(base, o + kCharacterPosition + 8) - jz;
+      const float d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < best_d2)
+        best_d2 = d2, best = o;
+    }
+    if (!best)
+    {
+      REXLOG_WARN("pdz_test: aim at '{}': no {} found", value, corpse ? "corpse" : "living NPC");
+      return;
+    }
+    const float gx = LoadFloat(base, best + kCharacterPosition), gy = LoadFloat(base, best + kCharacterPosition + 4),
+                gz = LoadFloat(base, best + kCharacterPosition + 8);
+    float hx = jx - gx, hz = jz - gz;
+    const float hl = std::sqrt(hx * hx + hz * hz);
+    if (hl < 1.0f)
+      hx = 0.0f, hz = 1.0f;
+    else
+      hx /= hl, hz /= hl;
+    // her eye above her position now (the rendered view's eye)
+    const uint32_t view = ok(kViews, 4) ? Load32(base, kViews) : 0;
+    const float eye_off = ok(view, 960) ? LoadFloat(base, view + 952) - jy : 60.0f;
+    static uint32_t scratch = 0;
+    if (!scratch)
+      scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(16);
+    if (!scratch)
+      return;
+    auto store_float = [&](uint32_t address, float f) {
+      uint32_t bits;
+      std::memcpy(&bits, &f, 4);
+      uint8_t *q = base + address;
+      q[0] = uint8_t(bits >> 24), q[1] = uint8_t(bits >> 16), q[2] = uint8_t(bits >> 8), q[3] = uint8_t(bits);
+    };
+    store_float(scratch, gx + hx * dist);
+    store_float(scratch + 4, gy + 20.0f);
+    store_float(scratch + 8, gz + hz * dist);
+    {
+      rex::CallFrame frame(ctx);
+      frame.ctx.r3.u64 = jo;
+      frame.ctx.r4.u64 = scratch;
+      frame.ctx.r5.u64 = 0;
+      sub_825AD148(frame.ctx, base);
+    }
+    const float nx = LoadFloat(base, jo + kCharacterPosition), ny = LoadFloat(base, jo + kCharacterPosition + 4),
+                nz = LoadFloat(base, jo + kCharacterPosition + 8);
+    const float tx = gx - nx, tz = gz - nz, th = std::sqrt(tx * tx + tz * tz);
+    constexpr double kDeg = 180.0 / 3.14159265358979323846;
+    const double yaw = std::atan2(double(tx), double(tz)) * kDeg;
+    const double pitch = std::atan2(double(ny + eye_off - (gy + aim_above)), double(std::max(th, 1.0f))) * kDeg; // + = down
+    {
+      constexpr double kRad = 3.14159265358979323846 / 180.0;
+      rex::CallFrame frame(ctx);
+      frame.ctx.r3.u64 = jo;
+      frame.ctx.f1.f64 = pitch * kRad;
+      frame.ctx.f2.f64 = yaw * kRad;
+      sub_825AD3B0(frame.ctx, base);
+    }
+    const uint32_t setup = Load32(base, best + 84);
+    std::string name, model;
+    for (uint32_t a = Load32(base, best + 136), i = 0; ok(a + i, 1) && base[a + i] && i < 32; ++i)
+      name += char(base[a + i]);
+    for (uint32_t a = ok(setup, 144) ? Load32(base, setup + 140) : 0, i = 0; ok(a + i, 1) && base[a + i] && i < 48; ++i)
+      model += char(base[a + i]);
+    REXLOG_INFO("pdz_test: aim at '{}': {} {:08X} ({} / {}) at ({:.0f} {:.0f} {:.0f}), health {:.2f}; player 1 put at ({:.0f} "
+                "{:.0f} {:.0f}), {:.1f} m from it, yaw {:.1f} pitch {:.1f} (aim {:+.0f} cm on its position, eye {:+.0f})",
+                value, corpse ? "corpse" : "living NPC", best, name, model, gx, gy, gz, LoadFloat(base, best + kHealth), nx, ny, nz,
+                th / 100.0f, yaw, pitch, aim_above, eye_off);
+  }
+} // namespace
+
 void PdzTestWarpTick(PPCContext &ctx, uint8_t *base)
 {
   TestKillGuardsTick(ctx, base);
+  TestAimAtTick(ctx, base);
   static std::string applied;
   static uint32_t scratch = 0;
   const std::string value = REXCVAR_GET(pdz_test_warp);
@@ -728,6 +888,63 @@ void PdzTestWarpTick(PPCContext &ctx, uint8_t *base)
               LoadFloat(base, c + kCharacterPosition + 8), LoadFloat(base, c + 0x1670), LoadFloat(base, c + 0x1674));
 }
 
+namespace
+{
+  bool g_split_done = false;
+
+  // Test tool (split=1): bot i goes to team (i + 1) % teams, so with player 1 on team 0 the first bot joins the other
+  // team (3 bots + 1 human = 2 v 2). Rare's set-team handler 824743E8 calls a null function offline (crash, log
+  // a1d), so only its two parts that matter: the team value's setter 824CC0C0 (participant info +120) and what the
+  // team's change callback 824746C8 does: +128 = the team's bit (halfword team >> 4, bit team & 15), then 82187D18.
+  // Once per match, when the bots exist.
+  void SplitBots(PPCContext &ctx, uint8_t *base, const char *when)
+  {
+    if (g_split_done || !CurrentWanted().split)
+      return;
+    const int32_t teams = Get(ctx, base, 4);
+    if (teams < 2)
+      return;
+    std::string list;
+    int32_t i = 0;
+    for (uint32_t p = Load32(base, kParticipantList); IsGuestPointer(p) && i < 64; p = Load32(base, p + 4))
+    {
+      if (Load32(base, p + 944) != 3)
+        continue;
+      const uint32_t info = Load32(base, p + 80);
+      if (!IsGuestPointer(info))
+        continue;
+      const int32_t was = int8_t(base[info + 120 + 12]);
+      const int32_t team = (i + 1) % teams;
+      ++i;
+      const uint32_t c = Load32(base, p + 964);
+      const uint32_t bits_was = IsGuestPointer(c) ? (uint32_t(base[c + 128]) << 8 | base[c + 129]) : 0;
+      Call(ctx, base, sub_824CC0C0, info + 120, uint32_t(team));
+      if (IsGuestPointer(c))
+      {
+        const int32_t v = int8_t(base[info + 120 + 12]);
+        if (v >= 0 && v < 16)
+        {
+          base[c + 128] = uint8_t((1u << v) >> 8);
+          base[c + 129] = uint8_t(1u << v);
+          Call(ctx, base, sub_82187D18, c);
+        }
+      }
+      const uint32_t bits = IsGuestPointer(c) ? (uint32_t(base[c + 128]) << 8 | base[c + 129]) : 0;
+      list += fmt::format("{}slot {} team {} -> {} (character team bits {:04X} -> {:04X})", list.empty() ? "" : ", ",
+                          Load32(base, p + 924), was, int8_t(base[info + 120 + 12]), bits_was, bits);
+    }
+    if (i == 0)
+      return;
+    g_split_done = true;
+    REXLOG_INFO("pdz_test_mp: split=1 ({}): {} bot(s) dealt over {} teams: {}", when, i, teams, list);
+  }
+} // namespace
+
+void PdzTestMpSplitBots(PPCContext &ctx, uint8_t *base, const char *when)
+{
+  SplitBots(ctx, base, when);
+}
+
 // cut_scenarios.cpp's hook on sub_82432678 (the match start's pass over the setup options): before and after.
 void PdzTestMpSetupMatchStart(PPCContext &ctx, uint8_t *base, bool after)
 {
@@ -736,9 +953,12 @@ void PdzTestMpSetupMatchStart(PPCContext &ctx, uint8_t *base, bool after)
     PdzTestMpSnapshotReset();
     g_spawned.clear();
     g_all_logged = false;
+    g_split_done = false;
     Apply(ctx, base, "match start (before the pass)");
+    SplitBots(ctx, base, "match start, before the pass");
     return;
   }
+  SplitBots(ctx, base, "match start, after the pass");
   if (!CurrentWanted().active)
   {
     return;
@@ -818,7 +1038,7 @@ REX_HOOK_RAW(sub_825ADF80)
   t_angles = false;
   __imp__sub_825ADF80(ctx, base);
   t_human_spawn = false;
-  OnSpawned(base, character, human);
+  OnSpawned(ctx, base, character, human);
 }
 
 // sub_8216A190(participant) -> spawn list index: the free-for-all (or team group) pad chooser. During a human's

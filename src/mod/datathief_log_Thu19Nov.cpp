@@ -22,7 +22,7 @@
 #include <rex/logging.h>
 #include <rex/ppc/func.h>
 
-REXCVAR_DEFINE_BOOL(pdz_datathief_log, true, "Debug",
+REXCVAR_DEFINE_BOOL(pdz_datathief_log, false, "Debug",
                     "Log only: one 'pdz_datathief:' line per stage of a Data Thief hack (accepted, raised, attach, spin "
                     "starts, done, put away) with the time since the stage before. No behaviour change")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

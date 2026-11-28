@@ -180,10 +180,27 @@ namespace audio_presence_log
   }
 } // namespace audio_presence_log
 
+REXCVAR_DECLARE(bool, pdz_snd_cutscene_sound_log); // walls_Fri20Nov.cpp
+
 // DarkAudioSound stop (sub_822055C0, r3 = the sound): first stop per name.
 REX_HOOK_RAW(sub_822055C0)
 {
   lab_stealth::SoundStopped(base, ctx.r3.u32, uint32_t(ctx.lr)); // (round 11l: the alarm sound and the sirens)
+  // Fri 27 Nov day (pdz_snd_cutscene_sound_log): every stop of a cutscene sound, with who asked (the caller and its
+  // caller, from the guest stack's back chain)
+  if (REXCVAR_GET(pdz_snd_cutscene_sound_log) && ctx.r3.u32 >= 0x10000u)
+  {
+    const std::string name = Name(base, ctx.r3.u32);
+    if (name.find("CUTSCENE") != std::string::npos || name.find("INTROCUT") != std::string::npos ||
+        name.find("OUTROCUT") != std::string::npos)
+    {
+      const uint32_t sp = ctx.r1.u32;
+      const uint32_t back = sp >= 0x10000u && sp < 0xF0000000u ? Load32(base, sp) : 0;
+      const uint32_t up = back >= 0x10000u && back < 0xF0000000u ? Load32(base, back - 8) : 0;
+      REXLOG_INFO("pdz_snd_cutscene_sound: STOP {} (state {}) asked by {:08X}, its caller {:08X}", name,
+                  Load32(base, ctx.r3.u32 + 340), uint32_t(ctx.lr), up);
+    }
+  }
   if (REXCVAR_GET(pdz_audio_presence_log) && ctx.r3.u32)
   {
     const std::string name = Name(base, ctx.r3.u32);

@@ -637,6 +637,10 @@ namespace
   }
 } // namespace
 
+namespace pdz::steps
+{
+  void NoteLook(uint32_t owner); // render/step_log_Fri27Nov.cpp
+}
 REX_HOOK_RAW(sub_825B3AC0)
 {
   const uint32_t owner = ctx.r3.u32;
@@ -662,6 +666,7 @@ REX_HOOK_RAW(sub_825B3AC0)
     return;
   }
   pdz::latency::OnPlayerLook(base, owner); // render/latency_log.h: pad 0's player (pdz_latency_log)
+  pdz::steps::NoteLook(owner); // render/step_log_Fri27Nov.cpp: player 1's view for the 'A' rows (log only)
 
   // While the game turns the view itself (ladder mounts etc.), our look
   // options pass the update through untouched (2026-10-24: a ~90 degree

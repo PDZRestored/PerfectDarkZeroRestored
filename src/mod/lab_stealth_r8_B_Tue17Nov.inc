@@ -37,6 +37,7 @@ struct R8BodyLog
 {
   float born = -2e9f, at = -1e9f, late_at = -1e9f;
   int n = 0;
+  std::unordered_map<uint32_t, float> tower_logged; // Sat 28 Nov: tower bodies skipped (victim -> kill time), one line each
 };
 std::unordered_map<uint32_t, R8BodyLog> g_r8_body_log;
 
@@ -146,6 +147,33 @@ void R8LateBodyTick(PPCContext &ctx, uint8_t *base, uint32_t c, Guard &g, float 
       if (Dist3(p, k.pos) < 600.0f)
       {
         std::memcpy(spot, p, sizeof(spot)); // where he lies now (a ragdoll may have slid)
+      }
+    }
+    // Sat 28 Nov (pdz_stealth_tower_body_Sat28Nov): a tower sniper's body still up on his tower is not a late body.
+    // On the tower = it lies within 3 m of the height he died at (a body that fell out lies 8 m or more lower); a
+    // body whose object is gone counts as on the tower.
+    if (REXCVAR_GET(pdz_stealth_tower_body_Sat28Nov) && R4BNoWalk(k.who))
+    {
+      float low = k.pos[1];
+      bool known = false;
+      if (Ptr(k.victim) && Load32(base, k.victim + kData) != 0 && !(LoadF(base, k.victim + kHealth) > 0.0f))
+      {
+        low = LoadF(base, k.victim + kPosition + 4);
+        known = true;
+      }
+      if (k.pos[1] - low < 300.0f)
+      {
+        auto lg = l.tower_logged.find(e.victim);
+        if (lg == l.tower_logged.end() || lg->second != k.at)
+        {
+          l.tower_logged[e.victim] = k.at;
+          REXLOG_INFO("pdz_stealth_r8: LATE BODY skipped: {} would see the body of tower guard {} (killed {:.0f} s ago), but it "
+                      "still lies up on the tower ({}): not a late body for him (pdz_stealth_tower_body_Sat28Nov)",
+                      Id(base, c), k.who, now - k.at,
+                      known ? fmt::format("{:.1f} m below where he died", (k.pos[1] - low) / 100.0f)
+                            : std::string("his body object is gone"));
+        }
+        continue;
       }
     }
     spot[1] -= 60.0f; // (as R3cCBodyHidden: the test looks 90 cm above the point; a lying body is looked at 30 cm up)

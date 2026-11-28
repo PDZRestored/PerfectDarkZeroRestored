@@ -83,6 +83,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <chrono>
 #include <cerrno>
 #include <cstdio>
@@ -92,6 +93,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <windows.h>
@@ -168,6 +170,124 @@ REXCVAR_DEFINE_BOOL(pdz_cutscene_repeat_frame, true, "Render",
                     "after a drawn one shows that one again, at most 4 in a row. Off: present them as the game made "
                     "them")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_BOOL(pdz_fix_cutscene_camera_smooth, true, "Render",
+                    "Thu 26 Nov: the cutscene camera at the frame rate: Rare holds each camera key (30 a second) in "
+                    "cutscenes, so the view moves in steps. On: within a shot the camera (its position, aim, lens and "
+                    "field of view) is taken between the same two keys with Rare's own linear mode; at every camera cut, "
+                    "at each streaming block's start and at the scene's end it shows Rare's key exactly. Characters and "
+                    "the cutscene's timing, sound, cues and end are unchanged. Alone it leaves a hop of one key at each "
+                    "0.267 s block join in a moving shot; pdz_fix_cutscene_joins removes it. Not used while "
+                    "pdz_cutscene_smooth is on")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cutscene_camera_log, false, "Debug",
+                    "Log only (Thu 26 Nov): every cutscene camera sample (block, time, key, fraction, held or linear, its "
+                    "eye), each new block's clip with the cuts judged in it, the view each frame and one line at the end")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_cutscene_characters_smooth, true, "Render",
+                    "Thu 26 Nov (cutscenes round 2): characters, Jo and props in cutscenes at the frame rate: Rare holds "
+                    "each of their animation keys (30 a second), so they moved in steps. On: within a shot their "
+                    "animation (pose and root) is taken between the same two keys with Rare's own linear mode; at every "
+                    "camera cut, at each streaming block's start, where an object's own root jumps, and at the scene's "
+                    "end they show Rare's key exactly. The cutscene's timing, events, sound and end are unchanged. Not "
+                    "used while pdz_cutscene_smooth is on")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_cutscene_joins, true, "Render",
+                    "Thu 26 Nov (cutscenes round 2): no hop at the cutscene's 0.267 s block joins. Rare places a block's 8 "
+                    "keys over its time so the step from its last key to the next block's first happens in one frame; "
+                    "the next block isn't in memory before the switch. On (with pdz_fix_cutscene_camera_smooth and "
+                    "pdz_fix_cutscene_characters_smooth): the cutscene's picture runs one key (33 ms) behind its clock, "
+                    "as the 360 showed it (Rare's PC timing: 0-33 ms; faces and mouths come from the same clips), and "
+                    "each block's first part blends from the last frame "
+                    "shown into its first key: the camera (position, aim, lens), every character's pose and props. Never "
+                    "across a cut: a cut at a join keeps the last frame until the next shot's first key is due. The "
+                    "scene's end and the hand-back are Rare's")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cutscene_objects_log, false, "Debug",
+                    "Log only (Thu 26 Nov, cutscenes round 2): every frame of a cutscene, its first animated objects "
+                    "(type 1): position, class, slot 0's time / mode / keys / sampled root, the clip's root offset, how "
+                    "far the final pose moved since the frame before; with pdz_cutscene_camera_log the camera matrix too")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_cutscene_vehicles_smooth, true, "Render",
+                    "Cutscenes (Thu 26 Nov night): fast steady moves (aircraft, dropships, boats, a camera flying with "
+                    "them) are no longer taken for jumps. Before, any move over 150 cm a key (45 m/s) counted as a cut or "
+                    "a teleport, so such objects and cameras were held on Rare's 30 Hz keys: they stepped while the rest "
+                    "was smooth. Now a jump must also be clearly larger than the moves around it (and, at a block join, "
+                    "than the object's own speed just before). Works with pdz_fix_cutscene_camera_smooth / "
+                    "_characters_smooth / _joins; render only")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cutscene_still_log, false, "Debug",
+                    "Log only (Fri 27 Nov): every animated cutscene slot's still frames inside motion (its pose and root "
+                    "unchanged between moves at most 6 frames apart), by cause: Rare's identical keys, a camera cut, a "
+                    "join judged a jump, a root jump in a block, a new clip / block start, the clock (step 0), other; "
+                    "one line per cutscene at its end, and the first holds of each kind")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_cutscene_motion_holds, true, "Render",
+                    "Cutscenes (Fri 27 Nov): no hold where nothing jumps. At a camera cut, characters and props go on "
+                    "moving through the cut's key interval unless they jump themselves (their root, or their pose: then "
+                    "the frame shown before stays until the cut); a cut at a block join no longer holds every object; "
+                    "root moves under 50 cm a key (small pops of Rare's data) blend instead of holding. The camera's own "
+                    "cuts stay exact. Needs pdz_fix_cutscene_vehicles_smooth; render only. Off = as on Thu 26 Nov night")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_cutscene_cut_through, true, "Render",
+                    "Cutscenes (Fri 27 Nov day): at a camera cut (in a block or at a block join) a character or prop is "
+                    "never blended toward its next-shot key while the camera still shows the old shot: it keeps the "
+                    "frame shown before the cut unless its motion carries straight through (its root's move at the cut "
+                    "no more than 1.5x its moves just before and after + 1 cm, its bones no faster than 1.5x their own "
+                    "speed + a small allowance). Fixes the Subway lift lunges. Needs pdz_fix_cutscene_motion_holds; "
+                    "render only. Off = as on Fri 27 Nov night")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_effects_smooth, false, "Render",
+                    "Cutscenes (Fri 27 Nov day): the cutscene's effect emitters (jet and jetpack exhaust flames, sparks "
+                    "and smoke placed by the scene) follow their animated place every frame, like the vehicles they sit "
+                    "on, instead of on Rare's 30-a-second keys (their place and direction tracks are sampled with Rare's "
+                    "own linear mode; held at camera cuts as the rest), and every particle effect moves every frame "
+                    "while a cutscene plays (Rare's rule moves an effect it did not draw the frame before only every "
+                    "0.5 s, and in cutscenes its drawn flag is not set: exhausts, flames and smoke moved twice a "
+                    "second). Visual only. Off = Rare's steps")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_fx_attach_smooth_Fri27Nov, true, "Render",
+                    "Cutscenes (Fri 27 Nov evening): the scene's effect emitters (jet exhausts, jetpack flames, the "
+                    "lighter flame) move with what they sit on: sampled linearly on the same key mapping as the "
+                    "smoothed characters and vehicles (one key behind the clip, blended from the frame shown before at "
+                    "each block join, held at the same camera cuts), so a flame keeps its place on the engine instead of "
+                    "running up to a key ahead and snapping back 3.75 times a second (or stepping on Rare's keys while "
+                    "pdz_fix_effects_smooth is off). Independent of pdz_fix_effects_smooth (which still sets the "
+                    "particle thresholds). Visual only. Off = as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cutscene_cut_log, false, "Debug",
+                    "Log only (Fri 27 Nov day): every object at every camera cut: its root's move at the cut against "
+                    "its moves before and after, its bones' move against their speed, and whether it moves through or "
+                    "keeps the frame shown before the cut (pdz_fix_cutscene_cut_through)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_gameplay_movers_log, false, "Debug",
+                    "Log only (Fri 27 Nov day): the movers log in play (no cutscene): every object of Rare's world list "
+                    "watched each frame; every 10 s the 60 that moved most with the gaps (frames) between their moves "
+                    "(1 = every frame; 4 = every fourth frame: 30 Hz at 120). Per-frame lines only for models containing "
+                    "pdz_gameplay_movers_filter")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(pdz_gameplay_movers_filter, "", "Debug",
+                      "Log only (Fri 27 Nov day): pdz_gameplay_movers_log's per-frame lines for models containing this "
+                      "(lower case; empty = none)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cutscene_movers_log, false, "Debug",
+                    "Log only (Thu 26 Nov night, cutscenes pass 3): while a cutscene plays, every object in Rare's world "
+                    "list is watched once a frame (after the camera): at the cutscene's end one line per object that "
+                    "moved (class, model, whether it is one of the cutscene's animated entries, how often its place "
+                    "changed and the gaps between changes: 4 frames at 120 = 30 Hz); per frame lines for movers that "
+                    "are not the cutscene's animated entries, with the camera's eye")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+namespace pdz::skel // skeleton_smooth_Thu26Nov.cpp
+{
+  void TimeBefore(uint8_t *base, uint32_t obj, double step);
+  void TimeAfter(uint8_t *base, uint32_t obj);
+  void BonesBefore(uint8_t *base, uint32_t obj);
+  void BonesAfter(uint8_t *base, uint32_t obj);
+  void KeyAfter(const uint8_t *base, uint32_t sampler, uint32_t frac_at, uint32_t idx_at);
+  bool ChannelBefore(uint8_t *base, uint32_t sampler, uint32_t ret);
+  void ChannelAfter(uint8_t *base, uint32_t sampler, bool smoothed);
+} // namespace pdz::skel
 
 REX_EXTERN(__imp__sub_821EA3F0);
 REX_EXTERN(__imp__sub_821E8F70);
@@ -255,6 +375,8 @@ namespace
     kLayer, // 822132EC in 822132B0: camera control layer
     kLight, // 82222E54 in sub_82222E20
     kProp,  // 82222B64 in sub_82222B38, 822233B8 in sub_82223390
+    kEmitter, // Fri 27 Nov day: 82223A78 in sub_82223A50 (type 4 emitters; pdz_fix_effects_smooth)
+    kEmitterObject, // Fri 27 Nov day: 825A4934 in sub_825A4918 (type 1 emitter objects: the Outpost jets' exhausts)
   };
   Kind KindOf(uint32_t ret)
   {
@@ -262,6 +384,8 @@ namespace
     {
     case 0x822132F0: return Kind::kLayer;
     case 0x82222E58: return Kind::kLight;
+    case 0x82223A7C: return Kind::kEmitter;
+    case 0x825A4938: return Kind::kEmitterObject;
     case 0x82222B68:
     case 0x822233BC: return Kind::kProp;
     default: return Kind::kNone;
@@ -284,6 +408,14 @@ namespace
   constexpr float kRotAbs = 0.6f, kRotFloor = 0.1f;     // objects' root turn (rad)
   constexpr float kRatio = 3.0f;
   constexpr float kRatioAvg = 4.0f;
+  constexpr float kAbsOverNeighbours = 1.5f; // pdz_fix_cutscene_vehicles_smooth: an absolute jump must also beat its neighbours by this
+  constexpr float kJumpOverRate = 3.0f;      // ... and a join's jump the object's own speed in the block before
+  // Fri 27 Nov day (pdz_fix_cutscene_cut_through): at a camera cut, a move "carries straight through" when it is no
+  // more than kThroughRatio x the larger neighbouring move + an allowance (root cm / rad a key; bones cm / rad a key)
+  constexpr float kThroughRatio = 1.5f, kThroughRootCm = 1.0f, kThroughRootRad = 0.02f, kThroughBoneCm = 1.0f,
+                  kThroughBoneRad = 0.05f;
+  constexpr float kHardOverAbs = 13.34f;     // a cut whatever the neighbours: 150 cm x 13.34 = 20 m a key
+  constexpr float kJoinRootFloor = 50.0f;    // pdz_fix_cutscene_motion_holds: a join's root move under this blends
   constexpr float kSceneMove = 0.5f; // a scene change counts as a cut only with a move over this (cm)
   // The catmull curve's guard.
   constexpr float kSpeedRatio = 3.0f;
@@ -629,7 +761,7 @@ namespace
   {
     Mapping m;
     m.anim = L32(base, sampler + kSmpAnim);
-    if (!m.anim || L16(base, sampler + kSmpSubdiv) != 0)
+    if (!m.anim || L16(base, sampler + kSmpSubdiv) != 0 || !pdz::guestmem::Ok(base, m.anim, 68))
     {
       return m;
     }
@@ -714,15 +846,25 @@ namespace
     bool has[3] = {};
   };
 
+  // Thu 26 Nov night (cutscenes pass 3): every pointer checked before it is followed. A clip pointer kept from earlier
+  // in a frame can point into the block buffer after Rare decoded the next block into it (crash 21:55, log 083: a float
+  // 1.0 read as the root track, then its +36 read at 0x3F800024).
   bool ReadRoot(const uint8_t *base, uint32_t anim, Root &r)
   {
-    r.desc = L32(base, anim + kAnimRoot);
-    if (!r.desc)
+    r = Root{};
+    if (!pdz::guestmem::Ok(base, anim, 68))
     {
       return false;
     }
+    const uint32_t keys = L16(base, anim + kAnimKeys);
+    r.desc = L32(base, anim + kAnimRoot);
+    if (!r.desc || (r.desc & 3u) || !pdz::guestmem::Ok(base, r.desc, kRootKeys + 4) || keys == 0 || keys > 4096)
+    {
+      r.desc = 0;
+      return false;
+    }
     r.keys_at = L32(base, r.desc + kRootKeys);
-    if (!r.keys_at)
+    if (!r.keys_at || (r.keys_at & 3u))
     {
       return false;
     }
@@ -738,7 +880,13 @@ namespace
     r.quat = f[7];
     r.nrot = r.quat ? ((f[3] || f[4] || f[5]) ? 4u : 0u) : uint32_t(f[3]) + f[4] + f[5];
     r.stride = r.npos + r.nrot;
-    return r.stride != 0;
+    // the keys Key() may read: stride floats a key, the clip's key count
+    if (r.stride == 0 || !pdz::guestmem::Ok(base, r.keys_at, r.stride * keys * 4))
+    {
+      r.stride = 0;
+      return false;
+    }
+    return true;
   }
 
   float Key(const uint8_t *base, const Root &r, uint32_t key, uint32_t c)
@@ -799,21 +947,28 @@ namespace
     {
       return 0;
     }
-    if (d > abs_limit)
+    // Thu 26 Nov night (cutscenes pass 3): the absolute limit only where the step is also clearly larger than its
+    // neighbours'. Before, any step over it was a cut, so a steady fast move (Outpost's dropships, the Rooftops plane:
+    // over 150 cm a key = 45 m/s) was held on Rare's keys at every interval: the vehicles stepped at 30 Hz.
+    const bool have = prev >= 0.0f || next >= 0.0f;
+    const float mx = std::max(prev, next);
+    // a move no vehicle makes (20 m a key = 600 m/s; a turn over 1.2 rad a key) is a cut whatever its neighbours
+    // (Outpost block 188: two cut intervals in a row, 60 m and 57 m)
+    const float hard = abs_limit < 3.2f ? std::min(abs_limit * 10.0f, 1.2f) : abs_limit * kHardOverAbs;
+    if (d > abs_limit && (!have || !REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth) || d > kAbsOverNeighbours * mx || d > hard))
     {
       return 1;
     }
-    if (d <= floor || (prev < 0.0f && next < 0.0f))
+    if (d <= floor || !have)
     {
       return 0;
     }
-    const float mx = std::max(prev, next);
     const float avg = prev >= 0.0f && next >= 0.0f ? 0.5f * (prev + next) : mx;
     return d > kRatio * mx || d > kRatioAvg * avg ? 2 : 0;
   }
 
   // An object's (or a non-first camera's) root interval [i, i + 1] jumps (same clip: one space).
-  bool RootCut(const uint8_t *base, uint32_t anim, uint32_t keys, uint32_t i)
+  bool RootCut(const uint8_t *base, uint32_t anim, uint32_t keys, uint32_t i, float floor = kEyeFloor)
   {
     Root r;
     if (i + 1 >= keys || !ReadRoot(base, anim, r))
@@ -830,7 +985,7 @@ namespace
     {
       Jump(base, r, i + 1, np, na);
     }
-    return CutBy(dp, pp, np, kEyeAbs, kEyeFloor) || CutBy(da, pa, na, kRotAbs, kRotFloor);
+    return CutBy(dp, pp, np, kEyeAbs, floor) || CutBy(da, pa, na, kRotAbs, kRotFloor);
   }
 
   // The first camera's interval i is a cut (its block's keys judged), else the root test.
@@ -1309,6 +1464,38 @@ namespace
       n = uint32_t(std::size(kLightContinuous));
       owner = sampler - kLightSampler;
       buffer_at = kLightTracks;
+    }
+    if (kind == Kind::kEmitter || kind == Kind::kEmitterObject)
+    {
+      // Fri 27 Nov day (pdz_fix_effects_smooth): sub_82223A50 (r31 = the channel, its sampler at +0x14, its float
+      // tracks' buffer [+0]) copies +0x130..+0x138 to its emitter's place (+0x40..+0x48) and +0x110..+0x118 to its
+      // direction (+0x20..+0x28) after the sample: those six are the continuous tracks, where they lie in the buffer.
+      // An emitter object (sub_825A4918 -> sub_825A3D40: sampler +0x3C4, buffer [+0x368], emitter [+0x3C0]) the same
+      // from +0x3A0 (place) and +0x380 (direction).
+      const bool obj = kind == Kind::kEmitterObject;
+      const uint32_t ch = sampler - (obj ? 0x3C4u : 0x14u);
+      const uint32_t buffer = L32(base, ch + (obj ? 0x368u : 0u));
+      const uint32_t tracks = L16(base, sampler + kSmpTrackCount);
+      const uint32_t pl = obj ? 0x3A0u : 0x130u, dr = obj ? 0x380u : 0x110u;
+      const uint32_t at[6] = {ch + pl, ch + pl + 4, ch + pl + 8, ch + dr, ch + dr + 4, ch + dr + 8};
+      uint32_t found = 0;
+      for (uint32_t i = 0; i < 6; ++i)
+      {
+        const bool in = buffer && at[i] >= buffer && ((at[i] - buffer) & 3) == 0 && (at[i] - buffer) / 4 < tracks;
+        t_cont[i] = in ? (at[i] - buffer) / 4 : kNoTrack;
+        found += in;
+      }
+      t_cont_n = 6;
+      static uint32_t s_told = 0;
+      if (s_told < 4 && REXCVAR_GET(pdz_cutscene_objects_log))
+      {
+        ++s_told;
+        REXLOG_INFO("pdz_cutscene_fx: emitter {} {:08X}: track buffer {:08X} ({} tracks), {} of its 6 place / direction "
+                    "values found in it{}",
+                    obj ? "object" : "channel", ch, buffer, tracks, found,
+                    found ? ": sampled linearly (pdz_fix_effects_smooth)" : ": left on Rare's keys");
+      }
+      return;
     }
     if (!n)
     {
@@ -2257,7 +2444,9 @@ namespace pdz::csdump
   {
     ++g_dump_swaps; // the native renderer's g_present.swaps counts the same Swaps (native_present.cpp OnSwap)
     const bool collecting = g_dump_collecting.load(std::memory_order_relaxed);
-    if (!REXCVAR_GET(pdz_cutscene_smooth))
+    // Thu 26 Nov (cutscenes round 2): the dump is read only, so it also runs with pdz_cutscene_smooth off (the
+    // per-Swap native draws and brightness check the new camera / character fixes for black frames).
+    if (!REXCVAR_GET(pdz_cutscene_smooth) && !REXCVAR_GET(pdz_cutscene_frame_dump))
     {
       if (collecting)
       {
@@ -2404,8 +2593,2146 @@ namespace pdz::csdump
   }
 } // namespace pdz::csdump
 
+// ---- Thu 26 Nov evening: the cutscene CAMERA in Rare's own linear mode, within a shot (pdz_fix_cutscene_camera_smooth;
+// only while pdz_cutscene_smooth is off). The cutscene camera layer's clip call (sub_821EA3F0 from its advance
+// 822132B0, return 822132F0) samples in mode 1 (+167 = 1, written back to 0 after the call), so the eye (the clip's root),
+// its rotation and the continuous float tracks (lens, field of view, look-at point: kCameraContinuous) are taken between
+// the same two keys at the frame's time; every other float track (the scene ID, use-look-at, ...) stays stepped on the
+// key Rare's mode 0 shows (the decode is run twice: linear, then Rare's step; the continuous values written over the
+// step). Rare's key exactly (the lookup's fraction set to 0: the sample is key index[1], the key mode 0 shows):
+//   - on every interval judged a camera cut (the clip's keys read once with Rare's decoder at its first sample: the eye's
+//     move, the view's turn, the look-at point's move against limits and the neighbouring intervals, a scene change with
+//     a move; the tests of 5 above);
+//   - on a block's first sample (the block's keys are judged in it; the join between blocks is never blended: a clip
+//     only has its own keys), so a join shows Rare's key 0 of the new block;
+//   - the end: the last block's t jumps to 1 (6 above): its last key, as Rare's.
+// The clock, the block switch, the cues, the end and the hand-back to gameplay are Rare's: nothing else is changed.
+namespace
+{
+  struct CamJudge
+  {
+    uint32_t sampler = 0, anim = 0, keys = 0, block = 0, player = 0;
+    bool ready = false;
+    Interval in[kMaxKeys];
+    float eye[kMaxKeys][3];
+    float look[kMaxKeys][3];
+    bool use[kMaxKeys];
+    int32_t scene[kMaxKeys];
+    bool tail = false;
+    Interval tail_in;
+    std::string cuts; // this clip's cut intervals, for the block line
+    // Thu 26 Nov round 2 (pdz_fix_cutscene_joins): the last frame shown in a block (not in a block's first part) and the
+    // verdict on this block's join.
+    bool kept = false;
+    uint32_t kept_block = 0, kept_player = 0;
+    float kept_rel = 0.0f, kept_rot[9] = {}, kept_scale = 1.0f, kept_t[3] = {};
+    float kept_tracks[16] = {};
+    int32_t kept_scene = -1;
+    bool join_judged = false, join_cut = false;
+    float join_eye = -1.0f, join_turn = -1.0f;
+  };
+  constexpr uint32_t kCamJudges = 8;
+  CamJudge g_cj[kCamJudges];
+  uint32_t g_cj_next = 0;
+  // Thu 26 Nov night: the cutscene the judges / object states belong to (crash 21:55, log 083: the Outpost intro got
+  // the Bridge cutscene's player address, so the Bridge camera's judge, kept at block 149, matched the Outpost's block
+  // 150 and its freed sampler was followed). Defined after the object states.
+  void CsStateFor(const uint8_t *base, uint32_t player);
+  void CsStateReset(const char *why);
+
+  struct CamFix
+  {
+    bool on = false, armed = false, hold = false, first = false, tracks = false;
+    uint32_t sampler = 0, idx_at = 0, k = 0, keys = 0;
+    float u = 0.0f, t = 0.0f;
+    CamJudge *j = nullptr;
+    // pdz_fix_cutscene_joins
+    float tu = 0.0f, pos = 0.0f, w = 1.0f;
+    bool joined = false, cross = false;
+  };
+
+  // ---- Thu 26 Nov round 2: the joins (pdz_fix_cutscene_joins). A full block clip (8 keys) is sampled at key position
+  // 8 x t - 1 - kLag, t before the clamp (the switch frame then never needs the next block, up to 60 fps); in the block's
+  // first part (position < 0) key 0 is blended from the last frame shown in the previous block (its position counted
+  // from this block's key 0, about -1.5): weight (position - kept) / (0 - kept). Rare's own mapping for other clips
+  // (the scene's short last block) and for a block passed in one frame (the end).
+  bool JoinsOn()
+  {
+    return REXCVAR_GET(pdz_fix_cutscene_joins) && REXCVAR_GET(pdz_fix_cutscene_camera_smooth) &&
+           REXCVAR_GET(pdz_fix_cutscene_characters_smooth) && !REXCVAR_GET(pdz_cutscene_smooth);
+  }
+  struct JoinMap
+  {
+    bool on = false, cross = false;
+    float pos = 0.0f, u = 0.0f, w = 1.0f;
+    uint32_t k = 0;
+  };
+  // t = the clip's time after this frame's step (Rare clamps it to 1 on the block's last frame): key position
+  // keys x t - 1 = exactly one key behind the clip's own time at every frame rate, the 360's cadence (its 30 fps frame
+  // k of a block showed key k - 1), and never past the block's last key.
+  JoinMap JoinAt(float t, uint32_t keys, bool have_kept, float kept_rel)
+  {
+    JoinMap m;
+    if (keys != 8)
+      return m;
+    m.on = true;
+    float pos = std::min(float(keys) * t - 1.0f, float(keys - 1));
+    if (pos < 0.0f)
+    {
+      if (!have_kept || !(kept_rel < -1e-3f))
+        pos = 0.0f;
+      else
+      {
+        m.cross = true;
+        pos = std::max(pos, kept_rel);
+        m.w = std::clamp((pos - kept_rel) / (0.0f - kept_rel), 0.0f, 1.0f);
+      }
+    }
+    m.pos = pos;
+    if (pos > 0.0f)
+    {
+      m.k = std::min<uint32_t>(uint32_t(pos), keys - 2);
+      m.u = std::min(1.0f, pos - float(m.k));
+    }
+    return m;
+  }
+  // The kept frame's place counted from the next block's key 0: its key position, or on the block's last frame where it
+  // was due (t before Rare's clamp: the time Rare drops there comes back on the next block's first frame, so the
+  // blend spreads it over the block's first part instead of one frame's double step: proof run, Nightclub).
+  float KeptRel(float pos, float tu, uint32_t keys)
+  {
+    const float due = std::min(float(keys) * tu - 1.0f, float(keys) - 0.5f);
+    return std::max(pos, std::isfinite(due) ? due : pos) - float(keys);
+  }
+  void WriteIdx(uint8_t *base, uint32_t idx_at, uint32_t frac_at, uint32_t k, float u, uint32_t keys)
+  {
+    const uint32_t idx[4] = {k ? k - 1 : 0u, k, std::min(k + 1, keys - 1), std::min(k + 2, keys - 1)};
+    for (uint32_t i = 0; i < 4; ++i)
+      S32(base, idx_at + 4 * i, idx[i]);
+    SF(base, frac_at, u);
+  }
+  // Rotations (rows of an orthonormal 3x3, row-major) <-> unit quaternions (x y z w), one convention both ways.
+  void MatQuat(const float m[9], float q[4])
+  {
+    const float tr = m[0] + m[4] + m[8];
+    if (tr > 0.0f)
+    {
+      const float r = std::sqrt(1.0f + tr) * 2.0f;
+      q[3] = 0.25f * r, q[0] = (m[7] - m[5]) / r, q[1] = (m[2] - m[6]) / r, q[2] = (m[3] - m[1]) / r;
+    }
+    else if (m[0] > m[4] && m[0] > m[8])
+    {
+      const float r = std::sqrt(1.0f + m[0] - m[4] - m[8]) * 2.0f;
+      q[3] = (m[7] - m[5]) / r, q[0] = 0.25f * r, q[1] = (m[1] + m[3]) / r, q[2] = (m[2] + m[6]) / r;
+    }
+    else if (m[4] > m[8])
+    {
+      const float r = std::sqrt(1.0f + m[4] - m[0] - m[8]) * 2.0f;
+      q[3] = (m[2] - m[6]) / r, q[0] = (m[1] + m[3]) / r, q[1] = 0.25f * r, q[2] = (m[5] + m[7]) / r;
+    }
+    else
+    {
+      const float r = std::sqrt(1.0f + m[8] - m[0] - m[4]) * 2.0f;
+      q[3] = (m[3] - m[1]) / r, q[0] = (m[2] + m[6]) / r, q[1] = (m[5] + m[7]) / r, q[2] = 0.25f * r;
+    }
+  }
+  void QuatMat(const float q[4], float m[9])
+  {
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    m[0] = 1 - 2 * (y * y + z * z), m[1] = 2 * (x * y - z * w), m[2] = 2 * (x * z + y * w);
+    m[3] = 2 * (x * y + z * w), m[4] = 1 - 2 * (x * x + z * z), m[5] = 2 * (y * z - x * w);
+    m[6] = 2 * (x * z - y * w), m[7] = 2 * (y * z + x * w), m[8] = 1 - 2 * (x * x + y * y);
+  }
+  // A matrix's rotation and uniform scale; false if it isn't one (the rows' lengths differ, a reflection, not finite).
+  bool RotScale(const float r[9], float rot[9], float &scale)
+  {
+    float n[3];
+    for (int i = 0; i < 3; ++i)
+      n[i] = std::sqrt(r[3 * i] * r[3 * i] + r[3 * i + 1] * r[3 * i + 1] + r[3 * i + 2] * r[3 * i + 2]);
+    if (!(n[0] > 1e-4f) || !std::isfinite(n[0]) || std::fabs(n[1] - n[0]) > 0.02f * n[0] || std::fabs(n[2] - n[0]) > 0.02f * n[0])
+      return false;
+    scale = n[0];
+    for (int i = 0; i < 9; ++i)
+      rot[i] = r[i] / scale;
+    const float det = rot[0] * (rot[4] * rot[8] - rot[5] * rot[7]) - rot[1] * (rot[3] * rot[8] - rot[5] * rot[6]) +
+                      rot[2] * (rot[3] * rot[7] - rot[4] * rot[6]);
+    return det > 0.9f && det < 1.1f;
+  }
+  // The angle between two rotations (rad).
+  float RotAngle(const float a[9], const float b[9])
+  {
+    float qa[4], qb[4];
+    MatQuat(a, qa);
+    MatQuat(b, qb);
+    float d = 0.0f, na = 0.0f, nb = 0.0f;
+    for (int i = 0; i < 4; ++i)
+      d += qa[i] * qb[i], na += qa[i] * qa[i], nb += qb[i] * qb[i];
+    const float c = std::min(1.0f, std::fabs(d) / std::max(1e-12f, std::sqrt(na * nb)));
+    return 2.0f * std::acos(c);
+  }
+  // A channel matrix (sampler +12 -> 3 rows + translation) blended from a kept rotation / scale / translation by w.
+  struct MatKept
+  {
+    bool ok = false;
+    float rot[9] = {}, scale = 1.0f, t[3] = {};
+  };
+  bool ReadMat(const uint8_t *base, uint32_t mtx, MatKept &k)
+  {
+    if (!pdz::guestmem::Ok(base, mtx, 64))
+      return false;
+    float r[9];
+    for (int i = 0; i < 3; ++i)
+      for (int c = 0; c < 3; ++c)
+        r[3 * i + c] = LF(base, mtx + 16 * i + 4 * c);
+    for (int c = 0; c < 3; ++c)
+      k.t[c] = LF(base, mtx + kMatrixTranslation + 4 * c);
+    k.ok = RotScale(r, k.rot, k.scale) && std::isfinite(k.t[0]) && std::isfinite(k.t[1]) && std::isfinite(k.t[2]);
+    return k.ok;
+  }
+  void BlendMat(uint8_t *base, uint32_t mtx, const MatKept &from, const MatKept &to, float w)
+  {
+    float qa[4], qb[4], q[4];
+    MatQuat(from.rot, qa);
+    MatQuat(to.rot, qb);
+    float d = 0.0f;
+    for (int i = 0; i < 4; ++i)
+      d += qa[i] * qb[i];
+    if (d < 0.0f)
+      for (float &x : qa)
+        x = -x;
+    float n = 0.0f;
+    for (int i = 0; i < 4; ++i)
+      q[i] = qa[i] + (qb[i] - qa[i]) * w, n += q[i] * q[i];
+    n = std::sqrt(n);
+    if (!(n > 1e-6f))
+      return;
+    for (float &x : q)
+      x /= n;
+    float r[9];
+    QuatMat(q, r);
+    const float sc = from.scale + (to.scale - from.scale) * w;
+    for (int i = 0; i < 3; ++i)
+      for (int c = 0; c < 3; ++c)
+        SF(base, mtx + 16 * i + 4 * c, r[3 * i + c] * sc);
+    for (int c = 0; c < 3; ++c)
+      SF(base, mtx + kMatrixTranslation + 4 * c, from.t[c] + (to.t[c] - from.t[c]) * w);
+  }
+  std::atomic<uint64_t> g_jn_cam_linear{0}, g_jn_cam_cross{0}, g_jn_cam_cross_cut{0}, g_jn_cam_joins{0}, g_jn_cam_join_cuts{0};
+  std::atomic<uint64_t> g_jn_obj_linear{0}, g_jn_obj_cross{0}, g_jn_obj_cross_held{0}, g_jn_obj_pose_blend{0}, g_jn_obj_root_blend{0},
+      g_jn_obj_mat_blend{0}, g_jn_obj_no_kept{0}, g_jn_obj_pose_kept{0}, g_jn_obj_pose_calls{0}, g_jn_obj_pose_other{0},
+      g_jn_obj_pose_off{0}, g_jn_obj_jumps{0};
+  std::atomic<uint64_t> g_fx_join_blends{0}; // Fri 27 Nov evening: emitter places blended at joins (pdz_fix_fx_attach_smooth_Fri27Nov)
+  uint32_t g_jn_jump_lines = 0;
+  thread_local CamFix t_cf;
+  std::atomic<uint64_t> g_cf_linear{0}, g_cf_cut{0}, g_cf_first{0}, g_cf_cuts{0}, g_cf_blocks{0}, g_cf_frames_logged{0};
+  uint32_t g_cf_player = 0;
+  uint32_t g_cf_lines = 0;
+
+  CamJudge &JudgeFor(uint32_t sampler)
+  {
+    for (CamJudge &j : g_cj)
+      if (j.sampler == sampler)
+        return j;
+    CamJudge &j = g_cj[g_cj_next++ % kCamJudges];
+    j = CamJudge{};
+    j.sampler = sampler;
+    return j;
+  }
+
+  // The clip's intervals judged (JudgeCamera's tests, for any camera layer): eye, view turn, look-at, scene with a move.
+  void JudgeClip(const uint8_t *base, CamJudge &c, bool have_tracks)
+  {
+    Root r;
+    const bool root = ReadRoot(base, c.anim, r);
+    for (uint32_t i = 0; i + 1 < c.keys; ++i)
+    {
+      Interval &in = c.in[i];
+      in = Interval{};
+      in.eye = Dist(c.eye[i], c.eye[i + 1]);
+      if (have_tracks && c.use[i] && c.use[i + 1])
+      {
+        in.look = Dist(c.look[i], c.look[i + 1]);
+        in.turn = Turn(c.eye[i], c.look[i], c.eye[i + 1], c.look[i + 1]);
+      }
+      if (in.turn < 0.0f && root && r.nrot)
+      {
+        float dp;
+        Jump(base, r, i, dp, in.turn);
+      }
+      in.scene_change = have_tracks && c.scene[i] != c.scene[i + 1];
+    }
+    c.cuts.clear();
+    for (uint32_t i = 0; i + 1 < c.keys; ++i)
+    {
+      Interval &in = c.in[i];
+      const Interval *p = i > 0 ? &c.in[i - 1] : (c.tail ? &c.tail_in : nullptr);
+      const Interval *n = i + 2 < c.keys ? &c.in[i + 1] : nullptr;
+      const uint32_t e = CutBy(in.eye, p ? p->eye : -1.0f, n ? n->eye : -1.0f, kEyeAbs, kEyeFloor);
+      const uint32_t t = CutBy(in.turn, p ? p->turn : -1.0f, n ? n->turn : -1.0f, kTurnAbs, kTurnFloor);
+      const uint32_t l = CutBy(in.look, p ? p->look : -1.0f, n ? n->look : -1.0f, kLookAbs, kLookFloor);
+      in.why = (e == 1 ? 1u : e == 2 ? 2u : 0u) | (t == 1 ? 4u : t == 2 ? 8u : 0u) | (l == 1 ? 16u : l == 2 ? 32u : 0u);
+      if (in.scene_change && (in.eye > kSceneMove || std::max(in.look, 0.0f) > kSceneMove))
+        in.why |= 64;
+      in.cut = in.why != 0;
+      if (in.cut)
+      {
+        g_cf_cuts.fetch_add(1, std::memory_order_relaxed);
+        c.cuts += fmt::format(" {}-{} ({}: eye {:.0f} cm, turn {:.2f}, look {:.0f} cm)", i, i + 1, WhyText(in.why), in.eye,
+                              in.turn, in.look);
+      }
+    }
+    c.ready = true;
+  }
+
+  // The eye of each key in the world (the clip's root key + its offset, as sub_821EA3F0 places it).
+  void ClipEyes(const uint8_t *base, CamJudge &c)
+  {
+    Root r;
+    float clip[3] = {};
+    const bool root = ReadRoot(base, c.anim, r);
+    if (root)
+      ClipOffset(base, r, clip);
+    for (uint32_t j = 0; j < c.keys; ++j)
+    {
+      float p[3] = {};
+      if (root)
+        KeyPos(base, r, j, p);
+      for (uint32_t a = 0; a < 3; ++a)
+        c.eye[j][a] = p[a] + clip[a];
+    }
+  }
+
+  bool CamLog() { return REXCVAR_GET(pdz_cutscene_camera_log) && g_cf_lines < 60000; }
+
+  // Before the camera layer's clip call: linear mode for a cutscene camera layer clip in Rare's mode 0 (clamped, one key
+  // a frame of 30 fps data).
+  bool CamFixBefore(uint8_t *base, uint32_t sampler, uint32_t ret, double step)
+  {
+    t_cf.on = false;
+    if (ret != 0x822132F0u || REXCVAR_GET(pdz_cutscene_smooth) ||
+        !(REXCVAR_GET(pdz_fix_cutscene_camera_smooth) || REXCVAR_GET(pdz_cutscene_camera_log) ||
+          REXCVAR_GET(pdz_fix_cutscene_characters_smooth)))
+      return false;
+    const uint32_t player = PlayingCutscene(base);
+    if (!player || !pdz::guestmem::Ok(base, sampler, 220))
+      return false;
+    const uint32_t anim = L32(base, sampler + kSmpAnim);
+    if (L32(base, sampler + kSmpInterp) != 0 || L32(base, sampler + kSmpPlayMode) != 1 || !pdz::guestmem::Ok(base, anim, 68) ||
+        L16(base, sampler + kSmpSubdiv) != 0 || LF(base, anim + kAnimKeyStep) != 1.0f)
+      return false;
+    const uint32_t keys = L16(base, anim + kAnimKeys);
+    if (keys < 2 || keys > kMaxKeys)
+      return false;
+    CsStateFor(base, player);
+    if (player != g_cf_player)
+    {
+      g_cf_player = player;
+      for (CamJudge &j : g_cj)
+        j = CamJudge{};
+    }
+    CamJudge &j = JudgeFor(sampler);
+    // c1_datacore_120_on: Rare streams every block's keys into the same clip (the pointer stays), so a new block is a new
+    // clip by the player's block index (+88) too; else only the first block was judged and later cuts were blended.
+    const uint32_t block = L32(base, player + kCsBlock);
+    const bool fresh = j.anim != anim || j.player != player || j.block != block || j.keys != keys || !j.ready;
+    if (fresh)
+    {
+      // A new block's clip: the previous clip's last interval is interval 0's earlier neighbour.
+      j.tail = j.ready && j.keys >= 2 && j.player == player;
+      if (j.tail)
+        j.tail_in = j.in[j.keys - 2];
+      j.anim = anim;
+      j.keys = keys;
+      j.player = player;
+      j.block = block;
+      j.ready = false;
+    }
+    t_cf = CamFix{};
+    t_cf.on = true;
+    t_cf.sampler = sampler;
+    t_cf.keys = keys;
+    t_cf.j = &j;
+    t_cf.first = fresh;
+    if (fresh)
+      j.join_judged = false, j.join_cut = false, j.join_eye = -1.0f, j.join_turn = -1.0f;
+    // t after this frame's step before Rare's clamp: on a block's last frame it passes 1 and Rare drops the time past 1
+    // (its sound sync gives it back on the next block's first frame); the kept frame's place counts it (KeptRel)
+    t_cf.tu = LF(base, sampler + kSmpTime) + LF(base, sampler + kSmpRate) * float(step);
+    if (REXCVAR_GET(pdz_fix_cutscene_camera_smooth))
+      base[sampler + kSmpInterp + 3] = 1;
+    ContinuousTracks(base, Kind::kLayer, sampler);
+    return true;
+  }
+
+  // The lookup for that sample: the interval the frame is in; a cut or the block's first sample: Rare's key (fraction 0).
+  void CamFixKey(uint8_t *base, uint32_t sampler, uint32_t frac_at, uint32_t idx_at)
+  {
+    if (!t_cf.on || sampler != t_cf.sampler || !pdz::guestmem::Ok(base, idx_at, 16) || !pdz::guestmem::Ok(base, frac_at, 4))
+      return;
+    t_cf.armed = true;
+    t_cf.idx_at = idx_at;
+    t_cf.k = L32(base, idx_at + 4);
+    t_cf.t = LF(base, sampler + kSmpTime);
+    const bool fix = base[sampler + kSmpInterp + 3] == 1;
+    float u = fix ? LF(base, frac_at) : 0.0f;
+    CamJudge &j = *t_cf.j;
+    const bool cut = j.ready && t_cf.k + 1 < j.keys && j.in[t_cf.k].cut;
+    if (t_cf.first || cut)
+    {
+      t_cf.hold = true;
+      if (fix)
+        SF(base, frac_at, 0.0f);
+      u = 0.0f;
+    }
+    t_cf.u = u;
+    if (fix && JoinsOn())
+    {
+      const bool kept_ok = j.kept && j.kept_player == j.player && j.kept_block + 1 == j.block;
+      const bool passed = t_cf.first && t_cf.t >= 1.0f;
+      const JoinMap m = passed ? JoinMap{} : JoinAt(t_cf.t, j.keys, kept_ok, j.kept_rel);
+      if (m.on)
+      {
+        const bool held = !m.cross && j.ready && m.k + 1 < j.keys && j.in[m.k].cut;
+        const float uu = held ? 0.0f : m.u;
+        WriteIdx(base, idx_at, frac_at, m.k, uu, j.keys);
+        t_cf.k = m.k, t_cf.u = uu, t_cf.hold = held || m.cross, t_cf.joined = true, t_cf.cross = m.cross;
+        t_cf.pos = m.pos, t_cf.w = m.w;
+      }
+    }
+  }
+
+  // After the camera's sample on a joins-mapped block: in the block's first part the matrix (eye, rotation, scale) and
+  // the continuous tracks blended from the kept frame (none across a cut at the join: the kept frame stays); else the
+  // frame is kept for the next block.
+  void JoinCameraAfter(uint8_t *base, uint32_t sampler, CamJudge &j)
+  {
+    const uint32_t mtx = L32(base, sampler + kSmpMatrix);
+    MatKept now;
+    if (!ReadMat(base, mtx, now))
+    {
+      j.kept = false;
+      return;
+    }
+    const uint32_t layer = sampler - kLayerSampler;
+    const uint32_t buffer = L32(base, layer + kLayerTracks);
+    const uint32_t n = std::min<uint32_t>(t_cont_n, 16);
+    float tr[16] = {};
+    bool tr_ok[16] = {};
+    for (uint32_t i = 0; i < n; ++i)
+      if (t_cont[i] != kNoTrack && pdz::guestmem::Ok(base, buffer + 4 * t_cont[i], 4))
+        tr[i] = LF(base, buffer + 4 * t_cont[i]), tr_ok[i] = std::isfinite(tr[i]);
+    if (t_cf.cross)
+    {
+      if (!j.join_judged)
+      {
+        j.join_judged = true;
+        g_jn_cam_joins.fetch_add(1, std::memory_order_relaxed);
+        j.join_eye = Dist(now.t, j.kept_t);
+        j.join_turn = RotAngle(now.rot, j.kept_rot);
+        const Interval *pr = j.tail ? &j.tail_in : nullptr;
+        const Interval *nx = j.keys >= 2 ? &j.in[0] : nullptr;
+        // the join spans about 1.5 key intervals (the kept frame's position to key 0): judged per key interval
+        const float span = std::max(1.0f, -j.kept_rel);
+        const uint32_t e = CutBy(j.join_eye / span, pr ? pr->eye : -1.0f, nx ? nx->eye : -1.0f, kEyeAbs, kEyeFloor);
+        const uint32_t t = CutBy(j.join_turn / span, pr ? pr->turn : -1.0f, nx ? nx->turn : -1.0f, kTurnAbs, kTurnFloor);
+        const bool scene = j.scene[0] >= 0 && j.kept_scene >= 0 && j.scene[0] != j.kept_scene && j.join_eye > kSceneMove;
+        j.join_cut = e || t || scene;
+        if (j.join_cut)
+          g_jn_cam_join_cuts.fetch_add(1, std::memory_order_relaxed);
+        if (CamLog())
+        {
+          ++g_cf_lines;
+          REXLOG_INFO("pdz_cutscene_camera: f {} block {} camera {:08X}: the join from block {}: eye {:.1f} cm, turn {:.3f} (neighbours: "
+                      "eye {:.1f} / {:.1f}, turn {:.3f} / {:.3f}){}: {}",
+                      L32(base, kClockFrames), j.block, sampler, j.kept_block, j.join_eye, j.join_turn, pr ? pr->eye : -1.0f,
+                      nx ? nx->eye : -1.0f, pr ? pr->turn : -1.0f, nx ? nx->turn : -1.0f, scene ? ", scene changes" : "",
+                      j.join_cut ? "a CUT: the last frame stays until key 0" : "blended into key 0");
+        }
+      }
+      const float w = j.join_cut ? 0.0f : t_cf.w;
+      MatKept kept;
+      kept.ok = true;
+      std::memcpy(kept.rot, j.kept_rot, sizeof kept.rot);
+      kept.scale = j.kept_scale;
+      std::memcpy(kept.t, j.kept_t, sizeof kept.t);
+      BlendMat(base, mtx, kept, now, w);
+      for (uint32_t i = 0; i < n; ++i)
+        if (tr_ok[i] && std::isfinite(j.kept_tracks[i]))
+          SF(base, buffer + 4 * t_cont[i], j.kept_tracks[i] + (tr[i] - j.kept_tracks[i]) * w);
+      t_cf.w = w;
+      (j.join_cut ? g_jn_cam_cross_cut : g_jn_cam_cross).fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    g_jn_cam_linear.fetch_add(1, std::memory_order_relaxed);
+    j.kept = true;
+    j.kept_block = j.block, j.kept_player = j.player, j.kept_rel = KeptRel(t_cf.pos, t_cf.tu, j.keys);
+    std::memcpy(j.kept_rot, now.rot, sizeof now.rot);
+    j.kept_scale = now.scale;
+    std::memcpy(j.kept_t, now.t, sizeof now.t);
+    for (uint32_t i = 0; i < 16; ++i)
+      j.kept_tracks[i] = i < n && tr_ok[i] ? tr[i] : std::numeric_limits<float>::quiet_NaN();
+    j.kept_scene = j.ready && t_cf.k < j.keys ? j.scene[t_cf.k] : -1;
+  }
+
+  // The float tracks of that sample (r3 the track set, r4 the output, r5 the indices, r8 the mode, f1 the fraction): at
+  // the clip's first sample every key decoded in mode 0 (the judge); then the linear decode (the continuous tracks) and
+  // Rare's stepped decode (all tracks), the continuous values written over the step.
+  void CamFixTracks(PPCContext &ctx, uint8_t *base)
+  {
+    t_cf.armed = false;
+    t_cf.tracks = true;
+    const uint32_t out = ctx.r4.u32, idx_at = ctx.r5.u32;
+    const uint32_t slot = L16(base, t_cf.sampler + kSmpTrackOffset);
+    const PPCContext saved = ctx;
+    const auto restore = [&]() {
+      ctx.r3 = saved.r3, ctx.r4 = saved.r4, ctx.r5 = saved.r5, ctx.r6 = saved.r6, ctx.r7 = saved.r7, ctx.r8 = saved.r8;
+      ctx.r9 = saved.r9, ctx.r10 = saved.r10, ctx.f1 = saved.f1;
+    };
+    const uint32_t n = t_cont_n;
+    const auto value = [&](uint32_t i) { return t_cont[i] == kNoTrack ? 0.0f : LF(base, out + 4 * (slot + t_cont[i])); };
+    const uint32_t key = L32(base, idx_at + 4);
+    CamJudge &j = *t_cf.j;
+    if (!j.ready)
+    {
+      ClipEyes(base, j);
+      for (uint32_t k = 0; k < j.keys; ++k)
+      {
+        restore();
+        S32(base, idx_at + 4, k);
+        ctx.r8.u64 = 0;
+        __imp__sub_8271FAE0(ctx, base);
+        const bool look = n > kLookAt + 2 && t_cont[kLookAt] != kNoTrack;
+        for (uint32_t a = 0; a < 3; ++a)
+          j.look[k][a] = look ? value(kLookAt + a) : 0.0f;
+        const float x = t_scene_index >= 0 ? LF(base, out + 4 * (slot + uint32_t(t_scene_index))) : -1.0f;
+        j.scene[k] = x >= 0.0f ? int32_t(x + 0.5f) : -1;
+        j.use[k] = look && t_use_index >= 0 && LF(base, out + 4 * (slot + uint32_t(t_use_index))) > 0.0f;
+      }
+      S32(base, idx_at + 4, key);
+      JudgeClip(base, j, true);
+    }
+    float result[kMaxContinuous] = {};
+    const bool fix = base[t_cf.sampler + kSmpInterp + 3] == 1;
+    if (fix && !t_cf.hold && n)
+    {
+      restore();
+      ctx.r8.u64 = 1;
+      __imp__sub_8271FAE0(ctx, base);
+      for (uint32_t i = 0; i < n; ++i)
+        result[i] = value(i);
+    }
+    restore();
+    ctx.r8.u64 = 0;
+    __imp__sub_8271FAE0(ctx, base);
+    if (fix && !t_cf.hold)
+      for (uint32_t i = 0; i < n; ++i)
+        if (t_cont[i] != kNoTrack)
+          SF(base, out + 4 * (slot + t_cont[i]), result[i]);
+  }
+
+  void CamFixAfter(uint8_t *base, uint32_t sampler)
+  {
+    if (!t_cf.on || sampler != t_cf.sampler)
+      return;
+    const bool fixed = base[sampler + kSmpInterp + 3] == 1;
+    base[sampler + kSmpInterp + 3] = 0;
+    CamJudge &j = *t_cf.j;
+    if (!j.ready)
+    {
+      // No float tracks were decoded: the root's tests only.
+      ClipEyes(base, j);
+      for (uint32_t k = 0; k < j.keys; ++k)
+        j.use[k] = false, j.scene[k] = -1;
+      JudgeClip(base, j, false);
+    }
+    if (t_cf.joined)
+      JoinCameraAfter(base, sampler, j);
+    else if (fixed && JoinsOn())
+      j.kept = false; // a block not mapped (the end): nothing kept
+    if (t_cf.first)
+    {
+      g_cf_blocks.fetch_add(1, std::memory_order_relaxed);
+      if (CamLog())
+      {
+        ++g_cf_lines;
+        REXLOG_INFO("pdz_cutscene_camera: f {} block {} camera {:08X}: a new clip, {} keys / {:.3f} s; scene ids {}..{}; its "
+                    "first sample holds key {} (Rare's); cuts:{}",
+                    L32(base, kClockFrames), j.block, sampler, j.keys, LF(base, j.anim + kAnimLength), j.scene[0],
+                    j.scene[j.keys - 1], t_cf.k, j.cuts.empty() ? std::string(" none") : j.cuts);
+      }
+    }
+    (t_cf.first ? g_cf_first : t_cf.hold ? g_cf_cut : g_cf_linear).fetch_add(1, std::memory_order_relaxed);
+    if (CamLog())
+    {
+      ++g_cf_lines;
+      float eye[3];
+      LV(base, sampler + kSmpRootPos, eye);
+      Root r;
+      float o[3] = {};
+      if (ReadRoot(base, j.anim, r))
+        ClipOffset(base, r, o);
+      std::string mat;
+      if (REXCVAR_GET(pdz_cutscene_objects_log))
+      {
+        const uint32_t m = L32(base, sampler + kSmpMatrix);
+        if (pdz::guestmem::Ok(base, m, 64))
+          mat = fmt::format(" | matrix {:.4f} {:.4f} {:.4f} / {:.4f} {:.4f} {:.4f} / {:.4f} {:.4f} {:.4f} / {:.2f} {:.2f} {:.2f}", LF(base, m),
+                            LF(base, m + 4), LF(base, m + 8), LF(base, m + 16), LF(base, m + 20), LF(base, m + 24), LF(base, m + 32),
+                            LF(base, m + 36), LF(base, m + 40), LF(base, m + 48), LF(base, m + 52), LF(base, m + 56));
+      }
+      REXLOG_INFO("pdz_cutscene_camera: f {} block {} camera {:08X} t {:.4f} key {} u {:.3f} {} eye {:.2f} {:.2f} {:.2f}{}{}",
+                  L32(base, kClockFrames), j.block, sampler, t_cf.t, t_cf.k, t_cf.u,
+                  t_cf.joined ? (t_cf.cross ? fmt::format("cross pos {:.2f} w {:.2f}", t_cf.pos, t_cf.w)
+                                            : fmt::format("{} pos {:.2f}", t_cf.hold ? "HOLD(cut)" : "linear", t_cf.pos))
+                  : t_cf.first ? std::string("HOLD(first)") : t_cf.hold ? std::string("HOLD(cut)") : fixed ? std::string("linear") : std::string("rare"),
+                  eye[0] + o[0], eye[1] + o[1], eye[2] + o[2], t_cf.tracks ? "" : " (no float tracks)", mat);
+    }
+    t_cf.on = false;
+  }
+
+  // ---- Thu 26 Nov, cutscenes round 2: characters, Jo and props (pdz_fix_cutscene_characters_smooth). ----
+  // Every animated object's time / root call (sub_821E8F70) and bones call (sub_821E9000) while a cutscene plays, and
+  // the cutscene's prop / light channels (sub_821EA3F0 from 82222B68 / 822233BC / 82222E58): each of their slots that
+  // plays a streamed block clip (30 keys a second, BlockClip) in Rare's mode 0 is put in mode 1 for the call (+167 = 1,
+  // written back after). Rare's key exactly (the lookup's fraction 0) on the sampler's first sample of a block or a new
+  // clip, on the first camera's judged cut intervals (the same block, the same key index) and on the object's own root
+  // jumps (RootCut). Times, events and the end are Rare's.
+  struct ChState
+  {
+    // keyed by the object and its slot id (Rare gives an object's cutscene slot a new sampler from a shared pool at
+    // every block: run joins3), or by the sampler for a prop / light channel (owner = the sampler, slot 0xFF)
+    uint32_t owner = 0, slot = 0;
+    uint32_t sampler = 0, anim = 0, block = 0, player = 0, frame = 0;
+    bool first = false;
+    // pdz_fix_cutscene_joins
+    bool light = false, join_hold = false;
+    // Fri 27 Nov evening (pdz_fix_fx_attach_smooth_Fri27Nov): an emitter channel (1 = type 4, 2 = an emitter object)
+    // and its place / direction kept at the block's end, for the join's blend
+    uint8_t fx = 0;
+    bool kept_fx = false;
+    uint32_t kept_fx_block = 0;
+    float kept_fx_v[6] = {};
+    bool obj_jump = false;            // this block's join is a jump for this object (its root or a bone): no blend
+    uint32_t jump_block = 0;          // the block obj_jump was judged for
+    float tu = 0.0f;
+    uint32_t tu_frame = 0;
+    JoinMap jm;
+    bool kept = false, kept_root = false, kept_mat = false;
+    uint32_t kept_block = 0, kept_player = 0, kept_bones = 0, kept_root_block = 0, kept_mat_block = 0;
+    float kept_rel = 0.0f, kept_world[3] = {};
+    MatKept kept_m;
+    std::vector<float> kept_pose;
+    // Thu 26 Nov night (pdz_fix_cutscene_vehicles_smooth): how fast the object moved just before the join, so a fast
+    // steady move is not taken for a jump: the clip's last root interval (cm / rad a key) and the bones' recent speed
+    float kept_pos = 0.0f;
+    float root_last_step = -1.0f, root_last_turn = -1.0f;
+    float bone_rate_t = 0.0f, bone_rate_r = 0.0f;
+    // Fri 27 Nov day (pdz_fix_cutscene_cut_through): the old clip's interval before its last, and whether its last was
+    // a cut (Rare puts a next-shot place in the old clip's last interval: Subway block 102 -> 103, Jo 5 m)
+    float root_prev_step = -1.0f, root_prev_turn = -1.0f;
+    bool root_last_cut = false;
+    bool cut_root_ok = false;   // the cut interval's root move carries through (judged once per interval)
+    uint32_t cut_judged_block = 0xFFFFFFFFu, cut_judged_k = 0xFFFFFFFFu;
+    uint32_t cut_join_block = 0xFFFFFFFFu; // the join (block) a cut at the join was judged for
+    bool cut_join_root_ok = true, cut_join_hold = false;
+    float mat_pos = 0.0f, mat_rate = 0.0f; // a prop channel's recent move a key (its matrix), for the same test
+    // Fri 27 Nov (pdz_fix_cutscene_motion_holds): a camera cut interval this object moves through (not held) unless
+    // its own pose jumps there (then the rest of that interval is held)
+    uint32_t cut_interp_frame = 0, cut_interp_k = 0xFFFFFFFFu, cut_hold_block = 0xFFFFFFFFu, cut_hold_k = 0xFFFFFFFFu;
+    uint32_t root_log_block = 0xFFFFFFFFu, root_log_k = 0xFFFFFFFFu;
+    // Fri 27 Nov (pdz_cutscene_still_log): the hold reasons of a frame (bits, kSr*) and the still-frame tally
+    uint32_t sr_frame = 0, sr_bits = 0;
+    uint32_t sc_frame = 0, sc_bits = 0, sc_block = 0, sc_prev_block = 0, sc_last_move = 0, sc_run = 0;
+    float sc_t = -1.0f, sc_prev_t = -1.0f, sc_step = 0.0f;
+    bool sc_have = false, sc_prev_have = false;
+    uint32_t sc_run_r[8] = {};
+    std::vector<float> sc_cur, sc_prev; // the pose (+ root) of frame sc_frame and of the frame before
+  };
+  // still-frame causes (pdz_cutscene_still_log)
+  constexpr uint32_t kSrCamCut = 1, kSrJoinJump = 2, kSrRoot = 4, kSrNewClip = 8, kSrEnd = 16;
+  enum StillCause : uint32_t
+  {
+    kScKeys = 0,     // Rare's own identical keys (no hold, time moved): real stillness
+    kScCamCut = 1,   // held at a camera cut (in a block, or a cut at a join)
+    kScJoinJump = 2, // held at a block join judged a jump (the object's root or a bone)
+    kScRoot = 3,     // held at a root jump inside a block
+    kScNewClip = 4,  // a new clip / block start with no kept frame (key 0 held until due)
+    kScClock = 5,    // the cutscene's step was 0 (the picture waited for its clock)
+    kScOther = 6,    // anything else (the block's end clamp: time stuck at 1)
+    kScCauses = 7
+  };
+  constexpr const char *kScNames[kScCauses] = {"Rare's identical keys", "camera cut", "join judged a jump", "root jump in a block",
+                                                "new clip / block start", "clock (step 0)", "other (block end clamp)"};
+  std::atomic<uint64_t> g_sc[kScCauses]{}, g_sc_anim{0}, g_sc_moves{0}, g_sc_frames{0};
+  constexpr uint32_t kChStates = 128;
+  ChState g_ch[kChStates];
+  uint32_t g_ch_next = 0;
+  struct ChCall
+  {
+    uint32_t n = 0;
+    uint32_t smp[8];
+    ChState *st[8];
+    uint32_t player = 0, block = 0;
+    bool time_call = false, channel = false;
+    uint32_t frame = 0; // Fri 27 Nov: the clock's frame of this call (pdz_cutscene_still_log)
+  };
+  thread_local ChCall t_ch;
+  // Fri 27 Nov (pdz_cutscene_still_log): a hold reason for this slot in this frame
+  void ChReason(ChState &c, uint32_t bit)
+  {
+    if (c.sr_frame != t_ch.frame)
+      c.sr_frame = t_ch.frame, c.sr_bits = 0;
+    c.sr_bits |= bit;
+  }
+  // Fri 27 Nov: fewer holds for fast motion (needs pdz_fix_cutscene_vehicles_smooth's relative tests)
+  bool MotionHolds() { return REXCVAR_GET(pdz_fix_cutscene_motion_holds) && REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth); }
+  // Fri 27 Nov day: objects never blended toward a next-shot key while the camera still shows the old shot
+  bool CutThrough() { return MotionHolds() && REXCVAR_GET(pdz_fix_cutscene_cut_through); }
+  std::atomic<uint64_t> g_ct_through{0}, g_ct_held_root{0}, g_ct_held_pose{0}, g_ct_join_through{0}, g_ct_join_held{0};
+  uint32_t g_ct_lines = 0;
+  // A move at a cut against its neighbours (< 0 = absent): it carries straight through.
+  bool Through(float d, float prev, float next, float ratio_allow)
+  {
+    const float mx = std::max(prev, next);
+    return d <= kThroughRatio * std::max(mx, 0.0f) + ratio_allow;
+  }
+  std::atomic<uint64_t> g_mh_cut_moved{0}, g_mh_join_cut_moved{0}, g_mh_cut_pose_held{0};
+  uint32_t g_mh_lines = 0;
+  // the first frame of an object's root-jump hold inside a block (pdz_cutscene_still_log): the interval's move and
+  // its neighbours'
+  void RootCutLog(const uint8_t *base, ChState &c, uint32_t keys, uint32_t k)
+  {
+    if (!REXCVAR_GET(pdz_cutscene_still_log) || g_mh_lines >= 150 || (c.root_log_block == c.block && c.root_log_k == k))
+      return;
+    c.root_log_block = c.block, c.root_log_k = k;
+    Root r;
+    if (!ReadRoot(base, c.anim, r) || k + 1 >= keys)
+      return;
+    float dp, da, pp = -1.0f, pa = -1.0f, np = -1.0f, na = -1.0f;
+    Jump(base, r, k, dp, da);
+    if (k > 0)
+      Jump(base, r, k - 1, pp, pa);
+    if (k + 2 < keys)
+      Jump(base, r, k + 1, np, na);
+    ++g_mh_lines;
+    REXLOG_INFO("pdz_cutscene_still: f {} block {} object {:08X} slot {}: root jump held in interval {}-{}: {:.1f} cm / {:.2f} rad (before "
+                "{:.1f} / {:.2f}, after {:.1f} / {:.2f})",
+                t_ch.frame, c.block, c.owner, c.slot, k, k + 1, dp, da, pp, pa, np, na);
+  }
+  std::atomic<uint64_t> g_ch_linear{0}, g_ch_first{0}, g_ch_cam_cut{0}, g_ch_root_cut{0}, g_ch_slots{0}, g_ch_dup{0};
+  std::atomic<uint64_t> g_ch_midframe{0}, g_ch_stale{0};
+  uint32_t g_ch_midframe_lines = 0;
+
+  // Thu 26 Nov night: the state's clip is the one its sampler plays now and still a readable block clip (else Rare's
+  // sample for this call: nothing of ours is read through it).
+  bool ChLive(const uint8_t *base, const ChState &c, uint32_t smp)
+  {
+    if (L32(base, smp + kSmpAnim) == c.anim && pdz::guestmem::Ok(base, c.anim, 68) && BlockClip(base, c.anim))
+      return true;
+    g_ch_stale.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+
+  uint32_t g_cs_state_player = 0, g_cs_state_block = 0;
+  std::atomic<uint64_t> g_cs_state_resets{0};
+  void CsStateReset(const char *why)
+  {
+    uint32_t judges = 0, states = 0;
+    for (const CamJudge &j : g_cj)
+      judges += j.sampler != 0;
+    for (const ChState &c : g_ch)
+      states += c.owner != 0;
+    if (g_cs_state_resets.load(std::memory_order_relaxed) < 40)
+      REXLOG_INFO("pdz_cutscene_joins: {} camera judge(s) and {} object state(s) of the last cutscene dropped ({})", judges, states, why);
+    for (CamJudge &j : g_cj)
+      j = CamJudge{};
+    g_cj_next = 0;
+    for (ChState &c : g_ch)
+      c = ChState{};
+    g_ch_next = 0;
+    g_cf_player = 0;
+    g_cs_state_player = 0, g_cs_state_block = 0;
+    g_cs_state_resets.fetch_add(1, std::memory_order_relaxed);
+  }
+  // Called first by every per-cutscene entry (camera, objects, channels): a new player address or the block index
+  // going back = another cutscene: nothing of the last one is kept.
+  void CsStateFor(const uint8_t *base, uint32_t player)
+  {
+    const uint32_t block = L32(base, player + kCsBlock);
+    if (player != g_cs_state_player || block < g_cs_state_block)
+    {
+      if (g_cs_state_player != 0)
+        CsStateReset(player != g_cs_state_player ? "another cutscene player" : "the block index went back: another cutscene");
+      g_cs_state_player = player;
+    }
+    g_cs_state_block = block;
+  }
+
+  ChState &ChFor(uint32_t owner, uint32_t slot)
+  {
+    for (ChState &c : g_ch)
+      if (c.owner == owner && c.slot == slot)
+        return c;
+    ChState &c = g_ch[g_ch_next++ % kChStates];
+    c = ChState{};
+    c.owner = owner, c.slot = slot;
+    return c;
+  }
+
+  // One sampler: linear for this call when it plays a block clip in mode 0.
+  void ChAdd(uint8_t *base, uint32_t smp, uint32_t player, uint32_t block, uint32_t frame, double step, bool time_call,
+             uint32_t owner, uint32_t slot_id)
+  {
+    if (t_ch.n >= 8 || !pdz::guestmem::Ok(base, smp, 220))
+      return;
+    const uint32_t anim = L32(base, smp + kSmpAnim);
+    if (L32(base, smp + kSmpInterp) != 0 || L32(base, smp + kSmpPlayMode) != 1 || L16(base, smp + kSmpSubdiv) != 0 ||
+        !pdz::guestmem::Ok(base, anim, 68) || LF(base, anim + kAnimKeyStep) != 1.0f || !BlockClip(base, anim))
+      return;
+    const uint32_t keys = L16(base, anim + kAnimKeys);
+    if (keys < 2 || keys > kMaxKeys)
+      return;
+    ChState &c = ChFor(owner, slot_id);
+    for (uint32_t i = 0; i < t_ch.n; ++i)
+      if (t_ch.st[i] == &c)
+        return;
+    if (c.frame != frame || c.anim != anim || c.sampler != smp)
+    {
+      // the first call of this frame decides: a new block, a new clip, a new sampler or a new cutscene = its first sample.
+      // Thu 26 Nov night: also a later call of the same frame with another clip or sampler (log 083's crash: the clip
+      // was kept from the frame's first call, and Rare had since decoded the next block over it).
+      if (c.frame == frame && c.anim != anim)
+      {
+        g_ch_midframe.fetch_add(1, std::memory_order_relaxed);
+        if (g_ch_midframe_lines < 20)
+        {
+          ++g_ch_midframe_lines;
+          REXLOG_INFO("pdz_cutscene_characters: f {} block {} (was {}) object {:08X} slot {}: a new clip {:08X} (was {:08X}) and sampler "
+                      "{:08X} (was {:08X}) in a later call of the same frame ({} call): its state follows the new clip",
+                      frame, block, c.block, owner, slot_id, anim, c.anim, smp, c.sampler, time_call ? "time" : "bones");
+        }
+      }
+      c.first = c.anim != anim || c.block != block || c.player != player || c.sampler != smp;
+      c.anim = anim, c.block = block, c.player = player, c.frame = frame;
+    }
+    c.sampler = smp;
+    // t after this frame's step before Rare's clamp (KeptRel): set at the time call, reused by the frame's bones call
+    if (time_call)
+      c.tu = LF(base, smp + kSmpTime) + LF(base, smp + kSmpRate) * float(step), c.tu_frame = frame, c.sc_step = float(step);
+    else if (c.tu_frame != frame)
+      c.tu = LF(base, smp + kSmpTime), c.tu_frame = frame;
+    base[smp + kSmpInterp + 3] = 1;
+    t_ch.smp[t_ch.n] = smp;
+    t_ch.st[t_ch.n] = &c;
+    ++t_ch.n;
+  }
+
+  // Before an object's time or bones call: its block-clip slots.
+  void ChObjectBefore(uint8_t *base, uint32_t obj, double step, bool time_call)
+  {
+    t_ch.n = 0;
+    t_ch.time_call = time_call, t_ch.channel = false;
+    if (!REXCVAR_GET(pdz_fix_cutscene_characters_smooth) || REXCVAR_GET(pdz_cutscene_smooth))
+      return;
+    const uint32_t player = PlayingCutscene(base);
+    if (!player || !pdz::guestmem::Ok(base, obj, 80))
+      return;
+    CsStateFor(base, player);
+    const uint32_t A = L32(base, obj + kObjAnim);
+    if (!pdz::guestmem::Ok(base, A, 8))
+      return;
+    const uint32_t S = L32(base, A + kAnimSlots);
+    if (!pdz::guestmem::Ok(base, S, 64))
+      return;
+    const uint32_t nodes = L32(base, S + kSlotList), head = L32(base, S + 20);
+    if (!head || !pdz::guestmem::Ok(base, nodes, 8))
+      return;
+    t_ch.player = player;
+    t_ch.block = L32(base, player + kCsBlock);
+    const uint32_t frame = L32(base, kClockFrames);
+    t_ch.frame = frame;
+    // The slots in list order; for a repeated id the LAST one (at a block's first frame the old block's slot, at t = 1,
+    // is still listed before the new block's: run joins4) is the one sampled here; the earlier stays Rare's.
+    uint32_t slots[24], n = 0;
+    int32_t i = int16_t(int32_t(head - nodes) >> 3);
+    for (int g = 0; i != -1 && g < 24; ++g)
+    {
+      const uint32_t node = nodes + uint32_t(i) * 8;
+      if (!pdz::guestmem::Ok(base, node, 8))
+        break;
+      const uint32_t slot = L32(base, node + 4);
+      i = int16_t(L16(base, node + 2));
+      if (pdz::guestmem::Ok(base, slot, 340))
+        slots[n++] = slot;
+    }
+    for (uint32_t a = 0; a < n; ++a)
+    {
+      bool later = false;
+      for (uint32_t b = a + 1; b < n && !later; ++b)
+        later = base[slots[b]] == base[slots[a]];
+      if (later)
+      {
+        g_ch_dup.fetch_add(1, std::memory_order_relaxed);
+        continue;
+      }
+      ChAdd(base, slots[a] + kSlotSampler, player, t_ch.block, frame, step, time_call, obj, base[slots[a]]);
+    }
+    g_ch_slots.fetch_add(t_ch.n, std::memory_order_relaxed);
+  }
+
+  // Before a prop / light channel's clip call.
+  bool ChChannelBefore(uint8_t *base, uint32_t sampler, uint32_t ret, double step)
+  {
+    t_ch.n = 0;
+    t_ch.time_call = true, t_ch.channel = true;
+    // Fri 27 Nov day (pdz_fix_effects_smooth): the cutscene's emitter channels (type 4, sub_82223A50) and emitter
+    // objects (sub_825A4918: the Outpost jets' exhausts) too, as lights: Rare's linear mode for the call (their place /
+    // direction tracks move every frame), held at camera cuts, no matrix to blend
+    const bool fx_attach = REXCVAR_GET(pdz_fix_fx_attach_smooth_Fri27Nov);
+    const bool emitter =
+        (ret == 0x82223A7Cu || ret == 0x825A4938u) && (REXCVAR_GET(pdz_fix_effects_smooth) || fx_attach);
+    if ((ret != 0x82222B68u && ret != 0x822233BCu && ret != 0x82222E58u && !emitter) ||
+        !REXCVAR_GET(pdz_fix_cutscene_characters_smooth) || REXCVAR_GET(pdz_cutscene_smooth))
+      return false;
+    const uint32_t player = PlayingCutscene(base);
+    if (!player)
+      return false;
+    CsStateFor(base, player);
+    t_ch.player = player;
+    t_ch.block = L32(base, player + kCsBlock);
+    t_ch.frame = L32(base, kClockFrames);
+    ChAdd(base, sampler, player, t_ch.block, L32(base, kClockFrames), step, true, sampler, 0xFFu);
+    if (t_ch.n)
+    {
+      // lights keep Rare's timing (no matrix to blend); emitters too unless pdz_fix_fx_attach_smooth_Fri27Nov puts them
+      // on the objects' mapping (Fri 27 Nov evening: one key ahead of the jet they sit on, and a step at every join)
+      t_ch.st[0]->light = ret == 0x82222E58u || (emitter && !fx_attach);
+      t_ch.st[0]->fx = emitter && fx_attach ? (ret == 0x825A4938u ? 2 : 1) : 0;
+    }
+    if (emitter && REXCVAR_GET(pdz_cutscene_objects_log))
+    {
+      static uint32_t s_told = 0;
+      if (s_told < 6)
+      {
+        ++s_told;
+        REXLOG_INFO("pdz_cutscene_fx: an emitter {} sample (sampler {:08X}, interp {}): {}", ret == 0x825A4938u ? "object's" : "channel's",
+                    sampler, L32(base, sampler + kSmpInterp), t_ch.n ? "Rare's linear mode for the call (pdz_fix_effects_smooth)" : "not a block clip: left as Rare's");
+      }
+    }
+    return t_ch.n != 0;
+  }
+
+  bool ChCameraCut(uint32_t player, uint32_t block, uint32_t k); // (below)
+
+  // The camera's verdict on this block's join, for objects (they sample before the camera): the camera's own once it
+  // judged this block; before that the eye test alone (the camera clip's key 0 against the camera's kept eye).
+  bool ChJoinCut(const uint8_t *base, uint32_t player, uint32_t block)
+  {
+    for (const CamJudge &j : g_cj)
+      if (j.player == player && j.block == block && j.join_judged)
+        return j.join_cut;
+    for (const CamJudge &j : g_cj)
+    {
+      if (j.player != player || !j.kept || j.kept_block + 1 != block || j.keys < 2 || !pdz::guestmem::Ok(base, j.sampler, 220))
+        continue;
+      // the camera's sampler must still play the clip it was judged on (Rare streams each block into the same clip)
+      const uint32_t anim = L32(base, j.sampler + kSmpAnim);
+      Root r;
+      if (anim != j.anim || !pdz::guestmem::Ok(base, anim, 68) || !BlockClip(base, anim) || !ReadRoot(base, anim, r))
+        return false;
+      float p[3], o[3];
+      KeyPos(base, r, 0, p);
+      ClipOffset(base, r, o);
+      for (int a = 0; a < 3; ++a)
+        p[a] += o[a];
+      const float d = Dist(p, j.kept_t) / std::max(1.0f, -j.kept_rel);
+      // Fri 27 Nov day (pdz_fix_cutscene_cut_through): a camera whose last interval was itself a cut (Subway block 102:
+      // 15 m at key 6, then 15 m back at the join) is judged against the interval before it, so the objects know the
+      // join is a cut from its first frame (the camera's own judge comes a frame later)
+      float prev = j.ready ? j.in[j.keys - 2].eye : -1.0f;
+      if (CutThrough() && j.ready && j.keys >= 3 && j.in[j.keys - 2].cut)
+        prev = j.in[j.keys - 3].eye;
+      return CutBy(d, prev, -1.0f, kEyeAbs, kEyeFloor) != 0;
+    }
+    return false;
+  }
+
+  void ChAfter(uint8_t *base)
+  {
+    for (uint32_t k = 0; k < t_ch.n; ++k)
+    {
+      const uint32_t smp = t_ch.smp[k];
+      base[smp + kSmpInterp + 3] = 0;
+      ChState &c = *t_ch.st[k];
+      if (!t_ch.time_call || !c.jm.on || c.light || !ChLive(base, c, smp))
+        continue;
+      const bool kept_ok = c.kept_player == t_ch.player;
+      if (c.fx)
+      {
+        // Fri 27 Nov evening (pdz_fix_fx_attach_smooth_Fri27Nov): the emitter's place / direction, written by Rare's
+        // sampling call just now and copied to the emitter by its caller next (type 4 sub_82223A50: channel = sampler -
+        // 0x14, place +0x130, direction +0x110, 82223B2C; emitter object sub_825A4918: sampler +0x3C4, place +0x3A0,
+        // direction +0x380): at a join blended from the place shown at the block's end with the objects' weight.
+        const uint32_t o = c.fx == 1 ? smp - 0x14u : smp - 0x3C4u;
+        const uint32_t pl = o + (c.fx == 1 ? 0x130u : 0x3A0u), dr = o + (c.fx == 1 ? 0x110u : 0x380u);
+        if (!pdz::guestmem::Ok(base, pl, 12) || !pdz::guestmem::Ok(base, dr, 12))
+          continue;
+        float now[6];
+        for (int i = 0; i < 3; ++i)
+          now[i] = LF(base, pl + 4 * i), now[3 + i] = LF(base, dr + 4 * i);
+        if (c.jm.cross)
+        {
+          if (c.kept_fx && kept_ok && c.kept_fx_block + 1 == c.block)
+          {
+            const float w = c.join_hold ? 0.0f : c.jm.w;
+            float v[6];
+            for (int i = 0; i < 6; ++i)
+              v[i] = c.kept_fx_v[i] + (now[i] - c.kept_fx_v[i]) * w;
+            const float len = std::sqrt(v[3] * v[3] + v[4] * v[4] + v[5] * v[5]);
+            const float nlen = std::sqrt(now[3] * now[3] + now[4] * now[4] + now[5] * now[5]);
+            if (len > 1e-6f && nlen > 1e-6f)
+              for (int i = 3; i < 6; ++i)
+                v[i] *= nlen / len;
+            for (int i = 0; i < 3; ++i)
+              SF(base, pl + 4 * i, v[i]), SF(base, dr + 4 * i, v[3 + i]);
+            g_fx_join_blends.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+        else
+        {
+          std::memcpy(c.kept_fx_v, now, sizeof now);
+          c.kept_fx = true, c.kept_fx_block = c.block, c.kept_player = t_ch.player;
+          c.kept_rel = KeptRel(c.jm.pos, c.tu, L16(base, c.anim + kAnimKeys));
+        }
+        continue;
+      }
+      if (t_ch.channel)
+      {
+        // a prop channel: its matrix as the camera's
+        const uint32_t mtx = L32(base, smp + kSmpMatrix);
+        MatKept now;
+        if (!ReadMat(base, mtx, now))
+        {
+          c.kept_mat = false;
+          continue;
+        }
+        if (c.jm.cross)
+        {
+          if (c.kept_mat && kept_ok && c.kept_mat_block + 1 == c.block)
+          {
+            bool jump = Dist(now.t, c.kept_m.t) > kEyeAbs;
+            // Fri 27 Nov day (pdz_fix_cutscene_cut_through): a cut at the join: kept unless it moves on as it moved
+            if (!jump && CutThrough() && ChJoinCut(base, t_ch.player, t_ch.block))
+            {
+              const float d = Dist(now.t, c.kept_m.t) / std::max(1.0f, -c.kept_rel);
+              jump = !Through(d, c.mat_rate, -1.0f, kThroughRootCm);
+              if (c.cut_join_block != c.block)
+              {
+                c.cut_join_block = c.block;
+                (jump ? g_ct_join_held : g_ct_join_through).fetch_add(1, std::memory_order_relaxed);
+                if (REXCVAR_GET(pdz_cutscene_cut_log) && g_ct_lines < 3000)
+                {
+                  ++g_ct_lines;
+                  REXLOG_INFO("pdz_cutscene_cut: f {} block {} prop channel {:08X}: a cut at the join: it moves {:.1f} cm a key, {:.1f} "
+                              "before: {}",
+                              L32(base, kClockFrames), c.block, c.owner, d, c.mat_rate,
+                              jump ? "KEPT (the frame shown before the cut until key 0)" : "moves through");
+                }
+              }
+              if (jump)
+                ChReason(c, kSrCamCut);
+            }
+            BlendMat(base, mtx, c.kept_m, now, c.join_hold || jump ? 0.0f : c.jm.w);
+            g_jn_obj_mat_blend.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+        else
+        {
+          // Fri 27 Nov day: its recent move a key (halved with every key that passes), for a cut at the next join
+          if (c.kept_mat && c.kept_mat_block == c.block)
+          {
+            const float dpos = c.jm.pos - c.mat_pos;
+            if (dpos > 0.05f && dpos < 1.5f)
+              c.mat_rate = std::max(c.mat_rate * std::exp2(-dpos), Dist(now.t, c.kept_m.t) / dpos);
+          }
+          else
+            c.mat_rate = 0.0f;
+          c.mat_pos = c.jm.pos;
+          c.kept_m = now, c.kept_mat = true, c.kept_mat_block = c.block, c.kept_player = t_ch.player;
+          c.kept_rel = KeptRel(c.jm.pos, c.tu, L16(base, c.anim + kAnimKeys));
+        }
+        continue;
+      }
+      // an object's root (sampler +96, relative to its clip: + the clip's offset = its place in the world)
+      Root r;
+      float o[3] = {};
+      const bool have_root = ReadRoot(base, c.anim, r);
+      if (have_root)
+        ClipOffset(base, r, o);
+      float world[3];
+      for (int a = 0; a < 3; ++a)
+        world[a] = LF(base, smp + kSmpRootPos + 4 * a) + o[a];
+      if (!std::isfinite(world[0]) || !std::isfinite(world[1]) || !std::isfinite(world[2]))
+        continue;
+      if (c.jm.cross)
+      {
+        if (c.kept_root && kept_ok && c.kept_root_block + 1 == c.block)
+        {
+          if (c.jump_block != c.block)
+            c.jump_block = c.block, c.obj_jump = false;
+          if (!REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth))
+          {
+            if (Dist(world, c.kept_world) > kEyeAbs)
+              c.obj_jump = true;
+          }
+          else
+          {
+            // the join's move a key against the old clip's last interval and the new clip's first (Rare's keys)
+            const float span = std::max(1.0f, -c.kept_rel);
+            float first_step = -1.0f, first_turn = -1.0f;
+            if (have_root && L16(base, c.anim + kAnimKeys) >= 2)
+              Jump(base, r, 0, first_step, first_turn);
+            const float dj = Dist(world, c.kept_world) / span;
+            // Fri 27 Nov (pdz_fix_cutscene_motion_holds): under 50 cm a key it blends (a small pop of Rare's data:
+            // a 33 ms slide instead of a held frame and a pop; Subway block 49: 19 cm)
+            // Fri 27 Nov day (pdz_fix_cutscene_cut_through): a camera cut at this join: the root moves on only if it
+            // carries straight through (against the old clip's last move that is not itself a cut, and the new first)
+            if (!c.obj_jump && CutThrough() && ChJoinCut(base, t_ch.player, t_ch.block) &&
+                !Through(dj, c.root_last_cut ? c.root_prev_step : c.root_last_step, first_step, kThroughRootCm))
+            {
+              c.obj_jump = true, c.cut_join_hold = true;
+              if (c.cut_join_block != c.block)
+              {
+                c.cut_join_block = c.block;
+                g_ct_join_held.fetch_add(1, std::memory_order_relaxed);
+                if (REXCVAR_GET(pdz_cutscene_cut_log) && g_ct_lines < 3000)
+                {
+                  ++g_ct_lines;
+                  REXLOG_INFO("pdz_cutscene_cut: f {} block {} object {:08X} slot {}: a cut at the join: root {:.1f} cm a key (before {:.1f}{}, "
+                              "after {:.1f}): KEPT (its root; judged with the root)",
+                              L32(base, kClockFrames), c.block, c.owner, c.slot, dj,
+                              c.root_last_cut ? c.root_prev_step : c.root_last_step, c.root_last_cut ? ", the last move being a cut" : "",
+                              first_step);
+                }
+              }
+            }
+            if (!c.obj_jump && CutBy(dj, c.root_last_step, first_step, kEyeAbs, MotionHolds() ? kJoinRootFloor : kEyeFloor))
+            {
+              c.obj_jump = true;
+              if (g_jn_jump_lines < 200)
+              {
+                ++g_jn_jump_lines;
+                REXLOG_INFO("pdz_cutscene_joins: f {} block {} object {:08X} slot {}: its root jumps at the join ({:.1f} cm a key; the old clip's "
+                            "last interval {:.1f}, the new clip's first {:.1f}): its last frame stays until key 0",
+                            L32(base, kClockFrames), c.block, c.owner, c.slot, dj, c.root_last_step, first_step);
+              }
+            }
+          }
+          const float w = c.join_hold || c.obj_jump ? 0.0f : c.jm.w;
+          if (c.obj_jump && !c.join_hold)
+            ChReason(c, kSrJoinJump);
+          for (int a = 0; a < 3; ++a)
+            SF(base, smp + kSmpRootPos + 4 * a, c.kept_world[a] + (world[a] - c.kept_world[a]) * w - o[a]);
+          g_jn_obj_root_blend.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      else
+      {
+        std::memcpy(c.kept_world, world, sizeof world);
+        c.kept_root = true, c.kept_root_block = c.block, c.kept_player = t_ch.player;
+        const uint32_t keys = L16(base, c.anim + kAnimKeys);
+        c.kept_rel = KeptRel(c.jm.pos, c.tu, keys);
+        // the clip's last root interval, for the next join's jump test (the clip is gone once the next block decodes)
+        c.root_last_step = c.root_last_turn = -1.0f;
+        if (have_root && keys >= 2)
+          Jump(base, r, keys - 2, c.root_last_step, c.root_last_turn);
+        // Fri 27 Nov day (pdz_fix_cutscene_cut_through): the interval before the last, and whether the last is a cut
+        c.root_prev_step = c.root_prev_turn = -1.0f;
+        if (have_root && keys >= 3)
+          Jump(base, r, keys - 3, c.root_prev_step, c.root_prev_turn);
+        c.root_last_cut = keys >= 2 && (ChCameraCut(t_ch.player, t_ch.block, keys - 2) ||
+                                        (have_root && RootCut(base, c.anim, keys, keys - 2, kJoinRootFloor)));
+      }
+    }
+    t_ch.n = 0;
+  }
+
+  // After a slot's bones decode (sub_8271F7B8: its pose buffer [sampler +116], 48 bytes a bone): in its block's first
+  // part blended from the kept pose (each bone: the rotation quaternion in the same hemisphere, lerped, normalized; the
+  // translation and scale lerped); else the pose is kept for the next block.
+  void ChPoseBlend(uint8_t *base, uint32_t sampler)
+  {
+    uint32_t w = 0;
+    while (w < t_ch.n && t_ch.smp[w] != sampler)
+      ++w;
+    g_jn_obj_pose_calls.fetch_add(1, std::memory_order_relaxed);
+    if (w == t_ch.n)
+    {
+      g_jn_obj_pose_other.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    ChState &c = *t_ch.st[w];
+    if (!c.jm.on || c.light || !ChLive(base, c, sampler))
+    {
+      g_jn_obj_pose_off.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    const uint32_t pose = L32(base, sampler + kSmpPose);
+    const uint32_t bones = L16(base, sampler + kSmpBones);
+    if (!bones || bones > kMaxBones || !pdz::guestmem::Ok(base, pose, bones * 48))
+      return;
+    if (!c.jm.cross)
+    {
+      // Thu 26 Nov night (pdz_fix_cutscene_vehicles_smooth): the bones' recent speed a key (the largest bone; halved
+      // with every key that passes), from this frame's pose against the one kept the frame before in this block
+      if (REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth))
+      {
+        if (c.kept && c.kept_block == c.block && c.kept_bones == bones && c.kept_pose.size() == bones * 12)
+        {
+          const float dpos = c.jm.pos - c.kept_pos;
+          if (dpos > 0.05f && dpos < 1.5f)
+          {
+            float dt = 0.0f, dr = 0.0f;
+            for (uint32_t b = 0; b < bones; ++b)
+            {
+              float d2 = 0.0f, dot = 0.0f, na = 0.0f, nb = 0.0f;
+              for (uint32_t i = 0; i < 3; ++i)
+              {
+                const float d = LF(base, pose + b * 48 + 16 + 4 * i) - c.kept_pose[b * 12 + 4 + i];
+                d2 += d * d;
+              }
+              for (uint32_t i = 0; i < 4; ++i)
+              {
+                const float a = c.kept_pose[b * 12 + i], q = LF(base, pose + b * 48 + 4 * i);
+                dot += a * q, na += a * a, nb += q * q;
+              }
+              dt = std::max(dt, std::sqrt(d2));
+              if (na > 0.9f && na < 1.1f && nb > 0.9f && nb < 1.1f)
+                dr = std::max(dr, 2.0f * std::acos(std::min(1.0f, std::fabs(dot) / std::sqrt(na * nb))));
+            }
+            // Fri 27 Nov (pdz_fix_cutscene_motion_holds): moving through a camera cut's interval, but the pose jumps
+            // there (re-posed for the next shot): the frame shown before is put back and the rest of the interval held
+            // Fri 27 Nov day (pdz_fix_cutscene_cut_through): there, only a pose that moves on as it moved (1.5x the bones'
+            // own speed + 1 cm / 0.05 rad a key) is blended; the 30 cm / 1 rad floor let the Subway lift's re-pose through
+            const bool tight = CutThrough();
+            const float lim_t = tight ? kThroughRatio * c.bone_rate_t + kThroughBoneCm : std::max(30.0f, kJumpOverRate * c.bone_rate_t);
+            const float lim_r = tight ? kThroughRatio * c.bone_rate_r + kThroughBoneRad : std::max(1.0f, kJumpOverRate * c.bone_rate_r);
+            if (MotionHolds() && c.cut_interp_frame == t_ch.frame && (dt / dpos > lim_t || dr / dpos > lim_r))
+            {
+              if (tight)
+              {
+                g_ct_held_pose.fetch_add(1, std::memory_order_relaxed);
+                if (REXCVAR_GET(pdz_cutscene_cut_log) && g_ct_lines < 3000)
+                {
+                  ++g_ct_lines;
+                  REXLOG_INFO("pdz_cutscene_cut: f {} block {} k {} object {:08X} slot {} ({} bones): its pose at the cut moves {:.1f} cm / "
+                              "{:.3f} rad a key, its bones' speed before {:.1f} cm / {:.3f} rad: KEPT (the frame shown before the cut)",
+                              L32(base, kClockFrames), c.block, c.cut_interp_k, c.owner, c.slot, bones, dt / dpos, dr / dpos,
+                              c.bone_rate_t, c.bone_rate_r);
+                }
+              }
+              for (uint32_t i = 0; i < bones * 12; ++i)
+                SF(base, pose + 4 * i, c.kept_pose[i]);
+              c.cut_hold_block = c.block, c.cut_hold_k = c.cut_interp_k;
+              ChReason(c, kSrCamCut);
+              g_mh_cut_pose_held.fetch_add(1, std::memory_order_relaxed);
+              return; // the kept pose stays as it is
+            }
+            const float decay = std::exp2(-dpos);
+            if (std::isfinite(dt) && std::isfinite(dr))
+              c.bone_rate_t = std::max(c.bone_rate_t * decay, dt / dpos), c.bone_rate_r = std::max(c.bone_rate_r * decay, dr / dpos);
+          }
+        }
+        else if (c.kept_block != c.block)
+          c.bone_rate_t = c.bone_rate_r = 0.0f; // a new block: its own speed from here
+      }
+      c.kept_pos = c.jm.pos;
+      c.kept_pose.resize(bones * 12);
+      for (uint32_t i = 0; i < bones * 12; ++i)
+        c.kept_pose[i] = LF(base, pose + 4 * i);
+      c.kept = true, c.kept_bones = bones, c.kept_block = c.block, c.kept_player = t_ch.player;
+      g_jn_obj_pose_kept.fetch_add(1, std::memory_order_relaxed);
+      c.kept_rel = KeptRel(c.jm.pos, c.tu, L16(base, c.anim + kAnimKeys));
+      return;
+    }
+    if (!c.kept || c.kept_bones != bones || c.kept_player != t_ch.player || c.kept_block + 1 != c.block)
+    {
+      g_jn_obj_no_kept.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    if (c.jump_block != c.block)
+      c.jump_block = c.block, c.obj_jump = false;
+    // A jump at the join (an object moved or turned into place, e.g. for the next shot: blending it sweeps it through
+    // the view, run joins5's dark frames): any bone moving over 30 cm or turning over 1 rad per key interval.
+    {
+      const float span = std::max(1.0f, -c.kept_rel);
+      float dt = 0.0f, dr = 0.0f;
+      for (uint32_t b = 0; b < bones; ++b)
+      {
+        float d2 = 0.0f, dot = 0.0f, na = 0.0f, nb = 0.0f;
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+          const float d = LF(base, pose + b * 48 + 16 + 4 * i) - c.kept_pose[b * 12 + 4 + i];
+          d2 += d * d;
+        }
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+          const float a = c.kept_pose[b * 12 + i], q = LF(base, pose + b * 48 + 4 * i);
+          dot += a * q, na += a * a, nb += q * q;
+        }
+        dt = std::max(dt, std::sqrt(d2));
+        if (na > 0.9f && na < 1.1f && nb > 0.9f && nb < 1.1f)
+          dr = std::max(dr, 2.0f * std::acos(std::min(1.0f, std::fabs(dot) / std::sqrt(na * nb))));
+      }
+      // Thu 26 Nov night (pdz_fix_cutscene_vehicles_smooth): over the limits AND over 3x the bones' own speed before
+      const bool vs = REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth);
+      const float lim_t = vs ? std::max(30.0f, kJumpOverRate * c.bone_rate_t) : 30.0f;
+      const float lim_r = vs ? std::max(1.0f, kJumpOverRate * c.bone_rate_r) : 1.0f;
+      // Fri 27 Nov day (pdz_fix_cutscene_cut_through): a camera cut at this join: the object moves on only if its root
+      // and its pose carry straight through (its root against the old clip's last move that is not itself a cut and
+      // the new clip's first; its bones against their own speed); else the frame shown before stays until key 0
+      if (!c.obj_jump && CutThrough() && ChJoinCut(base, t_ch.player, t_ch.block))
+      {
+        bool root_ok = true;
+        float dj = -1.0f, prev = -1.0f, first = -1.0f;
+        if (c.kept_root && c.kept_root_block + 1 == c.block)
+        {
+          Root r;
+          float o[3] = {}, world[3];
+          const bool have = ReadRoot(base, c.anim, r);
+          if (have)
+            ClipOffset(base, r, o);
+          for (int a = 0; a < 3; ++a)
+            world[a] = LF(base, sampler + kSmpRootPos + 4 * a) + o[a];
+          if (std::isfinite(world[0]) && std::isfinite(world[1]) && std::isfinite(world[2]))
+          {
+            float first_turn = -1.0f;
+            if (have && L16(base, c.anim + kAnimKeys) >= 2)
+              Jump(base, r, 0, first, first_turn);
+            dj = Dist(world, c.kept_world) / span;
+            prev = c.root_last_cut ? c.root_prev_step : c.root_last_step;
+            root_ok = Through(dj, prev, first, kThroughRootCm);
+          }
+        }
+        const bool pose_ok = dt / span <= kThroughRatio * c.bone_rate_t + kThroughBoneCm &&
+                             dr / span <= kThroughRatio * c.bone_rate_r + kThroughBoneRad;
+        if (c.cut_join_block != c.block)
+        {
+          c.cut_join_block = c.block;
+          (root_ok && pose_ok ? g_ct_join_through : g_ct_join_held).fetch_add(1, std::memory_order_relaxed);
+          if (REXCVAR_GET(pdz_cutscene_cut_log) && g_ct_lines < 3000)
+          {
+            ++g_ct_lines;
+            REXLOG_INFO("pdz_cutscene_cut: f {} block {} object {:08X} slot {} ({} bones): a cut at the join: root {:.1f} cm a key (before {:.1f}{}, "
+                        "after {:.1f}), bones {:.1f} cm / {:.3f} rad a key (their speed {:.1f} / {:.3f}): {}",
+                        L32(base, kClockFrames), c.block, c.owner, c.slot, bones, dj, prev, c.root_last_cut ? ", the last move being a cut" : "",
+                        first, dt / span, dr / span, c.bone_rate_t, c.bone_rate_r,
+                        root_ok && pose_ok ? "moves through" : root_ok ? "KEPT (its pose)" : "KEPT (its root)");
+          }
+        }
+        if (!(root_ok && pose_ok))
+          c.obj_jump = true, c.cut_join_hold = true;
+      }
+      else if (c.cut_join_block != c.block)
+        c.cut_join_hold = false;
+      if (!c.obj_jump && (dt / span > lim_t || dr / span > lim_r))
+      {
+        c.obj_jump = true;
+        g_jn_obj_jumps.fetch_add(1, std::memory_order_relaxed);
+        if (g_jn_jump_lines < 200)
+        {
+          ++g_jn_jump_lines;
+          REXLOG_INFO("pdz_cutscene_joins: f {} block {} object {:08X} slot {} ({} bones): a jump at the join (a bone moves {:.1f} cm / turns "
+                      "{:.2f} rad over {:.2f} keys; its bones' speed before {:.1f} cm / {:.2f} rad a key): its last frame stays until key 0",
+                      L32(base, kClockFrames), c.block, c.owner, c.slot, bones, dt, dr, span, c.bone_rate_t, c.bone_rate_r);
+        }
+      }
+    }
+    const float wt = c.join_hold || c.obj_jump ? 0.0f : c.jm.w;
+    if (c.obj_jump && !c.join_hold)
+      ChReason(c, c.cut_join_hold && c.cut_join_block == c.block ? kSrCamCut : kSrJoinJump);
+    for (uint32_t b = 0; b < bones; ++b)
+      for (uint32_t v = 0; v < 3; ++v)
+      {
+        const uint32_t at = pose + b * 48 + v * 16;
+        float pv[4], cv[4], r[4];
+        for (uint32_t i = 0; i < 4; ++i)
+          pv[i] = c.kept_pose[b * 12 + v * 4 + i], cv[i] = LF(base, at + 4 * i);
+        float np = 0.0f, nc = 0.0f, dot = 0.0f;
+        for (uint32_t i = 0; i < 4; ++i)
+          np += pv[i] * pv[i], nc += cv[i] * cv[i], dot += pv[i] * cv[i];
+        const bool quat = v == 0 && std::fabs(np - 1.0f) < 0.05f && std::fabs(nc - 1.0f) < 0.05f;
+        if (quat && dot < 0.0f)
+          for (float &x : pv)
+            x = -x;
+        float nr = 0.0f;
+        for (uint32_t i = 0; i < 4; ++i)
+          r[i] = pv[i] + (cv[i] - pv[i]) * wt, nr += r[i] * r[i];
+        if (quat && nr > 1e-8f)
+        {
+          nr = std::sqrt(nr);
+          for (float &x : r)
+            x /= nr;
+        }
+        bool fin = true;
+        for (float x : r)
+          fin = fin && std::isfinite(x);
+        if (fin)
+          for (uint32_t i = 0; i < 4; ++i)
+            SF(base, at + 4 * i, r[i]);
+      }
+    g_jn_obj_pose_blend.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // Fri 27 Nov (pdz_cutscene_still_log): a slot's frame is finished (its last decode of the frame was the one before):
+  // did its pose or root move since the frame before, and if not, why. Still frames count only inside motion (between
+  // moves at most 6 frames apart, the sweep's measure).
+  uint32_t g_sc_lines = 0;
+  void ChStillFinish(ChState &c)
+  {
+    if (!c.sc_have)
+      return;
+    if (c.sc_prev_have && c.sc_prev.size() == c.sc_cur.size())
+    {
+      // the objects log's measure: a bone's rotation (quaternion) over 1e-5 or translation over 1e-3 cm; the root
+      // (the last 3 values) over 1e-3 cm
+      float dq = 0.0f, dt = 0.0f, dr = 0.0f;
+      const size_t n = c.sc_cur.size(), bones = (n - 3) / 12;
+      for (size_t b = 0; b < bones; ++b)
+      {
+        for (size_t i = 0; i < 4; ++i)
+          dq = std::max(dq, std::fabs(c.sc_cur[b * 12 + i] - c.sc_prev[b * 12 + i]));
+        for (size_t i = 4; i < 7; ++i)
+          dt = std::max(dt, std::fabs(c.sc_cur[b * 12 + i] - c.sc_prev[b * 12 + i]));
+      }
+      for (size_t i = n - 3; i < n; ++i)
+        dr = std::max(dr, std::fabs(c.sc_cur[i] - c.sc_prev[i]));
+      const bool moved = dq > 1e-5f || dt > 1e-3f || dr > 1e-3f;
+      g_sc_frames.fetch_add(1, std::memory_order_relaxed);
+      if (moved)
+      {
+        g_sc_moves.fetch_add(1, std::memory_order_relaxed);
+        const uint32_t gap = c.sc_frame - c.sc_last_move;
+        if (c.sc_last_move && gap <= 6)
+        {
+          g_sc_anim.fetch_add(gap, std::memory_order_relaxed);
+          for (uint32_t k = 0; k < kScCauses; ++k)
+            g_sc[k].fetch_add(c.sc_run_r[k], std::memory_order_relaxed);
+        }
+        c.sc_last_move = c.sc_frame, c.sc_run = 0;
+        std::fill(std::begin(c.sc_run_r), std::end(c.sc_run_r), 0u);
+      }
+      else
+      {
+        uint32_t cause = kScKeys;
+        const bool same_t = c.sc_block == c.sc_prev_block && std::fabs(c.sc_t - c.sc_prev_t) < 1e-7f;
+        if (c.sc_bits & kSrCamCut)
+          cause = kScCamCut;
+        else if (c.sc_bits & kSrJoinJump)
+          cause = kScJoinJump;
+        else if (c.sc_bits & kSrRoot)
+          cause = kScRoot;
+        else if (c.sc_bits & kSrNewClip)
+          cause = kScNewClip;
+        else if (same_t && c.sc_step <= 0.0f)
+          cause = kScClock;
+        else if (same_t || (c.sc_bits & kSrEnd))
+          cause = kScOther;
+        ++c.sc_run_r[cause], ++c.sc_run;
+        if (c.sc_run == 1 && cause != kScKeys && cause != kScCamCut && g_sc_lines < 120)
+        {
+          ++g_sc_lines;
+          REXLOG_INFO("pdz_cutscene_still: f {} block {} object {:08X} slot {}: still frame ({}), t {:.4f} -> {:.4f}, step {:.4f}", c.sc_frame,
+                      c.sc_block, c.owner, c.slot, kScNames[cause], c.sc_prev_t, c.sc_t, c.sc_step);
+        }
+      }
+    }
+    std::swap(c.sc_prev, c.sc_cur);
+    c.sc_prev_have = true, c.sc_prev_t = c.sc_t, c.sc_prev_block = c.sc_block;
+    c.sc_have = false;
+  }
+
+  void ChPoseAfter(uint8_t *base, uint32_t sampler)
+  {
+    ChPoseBlend(base, sampler);
+    if (!REXCVAR_GET(pdz_cutscene_still_log))
+      return;
+    uint32_t w = 0;
+    while (w < t_ch.n && t_ch.smp[w] != sampler)
+      ++w;
+    if (w == t_ch.n)
+      return;
+    ChState &c = *t_ch.st[w];
+    const uint32_t pose = L32(base, sampler + kSmpPose);
+    const uint32_t bones = L16(base, sampler + kSmpBones);
+    if (!bones || bones > kMaxBones || !pdz::guestmem::Ok(base, pose, bones * 48))
+      return;
+    if (c.sc_have && c.sc_frame != t_ch.frame)
+      ChStillFinish(c);
+    if (c.sc_prev_have && c.sc_frame + 1 < t_ch.frame)
+      c.sc_prev_have = false, c.sc_last_move = 0; // a gap in the slot's frames: start again
+    // this frame's pose (+ the root) so far; a later decode of the same frame overwrites it
+    c.sc_cur.resize(bones * 12 + 3);
+    for (uint32_t i = 0; i < bones * 12; ++i)
+      c.sc_cur[i] = LF(base, pose + 4 * i);
+    for (uint32_t a = 0; a < 3; ++a)
+      c.sc_cur[bones * 12 + a] = LF(base, sampler + kSmpRootPos + 4 * a);
+    c.sc_frame = t_ch.frame, c.sc_have = true;
+    c.sc_bits = c.sr_frame == t_ch.frame ? c.sr_bits : 0;
+    c.sc_t = LF(base, sampler + kSmpTime), c.sc_block = c.block;
+  }
+
+  // The first camera's judged cut at this block's interval k.
+  bool ChCameraCut(uint32_t player, uint32_t block, uint32_t k)
+  {
+    for (const CamJudge &j : g_cj)
+      if (j.ready && j.player == player && j.block == block && k + 1 < j.keys)
+        return j.in[k].cut;
+    return false;
+  }
+
+  // Fri 27 Nov day (pdz_fix_cutscene_cut_through): the root's move over a camera cut's interval k against its moves
+  // just before and after (Rare's keys; judged once per interval): it carries straight through.
+  bool CutRootThrough(const uint8_t *base, ChState &c, uint32_t keys, uint32_t k)
+  {
+    if (c.cut_judged_block == c.block && c.cut_judged_k == k)
+      return c.cut_root_ok;
+    c.cut_judged_block = c.block, c.cut_judged_k = k;
+    Root r;
+    c.cut_root_ok = true;
+    float dp = -1.0f, da = -1.0f, pp = -1.0f, pa = -1.0f, np = -1.0f, na = -1.0f;
+    if (k + 1 < keys && ReadRoot(base, c.anim, r))
+    {
+      Jump(base, r, k, dp, da);
+      if (k > 0)
+        Jump(base, r, k - 1, pp, pa);
+      if (k + 2 < keys)
+        Jump(base, r, k + 1, np, na);
+      c.cut_root_ok = Through(dp, pp, np, kThroughRootCm) && Through(da, pa, na, kThroughRootRad);
+    }
+    (c.cut_root_ok ? g_ct_through : g_ct_held_root).fetch_add(1, std::memory_order_relaxed);
+    if (REXCVAR_GET(pdz_cutscene_cut_log) && g_ct_lines < 3000)
+    {
+      ++g_ct_lines;
+      REXLOG_INFO("pdz_cutscene_cut: f {} block {} k {} object {:08X} slot {}: a camera cut: root {:.1f} cm / {:.3f} rad a key (before {:.1f} / "
+                  "{:.3f}, after {:.1f} / {:.3f}): {}",
+                  L32(base, kClockFrames), c.block, k, c.owner, c.slot, dp, da, pp, pa, np, na,
+                  c.cut_root_ok ? "moves through (its pose judged per frame)" : "KEPT (the frame shown before the cut)");
+    }
+    return c.cut_root_ok;
+  }
+
+  // The key lookup of one of these samplers: Rare's key (fraction 0) on a hold.
+  void ChKey(uint8_t *base, uint32_t sampler, uint32_t frac_at, uint32_t idx_at)
+  {
+    if (t_ch.n == 0)
+      return;
+    uint32_t w = 0;
+    while (w < t_ch.n && t_ch.smp[w] != sampler)
+      ++w;
+    if (w == t_ch.n || !pdz::guestmem::Ok(base, idx_at, 16) || !pdz::guestmem::Ok(base, frac_at, 4))
+      return;
+    ChState &c = *t_ch.st[w];
+    c.jm = JoinMap{};
+    if (!ChLive(base, c, sampler))
+      return;
+    const uint32_t keys = L16(base, c.anim + kAnimKeys);
+    if (JoinsOn() && !c.light)
+    {
+      const float t_now = LF(base, sampler + kSmpTime);
+      const bool kept_ok = (c.kept || c.kept_root || c.kept_mat || c.kept_fx) && c.kept_player == t_ch.player &&
+                           (c.kept_block + 1 == c.block || c.kept_root_block + 1 == c.block || c.kept_mat_block + 1 == c.block ||
+                            (c.kept_fx && c.kept_fx_block + 1 == c.block));
+      const bool passed = c.first && t_now >= 1.0f;
+      if (passed)
+        ChReason(c, kSrEnd);
+      if (!passed)
+        c.jm = JoinAt(t_now, keys, kept_ok, c.kept_rel);
+      if (c.jm.on)
+      {
+        bool held = false;
+        if (!c.jm.cross)
+        {
+          // Fri 27 Nov (pdz_fix_cutscene_motion_holds): at a camera cut the object goes on moving unless it jumps itself
+          // (its root here, its pose in ChPoseBlend); before, every object was held through the cut's key interval
+          const bool cam = ChCameraCut(t_ch.player, t_ch.block, c.jm.k);
+          const bool cam_hold = cam && (!MotionHolds() || (c.cut_hold_block == t_ch.block && c.cut_hold_k == c.jm.k));
+          if (cam_hold)
+            held = true, ChReason(c, kSrCamCut);
+          else if (RootCut(base, c.anim, keys, c.jm.k, MotionHolds() ? kJoinRootFloor : kEyeFloor))
+          {
+            held = true, ChReason(c, kSrRoot);
+            RootCutLog(base, c, keys, c.jm.k);
+          }
+          else if (cam && CutThrough() && !CutRootThrough(base, c, keys, c.jm.k))
+          {
+            // Fri 27 Nov day (pdz_fix_cutscene_cut_through): its root moves otherwise at the cut than before and after
+            // (a next-shot place): the frame shown before stays for the cut's interval
+            c.cut_hold_block = t_ch.block, c.cut_hold_k = c.jm.k;
+            held = true, ChReason(c, kSrCamCut);
+          }
+          else if (cam)
+          {
+            c.cut_interp_frame = t_ch.frame, c.cut_interp_k = c.jm.k;
+            g_mh_cut_moved.fetch_add(1, std::memory_order_relaxed);
+          }
+          else if (float(keys) * t_now - 1.0f < 0.0f)
+            ChReason(c, kSrNewClip); // a block's first part with no kept frame: key 0 until it is due
+        }
+        WriteIdx(base, idx_at, frac_at, c.jm.k, held ? 0.0f : c.jm.u, keys);
+        if (c.jm.cross)
+        {
+          // Fri 27 Nov (pdz_fix_cutscene_motion_holds): a camera cut at the join no longer holds every object: its own
+          // jump tests (root, bones) decide, as anywhere else
+          c.join_hold = !MotionHolds() && ChJoinCut(base, t_ch.player, t_ch.block);
+          if (MotionHolds() && ChJoinCut(base, t_ch.player, t_ch.block))
+            g_mh_join_cut_moved.fetch_add(1, std::memory_order_relaxed);
+          if (c.join_hold)
+            ChReason(c, kSrCamCut);
+          (c.join_hold ? g_jn_obj_cross_held : g_jn_obj_cross).fetch_add(1, std::memory_order_relaxed);
+        }
+        else
+          g_jn_obj_linear.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+    }
+    const uint32_t k = L32(base, idx_at + 4);
+    bool hold = false;
+    if (c.first)
+      hold = true, g_ch_first.fetch_add(1, std::memory_order_relaxed), ChReason(c, kSrNewClip);
+    else if (ChCameraCut(t_ch.player, t_ch.block, k)) // (this path has no pose check: camera cuts stay held here)
+      hold = true, g_ch_cam_cut.fetch_add(1, std::memory_order_relaxed), ChReason(c, kSrCamCut);
+    else if (RootCut(base, c.anim, keys, k, MotionHolds() ? kJoinRootFloor : kEyeFloor))
+      hold = true, g_ch_root_cut.fetch_add(1, std::memory_order_relaxed), ChReason(c, kSrRoot), RootCutLog(base, c, keys, k);
+    if (hold)
+      SF(base, frac_at, 0.0f);
+    else
+      g_ch_linear.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // pdz_cutscene_objects_log (Thu 26 Nov, round 2; log only): the cutscene's first type 1 objects, once a frame.
+  uint32_t g_ol_lines = 0;
+  struct OlPrev
+  {
+    uint32_t obj = 0, bones = 0;
+    std::vector<float> pose, mats;
+  };
+  OlPrev g_ol_prev[8];
+  // The pose each cutscene object's bones call left (sub_821E9000), to see which bones are written later in the frame
+  // (lip sync, look-at): object -> pose.
+  struct OlAfter
+  {
+    uint32_t obj = 0, frame = 0;
+    std::vector<float> pose;
+  };
+  OlAfter g_ol_after[16];
+  void ObjectsBonesAfter(const uint8_t *base, uint32_t obj)
+  {
+    if (!PlayingCutscene(base) || !pdz::guestmem::Ok(base, obj, 80))
+      return;
+    const uint32_t A = L32(base, obj + kObjAnim);
+    if (!pdz::guestmem::Ok(base, A, 8))
+      return;
+    const uint32_t S = L32(base, A + kAnimSlots), skel = L32(base, A);
+    if (!pdz::guestmem::Ok(base, S, 64) || !pdz::guestmem::Ok(base, skel, 12))
+      return;
+    const uint32_t bones = L32(base, skel + 8), pose = L32(base, S + 48);
+    if (!bones || bones > 200 || !pdz::guestmem::Ok(base, pose, bones * 48))
+      return;
+    OlAfter *slot = nullptr;
+    for (OlAfter &a : g_ol_after)
+      if (a.obj == obj)
+        slot = &a;
+    if (!slot)
+      for (OlAfter &a : g_ol_after)
+        if (!slot && (a.obj == 0 || L32(base, kClockFrames) - a.frame > 60))
+          slot = &a;
+    if (!slot)
+      return;
+    slot->obj = obj;
+    slot->frame = L32(base, kClockFrames);
+    slot->pose.resize(bones * 12);
+    for (uint32_t k = 0; k < bones * 12; ++k)
+      slot->pose[k] = LF(base, pose + 4 * k);
+  }
+  void ObjectsLog(const uint8_t *base, uint32_t player)
+  {
+    if (g_ol_lines >= 120000 || !pdz::guestmem::Ok(base, player, 100))
+      return;
+    const uint32_t setup = L32(base, player + kCsSetup), entries = L32(base, player + kCsEntries);
+    if (!pdz::guestmem::Ok(base, setup, 32))
+      return;
+    const uint32_t count = L32(base, setup + 28);
+    if (count == 0 || count > 256 || !pdz::guestmem::Ok(base, entries, count * kEntrySize))
+      return;
+    const uint32_t f = L32(base, kClockFrames), block = L32(base, player + kCsBlock);
+    uint32_t shown = 0;
+    for (uint32_t e = 0; e < count && shown < 8; ++e)
+    {
+      const uint32_t entry = entries + e * kEntrySize;
+      if (L32(base, entry + kEntryType) != 1)
+        continue;
+      const uint32_t obj = L32(base, entry + kEntryObject);
+      if (!pdz::guestmem::Ok(base, obj, 80))
+        continue;
+      const uint32_t A = L32(base, obj + kObjAnim);
+      if (!pdz::guestmem::Ok(base, A, 8))
+        continue;
+      const uint32_t S = L32(base, A + kAnimSlots), skel = L32(base, A);
+      if (!pdz::guestmem::Ok(base, S, 64))
+        continue;
+      std::string slot;
+      const uint32_t nodes = L32(base, S + kSlotList), head = L32(base, S + 20);
+      if (head && pdz::guestmem::Ok(base, nodes, 8))
+      {
+        int32_t i = int16_t(int32_t(head - nodes) >> 3);
+        for (int g = 0; i != -1 && g < 8; ++g)
+        {
+          const uint32_t node = nodes + uint32_t(i) * 8;
+          if (!pdz::guestmem::Ok(base, node, 8))
+            break;
+          const uint32_t s = L32(base, node + 4);
+          i = int16_t(L16(base, node + 2));
+          if (!pdz::guestmem::Ok(base, s, 340))
+            continue;
+          const uint32_t smp = s + kSlotSampler, clip = L32(base, smp);
+          const bool c = pdz::guestmem::Ok(base, clip, 68);
+          const uint32_t rd = c ? L32(base, clip + kAnimRoot) : 0;
+          const bool r = pdz::guestmem::Ok(base, rd, 12);
+          std::string js;
+          for (const ChState &c : g_ch)
+            if (c.sampler == smp)
+              js = fmt::format(" join: block {} on {} pos {:.2f} cross {} w {:.2f} hold {} kept {}/{}/{} block {} bones {} player {:08X}", c.block, c.jm.on,
+                               c.jm.pos, c.jm.cross, c.jm.w, c.join_hold, c.kept, c.kept_root, c.kept_mat, c.kept_block, c.kept_bones,
+                               c.kept_player);
+          slot += js;
+          slot += fmt::format(" [slot {} t {:.4f} interp {} play {} keys {} len {:.3f} w {:.2f} root {:.2f} {:.2f} {:.2f} clip offset {:.2f} {:.2f} {:.2f} clip {:08X}]",
+                              base[s], LF(base, smp + kSmpTime), L32(base, smp + kSmpInterp), L32(base, smp + kSmpPlayMode),
+                              c ? L16(base, clip + kAnimKeys) : 0, c ? LF(base, clip + kAnimLength) : 0.f, LF(base, s + 296),
+                              LF(base, smp + kSmpRootPos), LF(base, smp + kSmpRootPos + 4), LF(base, smp + kSmpRootPos + 8),
+                              r ? LF(base, rd) : 0.f, r ? LF(base, rd + 4) : 0.f, r ? LF(base, rd + 8) : 0.f, clip);
+        }
+      }
+      // the final local pose's movement since the frame before
+      std::string moved;
+      const uint32_t bones = pdz::guestmem::Ok(base, skel, 12) ? L32(base, skel + 8) : 0;
+      const uint32_t pose = L32(base, S + 48);
+      OlPrev &p = g_ol_prev[shown];
+      if (bones && bones <= 200 && pdz::guestmem::Ok(base, pose, bones * 48))
+      {
+        std::vector<float> now(bones * 12);
+        for (uint32_t k = 0; k < bones * 12; ++k)
+          now[k] = LF(base, pose + 4 * k);
+        if (p.obj == obj && p.bones == bones)
+        {
+          float dq = 0, dt = 0;
+          uint32_t n = 0, wq = 0;
+          for (uint32_t b = 0; b < bones; ++b)
+          {
+            float q = 0, t = 0;
+            for (int c = 0; c < 4; ++c)
+              q = std::max(q, std::fabs(now[b * 12 + c] - p.pose[b * 12 + c]));
+            for (int c = 4; c < 7; ++c)
+              t = std::max(t, std::fabs(now[b * 12 + c] - p.pose[b * 12 + c]));
+            n += q > 1e-5f || t > 1e-3f;
+            if (q > dq)
+              dq = q, wq = b;
+            dt = std::max(dt, t);
+          }
+          moved = fmt::format(" | pose: {} of {} bones moved, max quat {:.4f} (bone {}), max trans {:.3f}; b0 {:.2f} {:.2f} {:.2f}", n, bones, dq,
+                              wq, dt, now[4], now[5], now[6]);
+        }
+        // bones written after the bones call this frame (lip sync, look-at, ...)
+        for (const OlAfter &a : g_ol_after)
+          if (a.obj == obj && a.frame == f && a.pose.size() == now.size())
+          {
+            std::string which;
+            uint32_t n = 0;
+            float worst = 0;
+            for (uint32_t b = 0; b < bones; ++b)
+            {
+              float d = 0;
+              for (int c = 0; c < 7; ++c)
+                d = std::max(d, std::fabs(now[b * 12 + c] - a.pose[b * 12 + c]));
+              if (d > 1e-4f)
+              {
+                if (n < 12)
+                  which += fmt::format(" {}", b);
+                ++n;
+                worst = std::max(worst, d);
+              }
+            }
+            moved += fmt::format(" | written after the bones call: {} bone(s){} (max {:.4f})", n, which, worst);
+          }
+        // the render's bone matrices (double-buffered on A: [A + 60 + 4g], g = [82FBE3C0], 64 bytes a bone): bones whose
+        // matrix changed while their pose didn't = written by something after the pose (lip sync, look-at, ...)
+        {
+          const uint32_t g = L32(base, 0x82FBE3C0u);
+          const uint32_t m = g < 2 && pdz::guestmem::Ok(base, A, 72) ? L32(base, A + 60 + 4 * g) : 0;
+          if (m && pdz::guestmem::Ok(base, m, bones * 64))
+          {
+            std::vector<float> mats(bones * 16);
+            for (uint32_t k = 0; k < bones * 16; ++k)
+              mats[k] = LF(base, m + 4 * k);
+            if (p.obj == obj && p.mats.size() == mats.size() && p.pose.size() == now.size())
+            {
+              uint32_t nm = 0, only = 0;
+              std::string which;
+              for (uint32_t b = 0; b < bones; ++b)
+              {
+                float dm = 0, dp = 0;
+                for (int c = 0; c < 12; ++c)
+                  dm = std::max(dm, std::fabs(mats[b * 16 + c] - p.mats[b * 16 + c]));
+                for (int c = 0; c < 7; ++c)
+                  dp = std::max(dp, std::fabs(now[b * 12 + c] - p.pose[b * 12 + c]));
+                if (dm > 1e-4f)
+                {
+                  ++nm;
+                  if (dp <= 1e-5f)
+                  {
+                    if (only < 10)
+                      which += fmt::format(" {}", b);
+                    ++only;
+                  }
+                }
+              }
+              moved += fmt::format(" | matrices: {} changed, {} without a pose change{}", nm, only, which);
+            }
+            p.mats.swap(mats);
+          }
+        }
+        p.obj = obj, p.bones = bones;
+        p.pose.swap(now);
+      }
+      ++g_ol_lines;
+      REXLOG_INFO("pdz_cutscene_objects: f {} block {} object {} {:08X} class {} vtable {:08X} at {:.2f} {:.2f} {:.2f}{}{}", f, block, shown, obj,
+                  L32(base, obj + 12), L32(base, obj), LF(base, obj + 48), LF(base, obj + 52), LF(base, obj + 56), slot, moved);
+      ++shown;
+    }
+  }
+
+  // ---- pdz_cutscene_movers_log (Thu 26 Nov night, cutscenes pass 3; log only): what moves in a cutscene, and how
+  // often. Vehicles (the Rooftops plane, Outpost's jets, Bridge's river craft) still stepped with the cutscene fixes on.
+  struct Mover
+  {
+    uint32_t obj = 0, cls = 0, vtable = 0, entry_type = 0xFFFFFFFFu;
+    std::string model;
+    float pos[3] = {}, rot[8] = {}; // rot: the 8 floats before the place (+16..+44), changes only
+    uint32_t last_frame = 0, seen = 0, moved = 0, rot_moved = 0, last_move = 0;
+    uint32_t gaps[8] = {};      // frames between place changes: 1..7, 8+ (in index 7)
+    float path = 0.0f, max_step = 0.0f;
+    uint32_t lines = 0;
+  };
+  std::vector<Mover> g_mv;
+  std::unordered_map<uint32_t, uint32_t> g_mv_at; // object -> index in g_mv
+  uint32_t g_mv_player = 0, g_mv_lines = 0;
+  constexpr uint32_t kGameInfo = 0x82D6BFD8u;
+  constexpr uint32_t kWorldFirstNode = 43212, kWorldEndNode = 43216;
+
+  std::string MoverModel(const uint8_t *base, uint32_t o)
+  {
+    const uint32_t setup = L32(base, o + 84);
+    const uint32_t name = pdz::guestmem::Ok(base, setup, 144) ? L32(base, setup + 140) : 0;
+    if (!pdz::guestmem::Ok(base, name, 96))
+      return {};
+    std::string s;
+    for (uint32_t n = 0; n < 95; ++n)
+    {
+      const char c = char(base[name + n]);
+      if (c < 32 || c >= 127)
+        break;
+      s.push_back(c);
+    }
+    return s;
+  }
+
+  void MoversSummary(const uint8_t *base, uint32_t player, const char *why)
+  {
+    uint32_t listed = 0;
+    std::sort(g_mv.begin(), g_mv.end(), [](const Mover &a, const Mover &b) { return a.path > b.path; });
+    for (const Mover &m : g_mv)
+    {
+      if (m.path < 50.0f || listed >= 60)
+        continue;
+      ++listed;
+      std::string g;
+      for (uint32_t i = 0; i < 8; ++i)
+        g += fmt::format(" {}{}:{}", i + 1, i == 7 ? "+" : "", m.gaps[i]);
+      REXLOG_INFO("pdz_cutscene_movers: cutscene {:08X} ({}): object {:08X} class {} vtable {:08X} model '{}' {}: seen {} frames, its place "
+                  "changed on {} ({:.0f}%), turned on {}; path {:.0f} cm, largest step {:.1f} cm; gaps between changes (frames):{}",
+                  player, why, m.obj, m.cls, m.vtable, m.model,
+                  m.entry_type == 0xFFFFFFFFu ? std::string("NOT a cutscene entry") : fmt::format("cutscene entry type {}", m.entry_type), m.seen,
+                  m.moved, 100.0 * m.moved / std::max(1u, m.seen), m.rot_moved, m.path, m.max_step, g);
+    }
+    REXLOG_INFO("pdz_cutscene_movers: cutscene {:08X} ({}): {} objects watched, {} moved over 50 cm", player, why, g_mv.size(), listed);
+    g_mv.clear();
+    g_mv_at.clear();
+  }
+
+  void MoversLog(const uint8_t *base, uint32_t player)
+  {
+    if (player != g_mv_player)
+    {
+      if (g_mv_player && !g_mv.empty())
+        MoversSummary(base, g_mv_player, "another cutscene");
+      g_mv.clear();
+      g_mv_at.clear();
+      g_mv_player = player;
+    }
+    const uint32_t f = L32(base, kClockFrames);
+    // the cutscene's entries: object -> type
+    const uint32_t setup = L32(base, player + kCsSetup), entries = L32(base, player + kCsEntries);
+    uint32_t count = pdz::guestmem::Ok(base, setup, 32) ? L32(base, setup + 28) : 0;
+    if (count > 256 || !pdz::guestmem::Ok(base, entries, count * kEntrySize))
+      count = 0;
+    const uint32_t world = L32(base, kGameInfo + 24);
+    if (!pdz::guestmem::Ok(base, world, kWorldEndNode + 4))
+      return;
+    const uint32_t end = L32(base, world + kWorldEndNode);
+    uint32_t node = L32(base, world + kWorldFirstNode);
+    const uint32_t ctrl = L32(base, kActiveCamera);
+    float eye[3] = {};
+    if (pdz::guestmem::Ok(base, ctrl + kCtrlEye, 12))
+      LV(base, ctrl + kCtrlEye, eye);
+    for (uint32_t i = 0; pdz::guestmem::Ok(base, node, 16) && node != end && i < 8192; ++i, node = L32(base, node + 12))
+    {
+      const uint32_t o = L32(base, node + 4);
+      if (!pdz::guestmem::Ok(base, o, 0x60))
+        continue;
+      Mover *m = nullptr;
+      if (auto it = g_mv_at.find(o); it != g_mv_at.end())
+        m = &g_mv[it->second];
+      float p[3], r[8];
+      LV(base, o + 48, p);
+      for (uint32_t k = 0; k < 8; ++k)
+        r[k] = LF(base, o + 16 + 4 * k);
+      if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]))
+        continue;
+      if (!m)
+      {
+        if (g_mv.size() >= 4096)
+          continue;
+        g_mv_at[o] = uint32_t(g_mv.size());
+        g_mv.push_back(Mover{});
+        m = &g_mv.back();
+        m->obj = o, m->cls = L32(base, o + 12), m->vtable = L32(base, o), m->model = MoverModel(base, o);
+        for (uint32_t e = 0; e < count; ++e)
+          if (L32(base, entries + e * kEntrySize + kEntryObject) == o)
+            m->entry_type = L32(base, entries + e * kEntrySize + kEntryType);
+        std::memcpy(m->pos, p, sizeof p), std::memcpy(m->rot, r, sizeof r);
+        m->last_frame = f, m->last_move = f, m->seen = 1;
+        continue;
+      }
+      if (m->last_frame == f)
+        continue;
+      m->last_frame = f;
+      ++m->seen;
+      const float d = Dist(p, m->pos);
+      float dr = 0.0f;
+      for (uint32_t k = 0; k < 8; ++k)
+        if (std::isfinite(r[k]) && std::isfinite(m->rot[k]))
+          dr = std::max(dr, std::fabs(r[k] - m->rot[k]));
+      if (dr > 1e-4f)
+        ++m->rot_moved;
+      if (d > 0.01f)
+      {
+        ++m->moved;
+        const uint32_t gap = f - m->last_move;
+        ++m->gaps[std::min<uint32_t>(std::max<uint32_t>(gap, 1u), 8u) - 1];
+        m->last_move = f;
+        m->path += d, m->max_step = std::max(m->max_step, d);
+      }
+      if ((d > 0.01f || dr > 1e-4f) && m->entry_type != 1 && g_mv_lines < 60000)
+      {
+        ++g_mv_lines;
+        REXLOG_INFO("pdz_cutscene_movers: f {} block {} object {:08X} class {} '{}' {} at {:.2f} {:.2f} {:.2f} step {:.2f} cm turn {:.4f} | eye {:.2f} {:.2f} {:.2f}",
+                    f, L32(base, player + kCsBlock), o, m->cls, m->model, m->entry_type == 0xFFFFFFFFu ? std::string("free") : fmt::format("entry {}", m->entry_type),
+                    p[0], p[1], p[2], d, dr, eye[0], eye[1], eye[2]);
+      }
+      std::memcpy(m->pos, p, sizeof p), std::memcpy(m->rot, r, sizeof r);
+    }
+  }
+
+  // Fri 27 Nov day (pdz_gameplay_movers_log): the movers log in play, with its own frame count and a summary every 10 s.
+  uint32_t g_gm_frame = 0;
+  std::chrono::steady_clock::time_point g_gm_summary{};
+  void GameMovers(const uint8_t *base)
+  {
+    constexpr uint32_t kGameplay = 0xFFFFFFFFu;
+    const auto now = std::chrono::steady_clock::now();
+    if (g_mv_player != kGameplay)
+    {
+      g_mv.clear();
+      g_mv_at.clear();
+      g_mv_player = kGameplay;
+      g_gm_summary = now + std::chrono::seconds(10);
+    }
+    if (now >= g_gm_summary)
+    {
+      g_gm_summary = now + std::chrono::seconds(10);
+      MoversSummary(base, 0, "gameplay, the last 10 s");
+    }
+    const uint32_t f = ++g_gm_frame;
+    std::string filter = REXCVAR_GET(pdz_gameplay_movers_filter);
+    const uint32_t world = L32(base, kGameInfo + 24);
+    if (!pdz::guestmem::Ok(base, world, kWorldEndNode + 4))
+      return;
+    const uint32_t end = L32(base, world + kWorldEndNode);
+    uint32_t node = L32(base, world + kWorldFirstNode);
+    for (uint32_t i = 0; pdz::guestmem::Ok(base, node, 16) && node != end && i < 8192; ++i, node = L32(base, node + 12))
+    {
+      const uint32_t o = L32(base, node + 4);
+      if (!pdz::guestmem::Ok(base, o, 0x60))
+        continue;
+      Mover *m = nullptr;
+      if (auto it = g_mv_at.find(o); it != g_mv_at.end())
+        m = &g_mv[it->second];
+      float p[3], r[8];
+      LV(base, o + 48, p);
+      for (uint32_t k = 0; k < 8; ++k)
+        r[k] = LF(base, o + 16 + 4 * k);
+      if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]))
+        continue;
+      if (!m)
+      {
+        if (g_mv.size() >= 4096)
+          continue;
+        g_mv_at[o] = uint32_t(g_mv.size());
+        g_mv.push_back(Mover{});
+        m = &g_mv.back();
+        m->obj = o, m->cls = L32(base, o + 12), m->vtable = L32(base, o), m->model = MoverModel(base, o);
+        for (char &ch : m->model)
+          ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        std::memcpy(m->pos, p, sizeof p), std::memcpy(m->rot, r, sizeof r);
+        m->last_frame = f, m->last_move = f, m->seen = 1;
+        continue;
+      }
+      ++m->seen;
+      const float d = Dist(p, m->pos);
+      float dr = 0.0f;
+      for (uint32_t k = 0; k < 8; ++k)
+        if (std::isfinite(r[k]) && std::isfinite(m->rot[k]))
+          dr = std::max(dr, std::fabs(r[k] - m->rot[k]));
+      if (dr > 1e-4f)
+        ++m->rot_moved;
+      if (d > 0.01f)
+      {
+        ++m->moved;
+        const uint32_t gap = f - m->last_move;
+        ++m->gaps[std::min<uint32_t>(std::max<uint32_t>(gap, 1u), 8u) - 1];
+        m->last_move = f;
+        m->path += d, m->max_step = std::max(m->max_step, d);
+      }
+      if (!filter.empty() && m->model.find(filter) != std::string::npos && g_mv_lines < 60000)
+      {
+        ++g_mv_lines;
+        REXLOG_INFO("pdz_gameplay_movers: f {} object {:08X} class {} '{}' at {:.2f} {:.2f} {:.2f} step {:.2f} cm turn {:.4f}", f, o, m->cls,
+                    m->model, p[0], p[1], p[2], d, dr);
+      }
+      std::memcpy(m->pos, p, sizeof p), std::memcpy(m->rot, r, sizeof r);
+    }
+  }
+
+  // Once a frame after CameraControlUpdate: the active camera's view (the picture's eye / target).
+  void CamFixView(const uint8_t *base)
+  {
+    if (REXCVAR_GET(pdz_gameplay_movers_log) && !PlayingCutscene(base))
+      GameMovers(base);
+    if (REXCVAR_GET(pdz_cutscene_objects_log))
+      if (const uint32_t player = PlayingCutscene(base))
+        ObjectsLog(base, player);
+    if (REXCVAR_GET(pdz_cutscene_movers_log))
+      if (const uint32_t player = PlayingCutscene(base))
+        MoversLog(base, player);
+    if (!CamLog() || !PlayingCutscene(base))
+      return;
+    const uint32_t ctrl = L32(base, kActiveCamera);
+    if (!pdz::guestmem::Ok(base, ctrl + kCtrlEye, kCtrlTarget + 12 - kCtrlEye))
+      return;
+    ++g_cf_lines;
+    float eye[3], target[3];
+    LV(base, ctrl + kCtrlEye, eye);
+    LV(base, ctrl + kCtrlTarget, target);
+    const uint32_t player = PlayingCutscene(base);
+    REXLOG_INFO("pdz_cutscene_camera: f {} view block {} control {:08X} eye {:.2f} {:.2f} {:.2f} target {:.2f} {:.2f} {:.2f}",
+                L32(base, kClockFrames), L32(base, player + kCsBlock), ctrl, eye[0], eye[1], eye[2], target[0], target[1],
+                target[2]);
+  }
+
+  void CamFixFinished(const uint8_t *base, uint32_t player)
+  {
+    // Thu 26 Nov night: after the lines below; nothing of this cutscene is kept for the next
+    struct ResetAtEnd
+    {
+      ~ResetAtEnd() { CsStateReset("the cutscene ended"); }
+    } reset_at_end;
+    if (!g_mv.empty())
+    {
+      MoversSummary(base, player, "finished");
+      g_mv_player = 0;
+    }
+    if (REXCVAR_GET(pdz_cutscene_smooth) ||
+        !(REXCVAR_GET(pdz_fix_cutscene_camera_smooth) || REXCVAR_GET(pdz_cutscene_camera_log) ||
+          REXCVAR_GET(pdz_fix_cutscene_characters_smooth)))
+      return;
+    REXLOG_INFO("pdz_cutscene_camera: cutscene {:08X} finished at frame {} (block {}): camera samples within a shot {} (linear with the fix on), held on a "
+                "cut {}, block first samples (Rare's key) {}; {} cut intervals judged in {} clips (pdz_fix_cutscene_camera_smooth "
+                "{})",
+                player, L32(base, kClockFrames), L32(base, player + kCsBlock), g_cf_linear.load(), g_cf_cut.load(),
+                g_cf_first.load(), g_cf_cuts.load(), g_cf_blocks.load(), REXCVAR_GET(pdz_fix_cutscene_camera_smooth) ? "on" : "off");
+    g_cf_linear = 0, g_cf_cut = 0, g_cf_first = 0, g_cf_cuts = 0, g_cf_blocks = 0;
+    if (REXCVAR_GET(pdz_fix_cutscene_characters_smooth))
+      REXLOG_INFO("pdz_cutscene_characters: cutscene {:08X} finished at frame {}: object / prop samples linear {}, held on a "
+                  "block's first sample {}, on a camera cut {}, on the object's own root jump {}; slots set {} (an earlier slot of a repeated id left to Rare {}); "
+                  "a new clip in a later call of the same frame {}, calls left to Rare because the kept clip was no longer the sampler's {}",
+                  player, L32(base, kClockFrames), g_ch_linear.load(), g_ch_first.load(), g_ch_cam_cut.load(),
+                  g_ch_root_cut.load(), g_ch_slots.load(), g_ch_dup.load(), g_ch_midframe.load(), g_ch_stale.load());
+    g_ch_linear = 0, g_ch_first = 0, g_ch_cam_cut = 0, g_ch_root_cut = 0, g_ch_slots = 0, g_ch_dup = 0;
+    g_ch_midframe = 0, g_ch_stale = 0, g_ch_midframe_lines = 0;
+    if (JoinsOn())
+      REXLOG_INFO("pdz_cutscene_joins: cutscene {:08X} finished at frame {}: camera samples mapped {}, in a block's first part "
+                  "blended {} / kept across a cut {}; joins judged {}, cuts at a join {}; objects: mapped {}, first part {} "
+                  "(held across a cut {}), poses blended {}, roots blended {}, prop matrices blended {}, nothing kept {}, jumps at a join {}; pose decodes {} (kept {}, "
+                  "not this call's {}, not mapped {}); emitter places blended at a join {} (pdz_fix_fx_attach_smooth_Fri27Nov {})",
+                  player, L32(base, kClockFrames), g_jn_cam_linear.load(), g_jn_cam_cross.load(), g_jn_cam_cross_cut.load(),
+                  g_jn_cam_joins.load(), g_jn_cam_join_cuts.load(), g_jn_obj_linear.load(), g_jn_obj_cross.load(),
+                  g_jn_obj_cross_held.load(), g_jn_obj_pose_blend.load(), g_jn_obj_root_blend.load(), g_jn_obj_mat_blend.load(),
+                  g_jn_obj_no_kept.load(), g_jn_obj_jumps.load(), g_jn_obj_pose_calls.load(), g_jn_obj_pose_kept.load(), g_jn_obj_pose_other.load(),
+                  g_jn_obj_pose_off.load(), g_fx_join_blends.exchange(0),
+                  REXCVAR_GET(pdz_fix_fx_attach_smooth_Fri27Nov) ? "on" : "off");
+    g_jn_cam_linear = 0, g_jn_cam_cross = 0, g_jn_cam_cross_cut = 0, g_jn_cam_joins = 0, g_jn_cam_join_cuts = 0;
+    g_jn_obj_linear = 0, g_jn_obj_cross = 0, g_jn_obj_cross_held = 0, g_jn_obj_pose_blend = 0, g_jn_obj_root_blend = 0;
+    g_jn_obj_mat_blend = 0, g_jn_obj_no_kept = 0, g_jn_obj_pose_kept = 0, g_jn_obj_pose_calls = 0, g_jn_obj_pose_other = 0;
+    g_jn_obj_pose_off = 0, g_jn_obj_jumps = 0, g_jn_jump_lines = 0;
+    if (REXCVAR_GET(pdz_cutscene_still_log))
+    {
+      uint64_t still = 0;
+      std::string parts;
+      for (uint32_t k = 0; k < kScCauses; ++k)
+      {
+        still += g_sc[k].load();
+        parts += fmt::format("{}{} {}", k ? ", " : "", kScNames[k], g_sc[k].load());
+      }
+      const uint64_t anim = g_sc_anim.load();
+      REXLOG_INFO("pdz_cutscene_still: cutscene {:08X} finished: slot frames {}, moving {}; animating frames {} (between moves at most 6 "
+                  "frames apart), still {} ({:.2f}%): {} (pdz_fix_cutscene_motion_holds {}: samples moved through a camera cut {}, "
+                  "objects not held at a cut on a join {}, re-posed at a cut so held {}) (pdz_fix_cutscene_cut_through {}: cut "
+                  "intervals moved through {}, kept for the root {}, kept for the pose {}; cuts at a join moved through {}, kept {})",
+                  player, g_sc_frames.load(), g_sc_moves.load(), anim, still, anim ? 100.0 * double(still) / double(anim) : 0.0, parts,
+                  MotionHolds() ? "on" : "off", g_mh_cut_moved.load(), g_mh_join_cut_moved.load(), g_mh_cut_pose_held.load(),
+                  CutThrough() ? "on" : "off", g_ct_through.load(), g_ct_held_root.load(), g_ct_held_pose.load(), g_ct_join_through.load(),
+                  g_ct_join_held.load());
+    }
+    g_mh_cut_moved = 0, g_mh_join_cut_moved = 0, g_mh_cut_pose_held = 0, g_mh_lines = 0;
+    g_ct_through = 0, g_ct_held_root = 0, g_ct_held_pose = 0, g_ct_join_through = 0, g_ct_join_held = 0, g_ct_lines = 0;
+    for (auto &x : g_sc)
+      x = 0;
+    g_sc_anim = 0, g_sc_moves = 0, g_sc_frames = 0, g_sc_lines = 0;
+  }
+} // namespace
+
 // The cutscene channels' sampler advance (sampler r3, step f1, float track buffer r5).
-REX_HOOK_RAW(sub_821EA3F0)
+static void CsChannel(PPCContext &ctx, uint8_t *base)
 {
   if (!REXCVAR_GET(pdz_cutscene_smooth))
   {
@@ -2413,13 +4740,25 @@ REX_HOOK_RAW(sub_821EA3F0)
     return;
   }
   const Kind kind = KindOf(uint32_t(ctx.lr));
-  if (kind == Kind::kNone)
+  if (kind == Kind::kNone ||
+      ((kind == Kind::kEmitter || kind == Kind::kEmitterObject) && !REXCVAR_GET(pdz_fix_effects_smooth)))
   {
     __imp__sub_821EA3F0(ctx, base);
     return;
   }
   const uint32_t sampler = ctx.r3.u32;
   const uint32_t player = PlayingCutscene(base);
+  if ((kind == Kind::kEmitter || kind == Kind::kEmitterObject) && REXCVAR_GET(pdz_cutscene_objects_log))
+  {
+    static uint32_t s_seen = 0;
+    if (s_seen < 6)
+    {
+      ++s_seen;
+      REXLOG_INFO("pdz_cutscene_fx: an emitter {} sample (sampler {:08X}): cutscene {}, interp {} (0 = Rare's held keys), play mode {}",
+                  kind == Kind::kEmitterObject ? "object's" : "channel's", sampler, player ? "playing" : "none",
+                  L32(base, sampler + kSmpInterp), L32(base, sampler + kSmpPlayMode));
+    }
+  }
   if (!player || L32(base, sampler + kSmpInterp) != 0 || L32(base, sampler + kSmpPlayMode) != 1)
   {
     __imp__sub_821EA3F0(ctx, base);
@@ -2469,7 +4808,7 @@ REX_HOOK_RAW(sub_821EA3F0)
 
 // Type 1 objects, slots' time and root (r3 = the object, f1 = the step). The root stays Rare's at a block's first part
 // (key 0): its values are relative to the block's clip.
-REX_HOOK_RAW(sub_821E8F70)
+static void CsTime(PPCContext &ctx, uint8_t *base)
 {
   if (!REXCVAR_GET(pdz_cutscene_smooth))
   {
@@ -2505,7 +4844,7 @@ REX_HOOK_RAW(sub_821E8F70)
 
 // Type 1 objects, bones (r3 = the object): slot 0 at the frame's mapping, its pose blended / kept at a block's first
 // part (sub_8271F7B8 below); its float tracks stay stepped.
-REX_HOOK_RAW(sub_821E9000)
+static void CsBones(PPCContext &ctx, uint8_t *base)
 {
   if (!REXCVAR_GET(pdz_cutscene_smooth))
   {
@@ -2528,7 +4867,7 @@ REX_HOOK_RAW(sub_821E9000)
 // position for the library's linear mode (index[1] = k, index[2] = k + 1, fraction u in [0, 1]); a cut: the key the
 // position has reached; the block's first part: key 0 exactly (blended with the kept frame after it). Any other
 // sampler disarms the float track hook.
-REX_HOOK_RAW(sub_82720D90)
+static void CsKey(PPCContext &ctx, uint8_t *base)
 {
   if (g_live.load(std::memory_order_relaxed) == 0 || !t_s.on)
   {
@@ -2614,6 +4953,13 @@ REX_HOOK_RAW(sub_82720D90)
 // two lerped); across a camera cut or past the end the kept pose stays.
 REX_HOOK_RAW(sub_8271F7B8)
 {
+  if (t_ch.n != 0) // Thu 26 Nov round 2: a cutscene object's slot (pdz_cutscene_smooth is off then)
+  {
+    const uint32_t smp = ctx.r3.u32;
+    __imp__sub_8271F7B8(ctx, base);
+    ChPoseAfter(base, smp);
+    return;
+  }
   if (g_live.load(std::memory_order_relaxed) == 0 || !t_s.on || t_s.camera || ctx.r3.u32 != t_s.sampler)
   {
     __imp__sub_8271F7B8(ctx, base);
@@ -2743,6 +5089,11 @@ namespace
 //     the channel's buffer: sub_82747120, the memcpy at 821EA56C).
 REX_HOOK_RAW(sub_8271FAE0)
 {
+  if (t_cf.on && t_cf.armed && ctx.r5.u32 == t_cf.idx_at)
+  {
+    CamFixTracks(ctx, base); // Thu 26 Nov: pdz_fix_cutscene_camera_smooth
+    return;
+  }
   if (g_live.load(std::memory_order_relaxed) == 0 || !t_s.on || !t_s.armed || ctx.r5.u32 != t_s.idx_at)
   {
     __imp__sub_8271FAE0(ctx, base);
@@ -3155,6 +5506,7 @@ namespace
 // line, the camera's last frames, and the first gameplay frames after it (sub_8220F478 below).
 REX_HOOK_RAW(sub_82220AC8)
 {
+  CamFixFinished(base, ctx.r3.u32); // Thu 26 Nov
   if (!REXCVAR_GET(pdz_cutscene_smooth))
   {
     g_final_frame = 0;
@@ -3196,6 +5548,7 @@ REX_HOOK_RAW(sub_82220AC8)
 REX_HOOK_RAW(sub_8220F478)
 {
   __imp__sub_8220F478(ctx, base);
+  CamFixView(base); // Thu 26 Nov: pdz_cutscene_camera_log
   if (!REXCVAR_GET(pdz_cutscene_smooth))
   {
     g_after = 0;
@@ -3295,4 +5648,47 @@ REX_HOOK_RAW(sub_8220C3F8)
     }
   }
   __imp__sub_8220C3F8(ctx, base);
+}
+
+// Thu 26 Nov: the three hooks above with pdz::skel around them (player 1's scripted-move pose).
+REX_HOOK_RAW(sub_821E8F70)
+{
+  const uint32_t obj = ctx.r3.u32;
+  pdz::skel::TimeBefore(base, obj, ctx.f1.f64);
+  ChObjectBefore(base, obj, ctx.f1.f64, true); // Thu 26 Nov round 2: cutscene characters / props
+  CsTime(ctx, base);
+  ChAfter(base);
+  pdz::skel::TimeAfter(base, obj);
+}
+REX_HOOK_RAW(sub_821E9000)
+{
+  const uint32_t obj = ctx.r3.u32;
+  pdz::skel::BonesBefore(base, obj);
+  ChObjectBefore(base, obj, 0.0, false); // Thu 26 Nov round 2: cutscene characters / props
+  CsBones(ctx, base);
+  ChAfter(base);
+  pdz::skel::BonesAfter(base, obj);
+  if (REXCVAR_GET(pdz_cutscene_objects_log))
+    ObjectsBonesAfter(base, obj); // Thu 26 Nov round 2: the pose as the bones call left it
+}
+REX_HOOK_RAW(sub_82720D90)
+{
+  const uint32_t sampler = ctx.r3.u32, frac_at = ctx.r4.u32, idx_at = ctx.r5.u32;
+  CsKey(ctx, base);
+  pdz::skel::KeyAfter(base, sampler, frac_at, idx_at);
+  CamFixKey(base, sampler, frac_at, idx_at);
+  ChKey(base, sampler, frac_at, idx_at);
+}
+REX_HOOK_RAW(sub_821EA3F0)
+{
+  const uint32_t sampler = ctx.r3.u32;
+  const bool smoothed = pdz::skel::ChannelBefore(base, sampler, uint32_t(ctx.lr));
+  const bool cam = CamFixBefore(base, sampler, uint32_t(ctx.lr), ctx.f1.f64); // Thu 26 Nov: the cutscene camera
+  const bool ch = !cam && ChChannelBefore(base, sampler, uint32_t(ctx.lr), ctx.f1.f64); // round 2: props / lights
+  CsChannel(ctx, base);
+  if (cam)
+    CamFixAfter(base, sampler);
+  if (ch)
+    ChAfter(base);
+  pdz::skel::ChannelAfter(base, sampler, smoothed);
 }

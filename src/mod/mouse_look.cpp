@@ -23,6 +23,17 @@
 #include "mouse_look.h"
 #include "../game_cvars.h"
 
+#include <chrono>
+#include <rex/ui/frame_pacing.h>
+REXCVAR_DECLARE(bool, pdz_step_log_Fri27Nov); // render/step_log_Fri27Nov.cpp
+#include <rex/ui/raw_mouse_Sat28Nov.h>
+namespace pdz::steps
+{
+  int64_t FrameClockNs();  // render/step_log_Fri27Nov.cpp (Sat 28 Nov night)
+  bool VrrThreadActive();
+  bool VrrSat28NovOn();
+} // namespace pdz::steps
+
 #include <imgui.h>
 
 #include <rex/cvar.h>
@@ -79,6 +90,19 @@ REXCVAR_DEFINE_DOUBLE(pdz_mouse_sensitivity, 2.0, "Mouse",
     .range(0.01, 100.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_mouse_invert, false, "Mouse", "Mouse aim: invert up / down")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// Sat 28 Nov night: pdz_vrr_mouse_clock_Sat28Nov (on; only while the VRR present thread is active). The mouse's motion
+// reached the game through the window's UI thread, which also paints (the overlay): each game frame took whatever
+// motion that thread had handed on by then, so the turn a frame showed followed when the UI thread got round to it,
+// not the frame's own moment, and under VRR each frame is shown a steady time after its moment. Now the motion is
+// taken straight from SDL's raw input thread (rex/ui/raw_mouse_Sat28Nov.h), each event with its time, and a frame
+// takes the motion read up to its own clock read: the turn per frame is the motion between the two frames' moments,
+// as the pad's is. Off, fixed pacing, menus = the UI thread's motion as before.
+REXCVAR_DEFINE_BOOL(pdz_vrr_mouse_clock_Sat28Nov, true, "Mouse",
+                    "VRR (pdz_present_pacing vrr) with pdz_vrr_present_thread_Fri27Nov only: each game frame turns by "
+                    "the mouse motion read up to that frame's own moment, taken straight from the mouse input thread "
+                    "instead of whatever the window's thread had passed on, so the turn on screen keeps step with the "
+                    "frames (the uneven mouse turn under VRR). Off = as on Fri 27 Nov night")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_mouse_aim_assist_off, true, "Mouse",
                     "While the keyboard / mouse is the last device used, the game's auto-aim (the shot bend) and its "
@@ -229,6 +253,15 @@ namespace pdz::mouse
     int g_cursor_asked = -1;
     // TakeRawMouseMotion: every mouse motion event the window sees, signed counts, whoever owns the pointer.
     std::atomic<int64_t> g_raw_dx{0}, g_raw_dy{0};
+    // Fri 27 Nov evening (pdz_step_log_Fri27Nov, log only): when the mouse's motion events reach the window and when
+    // the look update takes them, for a 'Y' row per take in frame_pacing.csv.
+    std::atomic<int64_t> g_ev_last_ns{0}, g_ev_first_ns{0};
+    std::atomic<uint32_t> g_ev_since_take{0};
+    int64_t EvNowNs()
+    {
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count();
+    }
 
     // NoteSteeredLook: the last time something other than the player's view was steered, and what.
     constexpr std::chrono::milliseconds kSteerHold{250};
@@ -1202,6 +1235,14 @@ namespace pdz::mouse
 
   void MouseLook::OnMouseMove(rex::ui::MouseEvent &e)
   {
+    {
+      const int64_t t = EvNowNs();
+      g_ev_last_ns.store(t, std::memory_order_relaxed);
+      if (g_ev_since_take.fetch_add(1, std::memory_order_relaxed) == 0)
+      {
+        g_ev_first_ns.store(t, std::memory_order_relaxed);
+      }
+    }
     g_raw_dx.fetch_add(int64_t(e.dx()), std::memory_order_relaxed);
     g_raw_dy.fetch_add(int64_t(e.dy()), std::memory_order_relaxed);
     if (SteerLogOn())
@@ -1487,6 +1528,10 @@ namespace pdz::mouse
       {
         result = TakeTurnLocked(extra_scale);
       }
+      if (!result && REXCVAR_GET(pdz_vrr_mouse_clock_Sat28Nov))
+      {
+        rex::ui::raw_mouse::Drop(); // Sat 28 Nov night: no motion kept from while the game isn't taking it
+      }
     }
     Post(std::move(task));
     return result;
@@ -1494,9 +1539,38 @@ namespace pdz::mouse
 
   Turn MouseLook::TakeTurnLocked(double extra_scale)
   {
-    const double dx = pending_dx_;
-    const double dy = pending_dy_;
+    double dx = pending_dx_;
+    double dy = pending_dy_;
     pending_dx_ = pending_dy_ = 0.0;
+    // Sat 28 Nov night: pdz_vrr_mouse_clock_Sat28Nov: the same events, from the raw input thread, up to this frame's
+    // clock read (the UI thread's copies above are dropped). Until the first event has come through the watch, the
+    // UI thread's motion as before.
+    bool raw = false;
+    if (REXCVAR_GET(pdz_vrr_mouse_clock_Sat28Nov) && pdz::steps::VrrSat28NovOn() && pdz::steps::VrrThreadActive())
+    {
+      rex::ui::raw_mouse::Enable();
+      const int64_t until = pdz::steps::FrameClockNs();
+      if (rex::ui::raw_mouse::Collected() > 0 && until > 0)
+      {
+        uint32_t events = 0;
+        int64_t newest = 0;
+        rex::ui::raw_mouse::TakeUntil(until, dx, dy, events, newest);
+        raw = true;
+      }
+    }
+    // 'Y' row (pdz_step_log_Fri27Nov): a = |dx| counts taken, b = motion events since the last take, c = age of the
+    // newest event (us), d = age of the oldest event of this take (us), e = dx sign (1 = negative).
+    if (REXCVAR_GET(pdz_step_log_Fri27Nov) && rex::ui::frame_pacing::Enabled())
+    {
+      const int64_t now = EvNowNs();
+      const uint32_t events = g_ev_since_take.exchange(0, std::memory_order_relaxed);
+      const int64_t newest = g_ev_last_ns.load(std::memory_order_relaxed);
+      const int64_t oldest = g_ev_first_ns.load(std::memory_order_relaxed);
+      rex::ui::frame_pacing::Record(rex::ui::frame_pacing::Event('Y'), uint64_t(std::llround(std::fabs(dx))), events,
+                                    events && newest ? uint64_t(std::max<int64_t>(0, now - newest) / 1000) : 0u,
+                                    events && oldest ? uint64_t(std::max<int64_t>(0, now - oldest) / 1000) : 0u,
+                                    (dx < 0.0 ? 1u : 0u) | (raw ? 2u : 0u), 0);
+    }
     return TurnFromCounts(dx, dy, extra_scale);
   }
 

@@ -48,7 +48,7 @@ REXCVAR_DEFINE_DOUBLE(pdz_counterop_pvp_scale, 2.0, "Gameplay",
                       "Counter-Operative: with pdz_counterop_pvp_damage = scale, what Rare's co-op health and armour "
                       "damage between the two humans is multiplied by")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_counterop_pvp_log, true, "Testing",
+REXCVAR_DEFINE_BOOL(pdz_counterop_pvp_log, false, "Testing",
                     "Counter-Operative: log the first 60 hits between the two humans (Rare's numbers and ours)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 

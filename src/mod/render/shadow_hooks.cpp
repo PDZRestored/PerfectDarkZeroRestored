@@ -457,8 +457,13 @@ REX_HOOK_RAW(sub_826F21D0)
 // own LE_X8R8G8B8 texture at [0x82E1C318]), r5 parameters (-> r27). The frame
 // marker is recorded before the swap so it belongs to the frame it closes; the
 // cold dump policy runs after the original returned (OnSwap).
+namespace pdz::steps
+{
+  void PushFrameClock(); // step_log_Fri27Nov.cpp (pdz_vrr_even_steps_Fri27Nov)
+}
 REX_HOOK_RAW(sub_826DF960)
 {
+  pdz::steps::PushFrameClock();
   pdz::gtsample::OnSwapHook(ctx, base); // game_thread_sampler.h: the game thread's context (pdz_game_thread_profile)
   pdz::ipprof::OnSwap(ctx, base);       // guest_ip_profile.h (pdz_guest_ip_profile, off: one cvar read)
   const pdz::gtsample::Mark sampler_mark(pdz::gtsample::Where::kSwapHook);

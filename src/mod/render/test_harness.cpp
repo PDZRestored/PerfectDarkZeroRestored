@@ -76,6 +76,7 @@
 // content calls ignore the user index (user 0's XUID for everyone), so a signed-in second profile reads and writes
 // user 0's save container: 'p2 signin' is honoured only when the user data root path contains "testdata".
 #include <algorithm>
+#include <rex/ui/frame_pacing.h>
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -856,11 +857,43 @@ namespace counter_op_pad
 }
 #endif
 
+// Fri 27 Nov night (VRR night job): pdz_test_pad_turn_Fri27Nov = f (-1..1, 0 = off; test only): every XInputGetState of
+// pad 0 that the SDK answered returns the right stick's X at f of full deflection (0.6 = 60% right), after the SDK's
+// read and the script: the game's own pad path, no driver. A line when it is first applied and when it changes.
+REXCVAR_DECLARE(bool, pdz_step_log_Fri27Nov); // step_log_Fri27Nov.cpp
+REXCVAR_DEFINE_DOUBLE(pdz_test_pad_turn_Fri27Nov, 0.0, "Testing",
+                      "Test only: pad 0's right stick X as this fraction of full deflection on every read (0.6 = 60% "
+                      "right: a steady turn through the game's own pad path), for measuring frame pacing. 0 = off")
+    .range(-1.0, 1.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REX_HOOK_RAW(sub_82AD4A18)
 {
   const uint32_t user = ctx.r3.u32, state = ctx.r4.u32;
   __imp__sub_82AD4A18(ctx, base);
   ApplyPadScript(ctx, base, user, state);
+  if (const double turn = REXCVAR_GET(pdz_test_pad_turn_Fri27Nov);
+      user == 0 && ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
+  {
+    static double s_logged = 0.0;
+    // 'B' row (pdz_step_log_Fri27Nov): each pad 0 read the game made (a = 1, b = the right stick X it got)
+    if (rex::ui::frame_pacing::Enabled() && REXCVAR_GET(pdz_step_log_Fri27Nov))
+    {
+      rex::ui::frame_pacing::Record(rex::ui::frame_pacing::Event('B'), 1,
+                                    uint64_t(uint16_t(pdz::test::Load16BE(base, state + 12))));
+    }
+    if (turn != 0.0)
+    {
+      const int16_t rx = int16_t(std::clamp(turn, -1.0, 1.0) * 32767.0);
+      pdz::test::Store16(base, state + 12, uint16_t(rx));
+    }
+    if (turn != s_logged)
+    {
+      s_logged = turn;
+      REXLOG_INFO("pdz_test_pad_turn_Fri27Nov: pad 0's right stick X {} ({:.0f}% of full deflection) on every read",
+                  turn != 0.0 ? "held at" : "back to the pad's own", turn * 100.0);
+    }
+  }
 #if PDZ_COUNTEROP
   // Counter-Op (CALL-IN P3): player 2's buttons held over from before his take stay up until released once.
   counter_op_pad::OnPadState(base, user, state, ctx.r3.u32);

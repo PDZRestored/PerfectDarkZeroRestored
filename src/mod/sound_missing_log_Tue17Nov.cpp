@@ -34,7 +34,7 @@
 #include <rex/ppc/context.h>
 #include "guest_readable_Sat21Nov.h" // Sat 21 Nov: pdz_fix_readable_cache
 
-REXCVAR_DEFINE_BOOL(pdz_sound_missing_log, true, "Debug",
+REXCVAR_DEFINE_BOOL(pdz_sound_missing_log, false, "Debug",
                     "Log 'pdz_sound: MISSING ...' whenever the game asks for a sound by a name that no loaded sound "
                     "bank has (the cue name, who asked, the level, the prop template or object where known), once "
                     "per name per level, and a count when the level changes. Off: no such lines")

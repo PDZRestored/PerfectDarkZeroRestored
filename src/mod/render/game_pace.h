@@ -62,6 +62,13 @@ namespace pdz::pace
   // its call count, Rare's picture time r27 (sub_82221878, ms, before the step), the cutscene's own clock r3 (ms), the
   // final step f31 (s) and the sound sync's position (ms). False before the first cutscene frame.
   bool LastCutsceneStep(uint64_t &calls, uint32_t &picture_ms, uint32_t &clock_ms, double &step_s, double &sound_ms);
+  // Sat 28 Nov night: under pdz_present_pacing vrr, the display's refresh rate in Hz (its fastest refresh); else 0.
+  double VrrDisplayHz();
+  // Sat 28 Nov (pdz_fixed_even_steps_Sat28Nov): true while the paced path runs pdz_present_pacing fixed.
+  bool FixedPacing();
+  // Sat 28 Nov: the game's frame period in ticks of the guest vblank counter (82D3DB00 +0): the scene's divider over
+  // the SDK's (1 at 120; 2 at 60 with pdz_fix_pacing, where the counter keeps the full rate), at least 1.
+  uint32_t FixedVblanksPerFrame();
   // The current single player level as pdz_sp_60_levels names it ("jungle", "trinity1"; Rare's level list entry,
   // see game_pace.cpp CurrentSpLevel), or "" when not found or not a level. raw: Rare's entry name.
   std::string SpLevelName(const uint8_t *base, std::string *raw = nullptr);

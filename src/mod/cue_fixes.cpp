@@ -277,6 +277,10 @@ namespace sound_census // sound_census_Tue17Nov.cpp (pdz_sound_census)
   void PrimeEnd(const uint8_t *base, uint32_t sound, uint32_t started, uint32_t stack, uint32_t token);
 }
 
+namespace pdz::hitsnd
+{
+  void OnPrime(const uint8_t *base, uint32_t sound, uint32_t started, uint32_t stack); // hit_sound_Thu26Nov.cpp
+}
 REX_HOOK_RAW(sub_82205C68)
 {
   if (REXCVAR_GET(pdz_sound_log) && ctx.r3.u32)
@@ -305,6 +309,7 @@ REX_HOOK_RAW(sub_82205C68)
   lab_stealth::PrimeBegin(base, sound); // Laboratory guard stealth: the guard line's take
   __imp__sub_82205C68(ctx, base);
   sound_census::PrimeEnd(base, sound, ctx.r3.u32, census_stack, census);
+  pdz::hitsnd::OnPrime(base, sound, ctx.r3.u32, census_stack); // Thu 26 Nov: pdz_snd_hit_log
   lab_stealth::PrimeEnd(base, sound);
   audio_presence_log::OnPrime(base, sound, ctx.r3.u32); // pdz_audio_presence_log
 }

@@ -124,6 +124,7 @@ REXCVAR_DECLARE(int32_t, pdz_native_draw_dump_pick);
 REXCVAR_DECLARE(std::string, pdz_native_draw_dump_dir);
 REXCVAR_DECLARE(bool, pdz_fix_transparency_water);
 namespace pdz::r3 { void PointerPress(); } // restored_sounds_r3_Wed18Nov.cpp: the F12 pointer (log only)
+namespace pdz::steps { void PopFrameClock(); } // step_log_Fri27Nov.cpp (pdz_vrr_even_steps_Fri27Nov)
 namespace pdz::transwater
 {
   void TraceFrame(uint32_t frame, uint32_t count); // transparency_water.cpp: trace these game frames (one-shot)
@@ -1964,6 +1965,7 @@ namespace pdz::native
 
   void OnSwap(uint8_t *base, uint32_t device, uint32_t front_buffer)
   {
+    pdz::steps::PopFrameClock(); // step_log_Fri27Nov.cpp: this Swap's game clock time, for the presenter
     const pdz::timing::Scope timing(pdz::timing::Bucket::kNative); // pdz_frame_timing
     (void)device;
     RenderLock lock(RenderMutex());

@@ -89,10 +89,15 @@ REXCVAR_DEFINE_BOOL(pdz_snd_metal_doors, true, "Gameplay",
                     "doors of Rooftops and Subway) open and close with the game's own metal door "
                     "sounds instead of the wooden ones. Needs pdz_restored_sounds")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_fix_round_door_wood, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_fix_round_door_wood, false, "Gameplay",
                     "Sun 22 Nov: the round doors (Datacore, Trinity Infiltration / Escape) play the game's metal door "
                     "unlock sound AND, from the game's own data, a wooden door creak / thud on top. On (default) = drop "
                     "the wooden layer from these doors only. Off = as the game's data has it")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_lv13_door_wood, false, "Gameplay",
+                    "Wed 25 Nov (proposal, off): the Bridge blast doors (lv13 sliding doors) play the game's lab door "
+                    "sound from their animation AND, from the game's own data, the wooden door set on top. On = drop the "
+                    "wooden layer from these doors only, as for the round doors. Off (default) = as the game's data has it")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_DOUBLE(pdz_snd_metal_door_squeak_fits_s, 1.2, "Gameplay",
                       "Restored sound: a metal door squeaks as it starts to close only when its swing takes at least "
@@ -149,6 +154,11 @@ REX_EXTERN(sub_822061C8); // play (r3 = sound, f1 = delay)
 REX_EXTERN(sub_822055C0); // stop (r3 = sound)
 REX_EXTERN(sub_82205BD0); // release (r3 = sound)
 REX_EXTERN(sub_82563788); // Rare's door sound player (r3 = door, r4 = slot: 3 = closing starts)
+
+namespace pdz::animsnd
+{
+  void DoorAsk(const uint8_t *base, uint32_t door, const char *moment, const char *asked, const char *played); // sounds_Wed25Nov.cpp
+}
 
 namespace
 {
@@ -442,9 +452,19 @@ namespace
     // door player starts nothing); the animation's own sounds are untouched. On by default (Sun 22 Nov, after listening); off = as Rare's data has it.
     const bool round = model.find("level0_circular_door") != std::string::npos || model.find("level0circledoor") != std::string::npos;
     const bool round_wood = round && asked[0] != 0 && std::strncmp(asked, "XACT_SOUNDBANK_STOCK_DOOR_WOOD_", 31) == 0;
+    // Wed 25 Nov (pdz_fix_lv13_door_wood, off): the Bridge blast doors, the same way.
+    const bool lv13 = model.find("lv13slidingdoor") != std::string::npos;
+    const bool lv13_wood = lv13 && asked[0] != 0 && std::strncmp(asked, "XACT_SOUNDBANK_STOCK_DOOR_WOOD_", 31) == 0;
     uint32_t out = name;
     const char *what = "kept (not a metal swinging door model)";
-    if (round_wood && REXCVAR_GET(pdz_fix_round_door_wood))
+    if (lv13_wood && REXCVAR_GET(pdz_fix_lv13_door_wood))
+    {
+      const uint32_t silent = Text(base, kNameSilent);
+      out = silent ? silent : name;
+      what = silent ? "-> nothing (the lv13 door's wooden layer is dropped; pdz_fix_lv13_door_wood on)"
+                    : "kept (no guest memory for the empty name)";
+    }
+    else if (round_wood && REXCVAR_GET(pdz_fix_round_door_wood))
     {
       const uint32_t silent = Text(base, kNameSilent);
       out = silent ? silent : name;
@@ -564,6 +584,8 @@ namespace
                   model.empty() ? "no model name" : model, LoadF(base, door + 48), LoadF(base, door + 52),
                   LoadF(base, door + 56), s.moment, Short(base, name), Short(base, out), what);
     }
+    if (lv13)
+      pdz::animsnd::DoorAsk(base, door, s.moment, std::string(Short(base, name)).c_str(), std::string(Short(base, out)).c_str());
     return out;
   }
 

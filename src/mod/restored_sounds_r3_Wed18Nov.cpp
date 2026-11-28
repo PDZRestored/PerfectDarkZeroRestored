@@ -168,7 +168,7 @@ REXCVAR_DEFINE_DOUBLE(pdz_snd_pigeon_coo_ear, 0.8, "Gameplay",
                       "player when it starts (the game's sound fades in a straight line to nothing at its range)")
     .range(0.1, 0.95)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_pointer_log, true, "Debug",
+REXCVAR_DEFINE_BOOL(pdz_pointer_log, false, "Debug",
                     "Log only: F12 (the mark key) also writes 'pdz_pointer:' lines naming what is under the "
                     "crosshair: the nearest placed objects (prop type, model, place) or the level scenery's surface")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

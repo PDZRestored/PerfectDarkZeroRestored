@@ -48,6 +48,14 @@ namespace
 
 namespace pdz::mountlog
 {
+  // Thu 26 Nov (pdz_scripted_scan): the mover last seen for this character (0 = none; with pdz_mount_log on).
+  uint32_t MoverOf(uint32_t character)
+  {
+    for (const Seen &s : g_seen)
+      if (s.character == character)
+        return s.mover;
+    return 0;
+  }
   // From player_move.cpp's hook of the mover update (player characters only): who the players are.
   void OnPlayerMove(const uint8_t *base, uint32_t character, uint32_t mover)
   {

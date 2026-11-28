@@ -93,6 +93,11 @@
 #include "../../game_cvars.h"   // pdz_fps60_unlock
 #include "../../game_patches.h" // the presentation interval patch (pdz_fps60_unlock or the pacing)
 
+namespace pdz::fixedsteps
+{
+  void LogReleaseSettings(); // fixed_steps_Sat28Nov.cpp
+}
+
 REXCVAR_DEFINE_INT32(pdz_null_refresh_hz, 0, "Render",
                      "Stage 2 M5: with graphics_backend null and vsync on, pace the guest vblanks at this rate instead "
                      "of video_mode_refresh_rate (the guest's video mode still reports that): the presentation gate, "
@@ -117,6 +122,15 @@ REXCVAR_DEFINE_INT32(pdz_cutscene_step, 0, "Render",
     .range(0, 3)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_BOOL(pdz_fix_pacing, true, "Render",
+                    "Even frame pacing (Wed 25 Nov): in a level that runs one frame every N display refreshes (60 fps on "
+                    "a 120 Hz display: multiplayer, co-op, the Quality preset, pdz_sp_60_levels; the 40 / 30 split-screen "
+                    "caps), the display keeps refreshing at its full rate and every game frame is presented at each of "
+                    "its N refreshes, while the game waits N refreshes per frame (as the menus are paced). Before, one "
+                    "present every second refresh let a display with VRR follow the presents' timing: 60 fps frames "
+                    "reached the screen 12, 17 or 21 ms apart (multiplayer: about 2 frames in 5 off). 120 fps on a "
+                    "120 Hz display is unchanged. Not used with pdz_present_pacing vrr. Off = as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_sp_120, true, "Render",
                     "120 fps where it fits, switched by the game itself: with graphics_backend null, vsync on and "
                     "pdz_null_refresh_hz not set, the guest vblanks are paced at the display's rate (pdz_present_pacing "
@@ -142,6 +156,10 @@ REXCVAR_DEFINE_BOOL(pdz_sp_60_paced, true, "Render",
                     "latched at every second host vblank, Rare's fixed 1/60 s steps), where camera slides (ladder, "
                     "zoom) can judder. Nothing changes while pdz_sp_120 is on")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_INT32(pdz_test_cutscene_uneven_ms, 0, "Testing",
+                     "TESTING TOOL (Thu 26 Nov night): while a cutscene plays, each frame waits a pseudo-random 0 to "
+                     "this many ms (at most 50) before its step, so frame times are uneven like a VRR display's. 0 = off")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(pdz_sp_60_levels, "", "Render",
                       "With pdz_sp_120: single player levels that run at a locked 60 instead (one game frame every "
                       "2 vblanks at 120 Hz, the same fixed pacing as co-op and multiplayer; their cutscenes as in any 60 "
@@ -209,6 +227,8 @@ REXCVAR_DEFINE_BOOL(pdz_cutscene_audio_sync, true, "Render",
                     "the picture follows the ms tick only (as before)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DECLARE(bool, pdz_vrr_present_thread_Fri27Nov); // step_log_Fri27Nov.cpp
+
 REXCVAR_DEFINE_STRING(pdz_present_pacing, "fixed", "Render",
                       "How pdz_sp_120 times frames on the display (log 272). fixed (the default since log 279: in-level "
                       "frames p99 8.8-8.9 ms, no hitch) = guest vblanks phase-locked to the display's real refresh, "
@@ -217,6 +237,9 @@ REXCVAR_DEFINE_STRING(pdz_present_pacing, "fixed", "Render",
                       "display of 30 Hz or more. auto (older settings files) is read as fixed, with a log line: a "
                       "display's EDID says it can do VRR, not whether the graphics driver has VRR on for it (a FreeSync "
                       "EDID with VRR off in the driver juddered at 117 fps). "
+                      "fixed is the recommended mode (Fri 27 Nov): where VRR is not really active for the display, "
+                      "vrr mode's frames are shown on the display's own fixed beat, some twice (about 3 a second at "
+                      "117 fps on 120 Hz): visible skipping; vrr_active_check warns in the log. "
                       "vrr = each frame presented as soon as it is ready (flip model, tearing allowed, the display "
                       "times it), single player capped pdz_vrr_cap_below under the display's refresh (117 at 120 Hz, "
                       "at most 120), front end / co-op / multiplayer 60 (log 274: judder, Rare's 1/60 s steps don't "
@@ -333,6 +356,7 @@ namespace
   // picture's lead on its sound (pdz_cutscene_av_latency_ms -1).
   bool g_vrr = false;
   double g_vrr_cap_hz = 0.0;
+  std::atomic<double> g_vrr_display_hz{0.0}; // Sat 28 Nov night: VrrDisplayHz
   bool g_cap_on = false; // game thread: the cap is set for the current scene
   // pdz_sp_60_levels (game thread, the present step): the level last seen and whether it is on the list.
   uint32_t g_level_key = ~0u; // state object low bits, mode and level id; ~0 = not in a level
@@ -427,11 +451,23 @@ namespace
     return g_hz >= 90 ? uint32_t(std::lround(double(g_hz) / 60.0)) : 1u;
   }
 
+  // Wed 25 Nov (pdz_fix_pacing): a level at one game frame every N refreshes keeps the guest vblanks at the full
+  // rate (the presenter then presents every display refresh, the newest frame each time: every game frame exactly N
+  // refreshes on screen, whatever the display's VRR does) and the game itself waits N guest vblanks per Swap
+  // (PdzFrontendPace's level branch, as the front end is paced). g_divider stays N: EffectiveHz (the physics step and
+  // the prop fixes) still sees 60.
+  std::atomic<bool> g_repeat{false};      // the level runs one frame every g_divider vblanks by our wait
+  uint32_t g_lv_last_vblank = 0;
+  bool g_lv_have_last = false;
+  std::atomic<uint32_t> g_sdk_divider{0};
+
   void SetDivider(uint32_t divider)
   {
-    if (g_divider.exchange(divider, std::memory_order_relaxed) != divider)
+    g_divider.store(divider, std::memory_order_relaxed);
+    const uint32_t sdk = g_repeat.load(std::memory_order_relaxed) ? 1u : divider;
+    if (g_sdk_divider.exchange(sdk, std::memory_order_relaxed) != sdk)
     {
-      rex::graphics::null_gpu::SetGuestVblankDivider(divider);
+      rex::graphics::null_gpu::SetGuestVblankDivider(sdk);
     }
   }
 } // namespace
@@ -441,6 +477,15 @@ namespace
 // r31 = the cutscene player. Once per frame while a cutscene plays; atomics only.
 void PdzCutsceneStep(PPCRegister &f31, PPCRegister &r3, PPCRegister &r27, PPCRegister &r31)
 {
+  // Thu 26 Nov night (cutscenes pass 3): uneven frame times on purpose, for scripted runs (a VRR display's uneven
+  // steps): this frame waits 0..N ms (a fixed pseudo-random sequence), so the next frames' steps differ.
+  if (const int32_t jitter = REXCVAR_GET(pdz_test_cutscene_uneven_ms); jitter > 0)
+  {
+    static uint32_t s_lcg = 12345u;
+    s_lcg = s_lcg * 1664525u + 1013904223u;
+    const uint32_t us = (s_lcg >> 8) % (uint32_t(std::min(jitter, 50)) * 1000u + 1u);
+    std::this_thread::sleep_for(std::chrono::microseconds(us));
+  }
   const uint32_t wall = r3.u32, picture = r27.u32, player = r31.u32;
   const bool behind = uint32_t(wall + kCutsceneLeadMs) > picture; // cmplw / ble 8221EE24, as the game
   const int mode = StepMode();
@@ -1077,7 +1122,18 @@ bool PdzFrontendPace()
                   cap ? g_cap_fps.load(std::memory_order_relaxed) : level ? g_hz / divider : 60,
                   cap ? " (VRR cap)" : "");
     }
-    if (g_divider.load(std::memory_order_relaxed) != divider && !(StepMode() == 3 && g_cs_this.load() != 0 && level))
+    const bool repeat = REXCVAR_GET(pdz_fix_pacing) && level && divider >= 2 && VsyncOn() && !g_vrr; // (vrr times frames itself)
+    const bool repeat_changed = g_repeat.exchange(repeat, std::memory_order_relaxed) != repeat;
+    if (repeat_changed)
+    {
+      g_lv_have_last = false;
+      REXLOG_INFO("pdz_pace: pdz_fix_pacing: {}", repeat ? fmt::format("this level's {} fps: guest vblanks at the full {} Hz, every "
+                                                                        "frame presented at each refresh, the game waits {} "
+                                                                        "vblanks per frame", g_hz / divider, g_hz, divider)
+                                                            : std::string("off for this scene (guest vblank divider as before)"));
+    }
+    if ((g_divider.load(std::memory_order_relaxed) != divider || repeat_changed) &&
+        !(StepMode() == 3 && g_cs_this.load() != 0 && level))
     {
       SetDivider(divider);
     }
@@ -1085,6 +1141,26 @@ bool PdzFrontendPace()
   if (level)
   {
     g_scene.store(uint32_t(pdz::pace::Scene::kLevel), std::memory_order_relaxed);
+    if (g_repeat.load(std::memory_order_relaxed))
+    {
+      // One Swap every g_divider guest vblanks, counted from the previous level Swap (the front end's way).
+      const uint32_t n = std::max(1u, g_divider.load(std::memory_order_relaxed));
+      uint32_t vblank = GuestU32(base, kVblankCount);
+      const uint32_t target = g_lv_last_vblank + n;
+      if (g_lv_have_last && int32_t(vblank - target) < 0)
+      {
+        const int64_t t0 = QpcNow();
+        const int64_t limit = t0 + int64_t(kFrontEndWaitLimitS * double(QpcFrequency()));
+        while (int32_t(vblank - target) < 0 && QpcNow() < limit)
+        {
+          SwitchToThread();
+          vblank = GuestU32(base, kVblankCount);
+        }
+      }
+      g_lv_last_vblank = vblank;
+      g_lv_have_last = true;
+      return true; // to the Swap (in a level Rare's spin is skipped anyway)
+    }
     return false; // a level: Rare's path
   }
   g_scene.store(uint32_t(pdz::pace::Scene::kFrontEnd), std::memory_order_relaxed);
@@ -2169,11 +2245,14 @@ namespace pdz::pace
       if (mode == "vrr")
       {
         g_vrr = true;
+        g_vrr_display_hz.store(display_hz, std::memory_order_relaxed);
         g_vrr_cap_hz = cap_120 ? 120.0
                                : std::clamp(std::floor(display_hz) - double(REXCVAR_GET(pdz_vrr_cap_below)), 30.0, 120.0);
         g_pacing_name = "vrr";
         g_frames_in_flight = (record_thread ? 1u : 0u) + 1u;
         rex::graphics::null_gpu::SetPresentPacing(rex::graphics::null_gpu::PresentPacing::kImmediate);
+        // Fri 27 Nov night: the VRR present thread (step_log_Fri27Nov.cpp), set before the window's paint mode is chosen
+        rex::graphics::null_gpu::SetPresentThread(REXCVAR_GET(pdz_vrr_present_thread_Fri27Nov));
         how = fmt::format("VRR on: each frame presented as soon as it is ready (flip model, Present(0) with tearing "
                           "allowed{}: the display times it); single player levels capped at {:.0f} fps "
                           "(pdz_vrr_cap_below {}), front end / co-op / multiplayer 60 (guest vblanks {} Hz / 2)",
@@ -2313,6 +2392,7 @@ namespace pdz::pace
   void ChooseAtStartup(bool null_backend)
   {
     MigrateEarlierQuality();
+    pdz::fixedsteps::LogReleaseSettings(); // Sat 28 Nov (1.0.3): one line, the release settings as read
     ChooseAtStartupImpl(null_backend);
     LogStartupSummary();
   }
@@ -2501,6 +2581,17 @@ namespace pdz::pace
       *raw = name;
     }
     return sp ? std::string(sp->name) : std::string();
+  }
+
+  double VrrDisplayHz() { return g_vrr ? g_vrr_display_hz.load(std::memory_order_relaxed) : 0.0; }
+
+  bool FixedPacing() { return g_active && std::strcmp(g_pacing_name, "fixed") == 0; }
+
+  uint32_t FixedVblanksPerFrame()
+  {
+    const uint32_t divider = std::max(1u, g_divider.load(std::memory_order_relaxed));
+    const uint32_t sdk = std::max(1u, g_sdk_divider.load(std::memory_order_relaxed));
+    return std::max(1u, divider / sdk);
   }
 
   bool LastCutsceneStep(uint64_t &calls, uint32_t &picture_ms, uint32_t &clock_ms, double &step_s, double &sound_ms)

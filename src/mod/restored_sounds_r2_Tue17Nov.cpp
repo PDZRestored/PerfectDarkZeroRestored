@@ -202,7 +202,7 @@ REXCVAR_DEFINE_BOOL(pdz_fix_camspy_turn_log, false, "Debug",
                     "Log only: a 'pdz_camspy_turn:' line each time the CamSpy's turning whirr starts or stops, with "
                     "what turned it (up / down stick, left / right stick, mouse)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_snd_hit_surface_log, true, "Debug",
+REXCVAR_DEFINE_BOOL(pdz_snd_hit_surface_log, false, "Debug",
                     "Log only: one 'pdz_snd_hit_surface:' line per object class and surface the first time a bullet "
                     "hits it in a session (which surface, its impact and ricochet sound names, where)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -1421,6 +1421,7 @@ namespace
   };
   WaterShot g_water_shot;
   thread_local bool t_mute_bottom = false;
+  thread_local bool t_char_mute = false; // (Thu 26 Nov: inside the impact call of a living, unarmoured character's hit)
   thread_local bool t_water_making = false; // (Sun 22 Nov: inside Rare's impact sound call for a water hit)
   uint64_t g_mute_bottom_n = 0;
   uint32_t g_water_name = 0;    // guest copy of the name (kept for the session)
@@ -1516,7 +1517,7 @@ REX_EXTERN(__imp__sub_821FFDE0); // the impact routine's hit sound (r3 surface, 
 REX_EXTERN(__imp__sub_821FFE60); // ... and its ricochet sound (record +144)
 REX_HOOK_RAW(sub_821FFDE0)
 {
-  if (t_mute_bottom && uint32_t(ctx.lr) == 0x8223F760u)
+  if ((t_mute_bottom || t_char_mute) && uint32_t(ctx.lr) == 0x8223F760u)
   {
     return; // (pdz_snd_water_mute_bottom: the same bullet's hit on the bottom under the water: no impact sound)
   }
@@ -1556,7 +1557,7 @@ REX_HOOK_RAW(sub_821FFDE0)
 }
 REX_HOOK_RAW(sub_821FFE60)
 {
-  if (t_mute_bottom && uint32_t(ctx.lr) == 0x8223F774u)
+  if ((t_mute_bottom || t_char_mute) && uint32_t(ctx.lr) == 0x8223F774u)
   {
     return; // (pdz_snd_water_mute_bottom: ... and no ricochet)
   }
@@ -1595,9 +1596,31 @@ namespace
     return n ? std::string_view(t, n) : std::string_view("(empty)");
   }
 }
+namespace pdz::hitsnd
+{
+  uint32_t Begin(PPCContext &ctx, uint8_t *base, uint32_t surface_record); // hit_sound_Thu26Nov.cpp (pdz_snd_hit_log)
+  void End(uint32_t prev);
+  bool MuteCharacterImpact(PPCContext &ctx, uint8_t *base); // pdz_fix_character_hit_sound
+}
+
+REXCVAR_DECLARE(bool, pdz_snd_hit_log);
 REX_HOOK_RAW(sub_8223F6B8)
 {
   const uint32_t object = ctx.r4.u32, surface = ctx.r6.u32, where = ctx.r7.u32;
+  uint32_t hit_prev = 0;
+  if (REXCVAR_GET(pdz_snd_hit_log)) // Thu 26 Nov: the per-hit log (log only)
+  {
+    uint32_t record = 0;
+    {
+      rex::CallFrame frame(ctx);
+      frame.ctx.r3.u64 = surface;
+      sub_824F4E68(frame.ctx, base);
+      record = frame.ctx.r3.u32;
+    }
+    hit_prev = pdz::hitsnd::Begin(ctx, base, record);
+  }
+  const bool char_mute_before = t_char_mute;
+  t_char_mute = pdz::hitsnd::MuteCharacterImpact(ctx, base);
   const bool log = REXCVAR_GET(pdz_snd_hit_surface_log) && g_hits_n < 160;
   float at[3] = {0.0f, 0.0f, 0.0f};
   if (log && Guest(where))
@@ -1799,6 +1822,8 @@ REX_HOOK_RAW(sub_8223F6B8)
   ++t_impact_depth;
   __imp__sub_8223F6B8(ctx, base);
   --t_impact_depth;
+  pdz::hitsnd::End(hit_prev);
+  t_char_mute = char_mute_before;
   if (t_water && g_water_n != water_n_before && Guest(where))
   {
     // (the water sound was played for this hit: remember it for the same bullet's bottom hit)

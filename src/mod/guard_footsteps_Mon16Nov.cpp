@@ -62,7 +62,7 @@ REXCVAR_DEFINE_BOOL(pdz_stealth_guard_footsteps_log, false, "Debug",
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DECLARE(bool, pdz_lab_guard_stealth);
 REXCVAR_DECLARE(bool, pdz_restored_sounds);
-REXCVAR_DEFINE_BOOL(pdz_snd_step_log, true, "Diagnostics",
+REXCVAR_DEFINE_BOOL(pdz_snd_step_log, false, "Diagnostics",
                     "Log only: one line for every footstep event of a character within 15 m of player one (the "
                     "game's own event or one supplied by pdz_snd_all_footsteps): the cue, whether the sound was made, "
                     "its range and loudness, the distance. At most 600 lines a session")

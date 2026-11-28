@@ -179,10 +179,25 @@ namespace
 // windows deep under water: the level's water reflection pass then also draws the world parts of the other side of
 // the water line, the outdoor sky among them. Off, the sky is Rare's. The default is set here, not in a settings
 // template: a player who updates keeps the settings file they have.
-REXCVAR_DEFINE_BOOL(pdz_fix_reflection_visibility, false, "Render",
+REXCVAR_DEFINE_BOOL(pdz_fix_reflection_visibility, true, "Render",
                     "Water reflections: the reflection pass draws every world part, not only the parts the main "
-                    "camera sees, so tall buildings stay in the reflection when they leave the screen. Off (the "
-                    "default: on, Datacore showed the outdoor sky through its underwater windows): as on the Xbox 360")
+                    "camera sees, so tall buildings stay in the reflection when they leave the screen or you look "
+                    "down. Thu 26 Nov: on by default, on the levels of pdz_fix_reflection_visibility_levels only (never "
+                    "Datacore or the Trinity levels, where the game switches sky at the water line: there the outdoor "
+                    "sky showed through Datacore's underwater windows). Off: as on the Xbox 360")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_fix_reflection_rects_all, true, "Render",
+                    "Thu 26 Nov: with pdz_fix_reflection_visibility acting, the reflection's draws also run without the "
+                    "main view's per-room screen rectangles (a room the main view did not frame has none and would be "
+                    "cut by the last rectangle set; a framed one would be cut to where it sits on the main screen)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(pdz_fix_reflection_visibility_levels,
+                      "nightclub,subway,rooftops,mansion,laboratory,river,jungle,temple,outpost,bridge,arena,multiplayer",
+                      "Render",
+                      "Thu 26 Nov: the levels where pdz_fix_reflection_visibility acts (names as pdz_sp_60_levels takes "
+                      "them; 'multiplayer' = every multiplayer map). Datacore and both Trinity levels never: the game "
+                      "switches sky and lighting at their water line, and on them the reflection stays exactly the "
+                      "game's (the newer pdz_fix_reflection_own_view / _rects stay off there too)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 // Skyline visibility (Mon 16 Nov, release candidate; pdz_fix_skyline_visibility, OFF by default since the hand test of
@@ -223,6 +238,12 @@ REXCVAR_DEFINE_BOOL(pdz_fix_skyline_objects, false, "Render",
 namespace pdz::pace
 {
   std::string SpLevelName(const uint8_t *base, std::string *raw); // render/game_pace.cpp
+}
+namespace pdz::reflview
+{
+  int Mode(const uint8_t *base); // Thu 26 Nov: below (1 water-line level, 2 the all-ones fix listed, 3 neither)
+  uint32_t OwnSet(); // reflection_own_view_Wed25Nov.cpp: the reflection's own visible-room bits, or 0 (Rare's)
+  bool NoRects();    // round 2: draw the reflection without the main view's per-room rectangles
 }
 
 namespace
@@ -272,6 +293,70 @@ namespace
     return g_skyline_level.load(std::memory_order_relaxed);
   }
 
+  // Thu 26 Nov: where the reflection fixes act. Rare's water-line levels (the game object [82D6BFD8] +0x19 = 0, 7 or 8
+  // and +0x28 (game type) not 2: Datacore, Trinity 1 and 2; counter_op_view.cpp's EnvWaterLevel) keep the game's
+  // reflection; elsewhere pdz_fix_reflection_visibility_levels decides the all-ones fix. Asked again every 64 frames.
+  std::atomic<uint32_t> g_refl_checked{~0u};
+  std::atomic<int> g_refl_mode{0}; // 0 not decided, 1 water-line level (the game's), 2 listed (all-ones), 3 neither
+  int ReflectionMode(const uint8_t *base)
+  {
+    const uint32_t frame = Frame(base);
+    const uint32_t last = g_refl_checked.load(std::memory_order_relaxed);
+    if (last != ~0u && frame - last < 64u && g_refl_mode.load(std::memory_order_relaxed) != 0)
+    {
+      return g_refl_mode.load(std::memory_order_relaxed);
+    }
+    g_refl_checked.store(frame, std::memory_order_relaxed);
+    const uint32_t game = Load32(base, 0x82D6BFD8);
+    int mode = 3;
+    std::string raw;
+    const std::string name = pdz::pace::SpLevelName(base, &raw);
+    std::string lraw = raw;
+    for (char &c : lraw)
+    {
+      c = char(std::tolower(static_cast<unsigned char>(c)));
+    }
+    // The game type (+0x28): 0 single player, 1 co-op, 2 multiplayer, 3 Counter-Op. Rare's water-line test excludes 2.
+    const uint32_t type = IsGuestPointer(game) ? Load32(base, game + 0x28) : 0u;
+    const bool multi = type == 2;
+    if (IsGuestPointer(game) && !multi)
+    {
+      const int level = int(int8_t(base[game + 0x19]));
+      if (level == 0 || level == 7 || level == 8)
+      {
+        mode = 1;
+      }
+    }
+    if (mode == 3)
+    {
+      const std::string list = REXCVAR_GET(pdz_fix_reflection_visibility_levels);
+      for (size_t at = 0; at <= list.size();)
+      {
+        size_t end = list.find_first_of(", ;", at);
+        if (end == std::string::npos)
+        {
+          end = list.size();
+        }
+        const std::string item = list.substr(at, end - at);
+        if (!item.empty() && ((item == "multiplayer" && multi) || (!name.empty() && item == name) ||
+                              (!lraw.empty() && lraw.find(item) != std::string::npos)))
+        {
+          mode = 2;
+          break;
+        }
+        at = end + 1;
+      }
+    }
+    if (g_refl_mode.exchange(mode, std::memory_order_relaxed) != mode)
+    {
+      REXLOG_INFO("pdz_fix_reflection_visibility: level '{}' ('{}', game type {}): {}", name, raw, type,
+                  mode == 1   ? "a water-line level: the reflection stays the game's (no reflection fix here)"
+                  : mode == 2 ? "on pdz_fix_reflection_visibility_levels: the reflection draws every world part (switch on)"
+                              : "not on the list: pdz_fix_reflection_own_view / _rects as set");
+    }
+    return mode;
+  }
+
   // What a call of the mesh drawer has to put back: the bits pointer (0: nothing swapped) and the rectangle flag.
   struct PartsSwap
   {
@@ -291,11 +376,42 @@ namespace
     }
     const bool reflection = base[kInReflection] != 0;
     bool main_pass = false;
+    bool reflection_all = false;
     if (reflection)
     {
-      if (!REXCVAR_GET(pdz_fix_reflection_visibility))
+      // Thu 26 Nov: Rare's water-line levels keep the game's reflection; the listed levels get the all-ones fix (with
+      // the per-room rectangles held off below: a room with none would take the last one set).
+      const int refl_mode = ReflectionMode(base);
+      if (refl_mode == 1)
       {
         return swap;
+      }
+      if (refl_mode == 2 && REXCVAR_GET(pdz_fix_reflection_visibility))
+      {
+        reflection_all = true;
+      }
+      // Wed 25 Nov: the reflection's own visible set (reflection_own_view_Wed25Nov.cpp), when it is on and built for
+      // this pass.
+      else if (const uint32_t own = pdz::reflview::OwnSet())
+      {
+        const uint32_t was = Load32(base, kVisibleBits);
+        if (was != own && IsGuestPointer(was))
+        {
+          *reinterpret_cast<uint32_t *>(base + kVisibleBits) = _byteswap_ulong(own);
+          swap.bits = was;
+        }
+        uint32_t *rects = reinterpret_cast<uint32_t *>(base + kUseRects);
+        if (pdz::reflview::NoRects() && *rects != 0)
+        {
+          swap.rects = true;
+          swap.rects_value = *rects;
+          *rects = 0;
+        }
+        return swap;
+      }
+      else
+      {
+        return swap; // (not listed and no own set: the game's)
       }
     }
     else
@@ -330,7 +446,7 @@ namespace
     }
     *reinterpret_cast<uint32_t *>(base + kVisibleBits) = _byteswap_ulong(g_all_visible);
     swap.bits = old;
-    if (main_pass)
+    if (main_pass || (reflection_all && REXCVAR_GET(pdz_fix_reflection_rects_all)))
     {
       uint32_t *rects = reinterpret_cast<uint32_t *>(base + kUseRects);
       if (*rects != 0)
@@ -339,7 +455,7 @@ namespace
         swap.rects_value = *rects;
         *rects = 0;
       }
-      if (!g_skyline_logged.exchange(true, std::memory_order_relaxed))
+      if (main_pass && !g_skyline_logged.exchange(true, std::memory_order_relaxed))
       {
         REXLOG_INFO("pdz_fix_skyline_visibility: the main scene passes on this level now draw every world part "
                     "(renderer mode {}, the per-room rectangles {})",
@@ -492,8 +608,17 @@ REX_HOOK_RAW(sub_826216D0)
 }
 
 // Step 4's bucket: the held glows right after it.
+namespace pdz::reflview
+{
+  void OnReflectionBucket(PPCContext &ctx, uint8_t *base); // reflection_own_view_Wed25Nov.cpp
+}
+
 REX_HOOK_RAW(sub_82622510)
 {
+  if (base[kInReflection] != 0)
+  {
+    pdz::reflview::OnReflectionBucket(ctx, base); // Wed 25 Nov: the reflection's own visible set / its log
+  }
   const uint32_t lr = uint32_t(ctx.lr);
   const bool t = Tracing(base);
   if (t)
@@ -653,3 +778,8 @@ namespace pdz::transwater
                  3); });
   }
 } // namespace pdz::transwater
+
+namespace pdz::reflview
+{
+  int Mode(const uint8_t *base) { return ReflectionMode(base); }
+} // namespace pdz::reflview

@@ -369,6 +369,10 @@ REXCVAR_DEFINE_INT32(pdz_test_give_weapon, 0, "Testing",
                      "level lists the type but has not loaded the weapon (type 23, the rocket launcher: fine on River "
                      "and Bridge, a crash on Jungle), and when she sits on a turret. 999 = only list the types. 0 = off")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_give_keep, false, "Testing",
+                    "TESTING TOOL (Wed 25 Nov): pdz_test_give_weapon keeps her inventory (so a switch has something to "
+                    "switch to); a full inventory refuses the give")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_counterop_takeover_predress, false, "Gameplay",
                     "Counter-Operative (Tue 24 Nov round 2, an experiment, default off; measured: no cure). When the "
                     "picked guard's body or head differs from the one player 2 wore last, his body is rebuilt as the "
@@ -7585,7 +7589,8 @@ REX_HOOK_RAW(sub_8222F740)
           }
           else
           {
-            Call(copy, base, sub_8254BDF0, p1c, 0); // her inventory emptied first (a full one refuses the give)
+            if (!REXCVAR_GET(pdz_test_give_keep))
+              Call(copy, base, sub_8254BDF0, p1c, 0); // her inventory emptied first (a full one refuses the give)
             g_giving = true;
             uint32_t item = Call(copy, base, sub_8254C378, p1c, uint32_t(give_was), 0, 0, 0, 0);
             g_giving = false;

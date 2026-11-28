@@ -41,7 +41,7 @@
 #include "guest_readable_Sat21Nov.h" // Sun 22 Nov night (audit): pdz::guestmem::Ok
 
 REXCVAR_DECLARE(bool, pdz_restored_sounds);
-REXCVAR_DEFINE_BOOL(pdz_snd_contact_log, true, "Debug",
+REXCVAR_DEFINE_BOOL(pdz_snd_contact_log, false, "Debug",
                     "Log only: one 'pdz_snd_contact:' line per knock of a metal crate, a security camera or a drum "
                     "(the impact speed, whether the game asked for its knock sound, the cue, whether the start was "
                     "refused, or which of the game's own rules kept it silent)")

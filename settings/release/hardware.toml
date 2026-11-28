@@ -478,6 +478,71 @@ pdz_counterop_menu = true
 # Stealth (the Gameplay tab): sneaking on Nightclub, Subway, Mansion and the Laboratory. false = guards as on the Xbox 360.
 pdz_lab_guard_stealth = true
 
+# --- 1.0.3 defaults ---
+# Frame pacing: each frame steps by the time it is on screen (no judder at a locked 120). The VRR work below only
+# does anything with pdz_present_pacing = "vrr".
+pdz_fixed_even_steps_Sat28Nov = true
+pdz_vrr_present_thread_Fri27Nov = true
+pdz_vrr_record_gate_Fri27Nov = true
+pdz_vrr_Sat28Nov = true
+pdz_vrr_frame_floor_Sat28Nov = true
+pdz_vrr_mouse_clock_Sat28Nov = true
+# Cutscenes at the frame rate: camera, characters, vehicles, the block joins, motion holds, objects through cuts;
+# effects on their objects (the flames). The older effects smoothing stays off (it fights the flames).
+pdz_fix_cutscene_camera_smooth = true
+pdz_fix_cutscene_characters_smooth = true
+pdz_fix_cutscene_vehicles_smooth = true
+pdz_fix_cutscene_joins = true
+pdz_fix_cutscene_motion_holds = true
+pdz_fix_cutscene_cut_through = true
+pdz_fix_fx_attach_smooth_Fri27Nov = true
+pdz_fix_effects_smooth = false
+# Turret mounting and ladders at the frame rate.
+pdz_fix_scripted_smooth = true
+pdz_fix_scripted_smooth_root = true
+pdz_fix_ladder_camera_smooth = true
+# Water reflections, per level.
+pdz_fix_reflection_visibility_levels = "nightclub,subway,rooftops,mansion,laboratory,river,jungle,temple,outpost,bridge,arena,multiplayer"
+# Sounds: hits on unarmoured characters, and the restored machine sounds.
+pdz_fix_character_hit_sound = true
+pdz_snd_hardpoint_motor = true
+pdz_snd_gas_cylinder_roll = true
+pdz_snd_valve_turn = true
+pdz_snd_typing = true
+pdz_snd_laptop_idle = true
+pdz_snd_weapon_case = true
+pdz_fix_camera_motor_Fri27Nov = true
+pdz_camera_motor_hold_s = 0.067
+# The original's sound mix (as on the Xbox 360).
+pdz_snd_wall_cut = false
+pdz_snd_group_ranges = false
+pdz_snd_body_fall_once = false
+pdz_fix_round_door_wood = false
+pdz_guard_voice_db = 0.0
+pdz_snd_sniper_set = false
+pdz_snd_sniper_lower = false
+pdz_snd_sniper_idles = false
+# Diagnostics off.
+pdz_counterop_p2_unheard_log = false
+pdz_counterop_pvp_log = false
+pdz_counterop_regen_log = false
+pdz_counterop_trigger_log = false
+pdz_datathief_log = false
+pdz_lab_stealth_sight_log = false
+pdz_native_first_use_log = false
+pdz_pointer_log = false
+pdz_snd_contact_log = false
+pdz_snd_effect_census = false
+pdz_snd_hit_surface_log = false
+pdz_snd_step_log = false
+pdz_snd_wall_cut_log = false
+pdz_snd_wed25_log = false
+pdz_sound_census_wave_counts = false
+pdz_sound_missing_log = false
+pdz_stealth_friend_alert_log = false
+pdz_stealth_owner_log = false
+pdz_vrr_log = false
+
 # --- Settings window (PDZ Restored Settings) ---
 # The window writes the lines below and nothing else; edit them here or there.
 # VSync / VRR: "fixed" = On (locked to the screen's refresh, the default), "vrr" = VRR (G-Sync / FreeSync: only if

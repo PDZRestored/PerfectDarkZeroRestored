@@ -2330,12 +2330,23 @@ namespace
   }
 } // namespace
 
+namespace pdz::animsnd
+{
+  void SlotStart(PPCContext &ctx, uint8_t *base, uint32_t a, uint32_t entry, uint32_t lr); // sounds_Wed25Nov.cpp
+}
+
 REX_HOOK_RAW(sub_821EB0A0)
 {
   const int k = Watched(ctx.r3.u32);
   if (k < 0)
   {
+    const uint32_t a = ctx.r3.u32, entry = ctx.r4.u32, lr = uint32_t(ctx.lr);
     __imp__sub_821EB0A0(ctx, base);
+    if (ctx.r3.u32 & 0xFF) // 1 = a new slot started (0 = the same entry already on the slot)
+    {
+      PPCContext c2 = ctx;
+      pdz::animsnd::SlotStart(c2, base, a, entry, lr); // Wed 25 Nov: the restored animation sounds
+    }
     return;
   }
   const uint32_t slot_id = Rd(base, ctx.r1.u32 + 87, 1) ? base[ctx.r1.u32 + 87] : 0xFF;
@@ -2350,7 +2361,13 @@ REX_HOOK_RAW(sub_821EB1E8)
   const int k = uint32_t(ctx.lr) == 0x821EB1D8u ? -1 : Watched(ctx.r3.u32); // (from 821EB0A0: counted there)
   if (k < 0)
   {
+    const uint32_t a = ctx.r3.u32, entry = ctx.r4.u32, lr = uint32_t(ctx.lr);
     __imp__sub_821EB1E8(ctx, base);
+    if (lr != 0x821EB1D8u) // (from 821EB0A0: told there)
+    {
+      PPCContext c2 = ctx;
+      pdz::animsnd::SlotStart(c2, base, a, entry, lr); // Wed 25 Nov
+    }
     return;
   }
   const uint32_t slot_id = Rd(base, ctx.r1.u32 + 87, 1) ? base[ctx.r1.u32 + 87] : 0xFF;
@@ -2490,8 +2507,17 @@ namespace
   uint32_t g_spider_event_lines = 0, g_spider_step_lines = 0;
 }
 
+namespace pdz::animsnd
+{
+  uint32_t EventSwap(PPCContext &ctx, uint8_t *base, uint32_t owner, uint32_t ev); // sounds_Wed25Nov.cpp
+}
+
 REX_HOOK_RAW(sub_821EDD40)
 {
+  {
+    PPCContext c2 = ctx;
+    ctx.r4.u64 = pdz::animsnd::EventSwap(c2, base, ctx.r3.u32, ctx.r4.u32); // Wed 25 Nov: the frag grenade's underarm throw
+  }
   if (REXCVAR_GET(pdz_snd_spider_event_log) && g_spider_event_lines < 400 && Rd(base, ctx.r3.u32, 0x40) &&
       Load32(base, ctx.r3.u32) == kSpiderbotVtable && Rd(base, ctx.r4.u32, 8) &&
       (((uint32_t(base[ctx.r4.u32 + 4]) << 8) | base[ctx.r4.u32 + 5]) != 10 || g_spider_step_lines++ < 6))

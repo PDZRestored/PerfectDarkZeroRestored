@@ -88,7 +88,7 @@ REXCVAR_DEFINE_BOOL(pdz_counterop_solo_ai, true, "Gameplay",
                     "and co-op (the guards' aim build-up against a human, their choice between the two humans) run "
                     "with the single-player settings. Off = Rare's co-op settings")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_counterop_trigger_log, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_counterop_trigger_log, false, "Gameplay",
                     "Counter-Operative: log each trigger dropped for player 2 (first 40, then every 200th)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 

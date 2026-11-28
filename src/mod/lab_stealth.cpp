@@ -691,7 +691,7 @@ REXCVAR_DEFINE_DOUBLE(pdz_lab_stealth_loud_log_s, 5.0, "Diagnostics",
                       "(s): his flags, task stack, pad, how far he moved, STUCK under 1 m. 0 = off")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 // Round 11l.
-REXCVAR_DEFINE_BOOL(pdz_lab_stealth_sight_log, true, "Diagnostics",
+REXCVAR_DEFINE_BOOL(pdz_lab_stealth_sight_log, false, "Diagnostics",
                     "pdz_lab_stealth_log (round 11l): for every calm tracked guard and scientist, the heading of the "
                     "facing vector Rare passes to his sight test against his body's yaw, every 10 s and whenever the "
                     "difference between the two changes by more than 15 degrees (an idle look-around shows as a "
@@ -2445,7 +2445,7 @@ REXCVAR_DEFINE_BOOL(pdz_stealth_combat_owner, true, "Gameplay",
                     "For a calm guard the layer no longer keeps emptying a target the game refills at once. Off = "
                     "the layer as before")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_stealth_owner_log, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_stealth_owner_log, false, "Gameplay",
                     "Stealth layer: one log line when a guard changes owner (the game's combat, the layer's search, "
                     "calm), for diagnosing a guard who twitches or freezes. Log only")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -2470,6 +2470,14 @@ REXCVAR_DEFINE_BOOL(pdz_stealth_late_body, true, "Gameplay",
                     "Stealth layer: a calm guard (seated or standing) who was near a kill but not looking that way at "
                     "the moment notices the body when it later comes into his view (the same sight test as at the "
                     "kill). Off = as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// Sat 28 Nov (lab_stealth_r8_B_Tue17Nov.inc, R8LateBodyTick): a tower sniper's body (the level row's no_walk guards:
+// the Mansion's tow1-4) that still lies up on his tower is not a "late body" for anyone: from below, a seated guard
+// 13 m away and 8.5 m lower could see it lying on the tower platform (Mansion, tow1 sniped, pat3 2 s later), though
+// the tower witness rule had rightly left him out. Once the body has fallen out to the ground it counts as before.
+REXCVAR_DEFINE_BOOL(pdz_stealth_tower_body_Sat28Nov, true, "Gameplay",
+                    "Stealth layer: a tower sniper's body that still lies up on his tower is not noticed later by guards "
+                    "below (only once it has fallen to the ground). Off = as before")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 // Wed 18 Nov night (lab_stealth_r9_Wed18Nov.inc): the rework. Seen or loud = the game's own guard.
 REXCVAR_DEFINE_BOOL(pdz_stealth_rares_guard, true, "Gameplay",
@@ -2572,7 +2580,7 @@ REXCVAR_DEFINE_BOOL(pdz_stealth_lamp_fresh_hearing, true, "Gameplay",
                     "Stealth layer: a breaking lamp is heard only at the moment the glass breaks; a lamp that takes "
                     "longer to go dark is noticed only by guards who see it. Off = as before")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_stealth_friend_alert_log, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_stealth_friend_alert_log, false, "Gameplay",
                     "Stealth layer, log only: when a guard's fight starts from the game's 'alerted by a friend', one "
                     "line says who or what raised it, where, and whether the layer has that friend down as having seen "
                     "the player. No behaviour change")

@@ -21,7 +21,7 @@
 
 #include "voice_volume.h"
 
-REXCVAR_DEFINE_DOUBLE(pdz_guard_voice_db, 3.0, "Audio",
+REXCVAR_DEFINE_DOUBLE(pdz_guard_voice_db, 0.0, "Audio",
                       "Guard voices: extra volume in dB for every character's speech (guards, scientists, named "
                       "characters; XACT category speech_characters) on top of Rare's level and the SFX option. Rare's "
                       "own level is 0; the default +3 dB makes guards easier to hear over the music. -12 to +9")

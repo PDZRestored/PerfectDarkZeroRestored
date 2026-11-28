@@ -163,10 +163,19 @@ namespace
 } // namespace
 
 // sub_8258CEA0 [8257D618](turret, f1 dt): the hardpoint turret's update.
+namespace pdz::animsnd
+{
+  void Hardpoint(PPCContext &ctx, uint8_t *base, uint32_t turret); // sounds_Wed25Nov.cpp: the motor loop
+}
+
 REX_HOOK_RAW(sub_8258CEA0)
 {
   const uint32_t turret = ctx.r3.u32;
   __imp__sub_8258CEA0(ctx, base);
+  {
+    PPCContext c2 = ctx;
+    pdz::animsnd::Hardpoint(c2, base, turret); // Wed 25 Nov: STOCK_HARDPOINT_MOTOR / STOCK_TURRET_MOTOR
+  }
   if (!REXCVAR_GET(pdz_bot_turrets) || !IsGuestPointer(turret))
   {
     return;

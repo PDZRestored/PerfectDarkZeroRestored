@@ -13,6 +13,7 @@
 //   pdz_snd_pipe_flow      STOCK_PIPE_FLOW          model structure_pipe (Rooftops). Rare's steady flow loop only: no
 //                          drips or leaks, since neither the model name nor its template ("example") says the pipe
 //                          leaks
+//   pdz_snd_laptop_idle    STOCK_LAPTOP_COMP_IDLE   model electrical_laptop (River 3, Bridge 6; Wed 25 Nov)
 //   pdz_snd_neon_sign_hum  STOCK_NEONSIGN_HUM       models light_chinese_sign1 to 4 (Subway, Rooftops); silent while
 //                          the sign's own light (prop +812 / +800, as the fluorescent fittings) is out
 //   pdz_snd_scenery_tubes  STOCK_FLUOR_BUZZ         on Rare's SCENE lights that are strip lights by the rule the
@@ -109,6 +110,10 @@ REXCVAR_DEFINE_BOOL(pdz_snd_tank_bubbles, true, "Gameplay",
 REXCVAR_DEFINE_BOOL(pdz_snd_pipe_flow, true, "Gameplay",
                     "Restored sound (Fri 20 Nov): the Rooftops pipes carry the game's own water-flow loop, quietly "
                     "close by. Needs pdz_restored_sounds")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_snd_laptop_idle, true, "Gameplay",
+                    "Restored sound (Wed 25 Nov): the placed laptops (model electrical_laptop: River, Bridge) hum with "
+                    "Rare's STOCK_LAPTOP_COMP_IDLE, a small machine's range (the hum rule: its height + 3 m)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_snd_neon_sign_hum, true, "Gameplay",
                     "Restored sound (Fri 20 Nov): the Chinese signs hum quietly close by (the game's own neon hum) "
@@ -259,6 +264,7 @@ namespace
     kTank,
     kPipe,
     kNeon,
+    kLaptop, // Wed 25 Nov: STOCK_LAPTOP_COMP_IDLE on the placed laptops
     kTube, // the scenery strip lights (scene lights, not props)
     kKinds
   };
@@ -275,6 +281,7 @@ namespace
       {"jellyfish tank", "XACT_SOUNDBANK_STOCK_AQUA_BUBBLE_LP", "pdz_snd_tank_bubbles"},
       {"pipe", "XACT_SOUNDBANK_STOCK_PIPE_FLOW", "pdz_snd_pipe_flow"},
       {"neon sign", "XACT_SOUNDBANK_STOCK_NEONSIGN_HUM", "pdz_snd_neon_sign_hum"},
+      {"laptop", "XACT_SOUNDBANK_STOCK_LAPTOP_COMP_IDLE", "pdz_snd_laptop_idle"},
       {"scenery strip light", "XACT_SOUNDBANK_STOCK_FLUOR_BUZZ", "pdz_snd_scenery_tubes"},
   };
   bool KindOn(int k)
@@ -287,6 +294,7 @@ namespace
     case kTank: return REXCVAR_GET(pdz_snd_tank_bubbles);
     case kPipe: return REXCVAR_GET(pdz_snd_pipe_flow);
     case kNeon: return REXCVAR_GET(pdz_snd_neon_sign_hum);
+    case kLaptop: return REXCVAR_GET(pdz_snd_laptop_idle);
     case kTube: return REXCVAR_GET(pdz_snd_scenery_tubes);
     default: return false;
     }
@@ -321,6 +329,10 @@ namespace
     if (m.find("light_chinese_sign") != std::string::npos)
     {
       return kNeon;
+    }
+    if (m.find("electrical_laptop") != std::string::npos)
+    {
+      return kLaptop; // Wed 25 Nov: River 3, Bridge 6 (props_electrical_laptop)
     }
     return -1;
   }

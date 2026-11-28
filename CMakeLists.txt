@@ -119,6 +119,19 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/restored_sounds_r2_Tue17Nov.cpp
     src/mod/bymodel_sounds_Wed18Nov.cpp
     src/mod/restored_voice_Wed18Nov.cpp
+    src/mod/rocket_sound_log_Tue24Nov.cpp
+    src/mod/sounds_Wed25Nov.cpp
+    src/mod/spike_probe_Fri27Nov.cpp
+    src/mod/fx_probe_Fri27Nov.cpp
+    src/mod/render/step_log_Fri27Nov.cpp
+    src/mod/render/fixed_steps_Sat28Nov.cpp
+    src/mod/camera_motor_Fri27Nov.cpp
+    src/mod/camera_log_Wed25Nov.cpp
+    src/mod/hit_sound_Thu26Nov.cpp
+    src/mod/scripted_scan_Thu26Nov.cpp
+    src/mod/skeleton_smooth_Thu26Nov.cpp
+    src/mod/reflection_own_view_Wed25Nov.cpp
+    src/mod/artefact_mode_Wed25Nov.cpp
     src/mod/contact_log_Wed18Nov.cpp
     src/mod/restored_sounds_r3_Wed18Nov.cpp
     src/mod/hums_Fri20Nov.cpp

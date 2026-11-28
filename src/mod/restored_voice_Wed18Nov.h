@@ -81,4 +81,7 @@ namespace pdz::snd
   // Fri 20 Nov night: a one-off of a cue that LOOPS for ever in the bank (STOCK_PIGEON_COO): a kept sound that Tick
   // stops after `seconds` (one take). Returns as Once does; the stop is logged by the caller's tag at most every 5 s.
   Result Timed(PPCContext &ctx, uint8_t *base, const char *cue, const float *at, float volume, float seconds);
+  // Fri 27 Nov evening (camera_motor_Fri27Nov.cpp): the camera motor loop keeps Rare's own range, not the 5 m
+  // machine-hum rule of pdz_snd_group_ranges (pdz_fix_camera_motor_Fri27Nov).
+  bool CameraMotorRareRange();
 } // namespace pdz::snd

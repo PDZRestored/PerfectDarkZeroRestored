@@ -131,7 +131,7 @@ REXCVAR_DEFINE_BOOL(pdz_snd_body_fall_owner, true, "Gameplay",
                     "controller's owner), never to the nearest dead figure. Off = by distance (3 m), as before. Needs "
                     "pdz_snd_body_fall")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_snd_body_fall_once, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_snd_body_fall_once, false, "Gameplay",
                     "Restored sound (Fri 20 Nov night): exactly one body fall per death: once one has played (ours or the "
                     "game's own), the game's further body-fall events for the same dead character are silent (the guards "
                     "still hear them). Off = every event plays, as before. Needs pdz_snd_body_fall")
@@ -151,7 +151,7 @@ REXCVAR_DEFINE_BOOL(pdz_snd_effect_sparks, true, "Gameplay",
                     "an electrical prop), they make the same small spark sound, at the sparks. Sound only. Needs "
                     "pdz_restored_sounds")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_snd_effect_census, true, "Debug",
+REXCVAR_DEFINE_BOOL(pdz_snd_effect_census, false, "Debug",
                     "Log only: one 'pdz_snd_effects:' line per effect number and calling routine the first time the "
                     "game makes that effect in a session (to name the effect behind a silent spark or splash)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

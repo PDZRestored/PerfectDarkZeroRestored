@@ -84,6 +84,7 @@ namespace pdz::hums { void Tick(PPCContext &ctx, uint8_t *base); }    // hums_Fr
 namespace pdz::walls { void Tick(PPCContext &ctx, uint8_t *base); }   // walls_Fri20Nov.cpp
 #include "render/game_pace.h" // EffectiveHz
 #include "guest_readable_Sat21Nov.h" // Sat 21 Nov: pdz_fix_readable_cache
+#include "spike_probe_Fri27Nov.h"     // Fri 27 Nov: pdz_spike_probe_log
 
 REXCVAR_DEFINE_BOOL(pdz_fix_prop_root_motion, true, "Gameplay",
                     "Doors and other animated props keep their animation's movement above 60 fps (Rare drops any "
@@ -569,16 +570,28 @@ REX_HOOK_RAW(sub_824E7A08)
   __imp__sub_824E7A08(ctx, base);
 }
 
+namespace pdz::animsnd
+{
+  void Tick(PPCContext &ctx, uint8_t *base); // sounds_Wed25Nov.cpp
+}
+namespace pdz::camlog
+{
+  void Tick(PPCContext &ctx, uint8_t *base); // camera_log_Wed25Nov.cpp
+}
+
 // The physics manager's update: after Havok's step, log the registered props.
 REX_HOOK_RAW(sub_824E8BC8)
 {
-  lab_grate_sound::Tick(ctx, base); // pdz_restore_grate_sound
-  pdz::snd::Tick(ctx, base);        // the restored sounds' kept sounds and the voices log line
-  pdz::r2::ScopeTick(ctx, base);    // the audioscope's zoom sound stops when the scope is put down
-  pdz::r3::Tick(ctx, base);         // the fluorescent buzz, the torch, the F12 pointer
-  pdz::hums::Tick(ctx, base);       // Fri 20 Nov: hums by model and the scenery strip lights
-  pdz::walls::Tick(ctx, base);      // Fri 20 Nov: walls make sounds quieter (pdz_snd_wall_cut)
-  bymodel_sounds::Tick(ctx, base);  // pdz_snd_fusebox_hum
+  // (Fri 27 Nov: each piece timed by pdz_spike_probe_log, off by default)
+  { pdz::spike::Scope s("grate sound"); lab_grate_sound::Tick(ctx, base); } // pdz_restore_grate_sound
+  { pdz::spike::Scope s("restored sounds"); pdz::snd::Tick(ctx, base); }   // the restored sounds' kept sounds, voices log
+  { pdz::spike::Scope s("audioscope"); pdz::r2::ScopeTick(ctx, base); }    // the scope's zoom sound stops when put down
+  { pdz::spike::Scope s("buzz torch pointer"); pdz::r3::Tick(ctx, base); } // the fluorescent buzz, the torch, the F12 pointer
+  { pdz::spike::Scope s("hums"); pdz::hums::Tick(ctx, base); }             // Fri 20 Nov: hums by model, strip lights
+  { pdz::spike::Scope s("walls"); pdz::walls::Tick(ctx, base); }           // Fri 20 Nov: pdz_snd_wall_cut
+  { pdz::spike::Scope s("by model"); bymodel_sounds::Tick(ctx, base); }    // pdz_snd_fusebox_hum
+  { pdz::spike::Scope s("anim sounds rolls"); pdz::animsnd::Tick(ctx, base); } // Wed 25 Nov: animation sounds, motors, rolls
+  { pdz::spike::Scope s("camera log"); pdz::camlog::Tick(ctx, base); }     // Wed 25 Nov: pdz_camera_frame_log (log only)
   const double dt = ctx.f1.f64;
   __imp__sub_824E8BC8(ctx, base);
   if (!g_lab_n || !(REXCVAR_GET(pdz_lab_prop_log) || REXCVAR_GET(pdz_lab_grate_log)))

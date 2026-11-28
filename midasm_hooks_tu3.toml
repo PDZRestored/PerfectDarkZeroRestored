@@ -233,3 +233,50 @@ registers = ["r15", "r16", "r20"]
 address = 0x82511D94
 name = "PdzPropContactRecord"
 registers = ["r3"]
+
+# Artefact Control (src/mod/artefact_mode_Wed25Nov.cpp, Wed 25 Nov): the CTF tick's capture test (T 824197A0 at
+# 82419DC0: the carrier at his base with his own flag home and uncarried). True (an Artefact match) jumps to the
+# test's own "no capture" path.
+[[midasm_hook]]
+address = 0x82419DC0
+name = "PdzArtefactNoCapture"
+jump_address_on_true = 0x82419F10
+
+# Artefact Control round 2 (src/mod/artefact_mode_Wed25Nov.cpp, Wed 25 Nov): in the inventory add (T 8254BCA0) the
+# category-31 test (a flag: draw it and lock the carrier's actions). True skips to the function's end: an armed
+# carrier keeps his hands. r26 = the character, r31 = the item.
+[[midasm_hook]]
+address = 0x8254BD88
+name = "PdzArtefactKeepHands"
+registers = ["r26", "r31"]
+jump_address_on_true = 0x8254BDDC
+
+# Artefact Control round 2: the map's flag loop (T 8226D280), after Rare's friend test of viewer and carrier
+# (8251EBD0 at 8226EE58): r3 = its answer, set to 1 so everyone sees the carrier (pdz_artefact_marker).
+[[midasm_hook]]
+address = 0x8226EE5C
+name = "PdzArtefactMarkerAll"
+registers = ["r3", "r19", "r31"]
+
+# Artefact Control round 2: the flag base tick's per-frame "flag back in hand" (T 8241C570, third loop: unlock
+# 8241D8E0, the switcher draws the flag, lock 8241D888). True skips to the loop's next team (8241C9F0) for an armed
+# carrier. r31 = the character.
+[[midasm_hook]]
+address = 0x8241C958
+name = "PdzArtefactNoFlagInHand"
+registers = ["r31"]
+jump_address_on_true = 0x8241C9F0
+
+# Fri 27 Nov evening (src/mod/camera_motor_Fri27Nov.cpp, pdz_fix_camera_motor_Fri27Nov): the motor whirr's turning
+# test, measured per Xbox frame. Security camera update sub_825BE5D0: before the first fcmpu (f13 / f12 = the head's
+# two moves this frame, f0 = Rare's amount at 82073FDC, f27 = dt, r31 = the camera).
+[[midasm_hook]]
+address = 0x825BF014
+name = "PdzCameraMotorTest"
+registers = ["f13", "f12", "f0", "f27", "r31"]
+
+# The same for the sentry gun (DP_AutoGun) update sub_825320D8 (amount at 820A8770, f28 = dt, r31 = the gun).
+[[midasm_hook]]
+address = 0x82532F20
+name = "PdzSentryMotorTest"
+registers = ["f13", "f12", "f0", "f28", "r31"]
