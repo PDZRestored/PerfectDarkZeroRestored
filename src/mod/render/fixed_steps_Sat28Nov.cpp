@@ -59,6 +59,8 @@ REXCVAR_DECLARE(std::string, pdz_present_pacing);
 REXCVAR_DECLARE(bool, pdz_vrr_Sat28Nov);
 REXCVAR_DECLARE(bool, pdz_cutscene_even_steps_Sat28Nov);
 REXCVAR_DECLARE(bool, pdz_snd_lantern_fire_Sat28Nov);
+REXCVAR_DECLARE(double, pdz_snd_lantern_fire_glass_lowpass_Sat28Nov);
+REXCVAR_DECLARE(double, pdz_snd_lantern_fire_glass_volume_Sat28Nov);
 REXCVAR_DECLARE(bool, pdz_artefact_menu);
 
 REXCVAR_DEFINE_BOOL(pdz_fixed_even_steps_Sat28Nov, true, "Render",
@@ -287,7 +289,8 @@ namespace pdz::fixedsteps
                 "pdz_snd_group_ranges {}, pdz_snd_body_fall_once {}, pdz_fix_round_door_wood {}, pdz_guard_voice_db {:.1f}; "
                 "sniper sounds set / lower / idles {} / {} / {}; cutscene effects: pdz_fix_effects_smooth {}, "
                 "pdz_fix_fx_attach_smooth_Fri27Nov {}, near effects every frame (pdz_fix_fx_near_smooth_Sat28Nov) {}; camera whirr {} (hold {:.3f} s); ladder camera {}; cutscene vehicles {}; "
-                "turret mount {}; character hit sound {}; cutscene even steps {}; lantern fire {}; artefact menu {}",
+                "turret mount {}; character hit sound {}; cutscene even steps {}; lantern fire {} (glass low-pass {:.2f}, "
+                "glass loudness {:.3f}); artefact menu {}",
                 REXCVAR_GET(pdz_present_pacing), REXCVAR_GET(pdz_fixed_even_steps_Sat28Nov), REXCVAR_GET(pdz_vrr_Sat28Nov),
                 REXCVAR_GET(pdz_snd_wall_cut), REXCVAR_GET(pdz_snd_group_ranges), REXCVAR_GET(pdz_snd_body_fall_once),
                 REXCVAR_GET(pdz_fix_round_door_wood), REXCVAR_GET(pdz_guard_voice_db), REXCVAR_GET(pdz_snd_sniper_set),
@@ -297,6 +300,7 @@ namespace pdz::fixedsteps
                 REXCVAR_GET(pdz_camera_motor_hold_s), REXCVAR_GET(pdz_fix_ladder_camera_smooth),
                 REXCVAR_GET(pdz_fix_cutscene_vehicles_smooth), REXCVAR_GET(pdz_fix_scripted_smooth),
                 REXCVAR_GET(pdz_fix_character_hit_sound), REXCVAR_GET(pdz_cutscene_even_steps_Sat28Nov),
-                REXCVAR_GET(pdz_snd_lantern_fire_Sat28Nov), REXCVAR_GET(pdz_artefact_menu));
+                REXCVAR_GET(pdz_snd_lantern_fire_Sat28Nov), REXCVAR_GET(pdz_snd_lantern_fire_glass_lowpass_Sat28Nov),
+                REXCVAR_GET(pdz_snd_lantern_fire_glass_volume_Sat28Nov), REXCVAR_GET(pdz_artefact_menu));
   }
 } // namespace pdz::fixedsteps

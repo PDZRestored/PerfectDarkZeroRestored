@@ -12,7 +12,11 @@
 //     wanted / Rare's fade at this distance (at most pdz_snd_lantern_fire_lift_max_Sat28Nov). The send to the group
 //     keeps the start's 1.0.
 //   - Glass intact: muffled (Rare's low-pass, the amount the 3D pass's wall rule sub_821FD928 returns for the sound's
-//     group raised to pdz_snd_lantern_fire_glass_lowpass_Sat28Nov) and quieter (0.707 = -3 dB).
+//     group raised to pdz_snd_lantern_fire_glass_lowpass_Sat28Nov) and quieter (pdz_snd_lantern_fire_glass_volume_
+//     Sat28Nov). Both are OFF by default since 1.0.3 (low-pass 0, loudness 1.0: the muffle hid the fire's crackle),
+//     so the glass rule below then changes nothing.
+//     NOTE (Sat 28 Nov): shooting a lantern's glass does not reach the glass test below (no glass impact, no OPEN
+//     line): the detection does not fire. To look at later; harmless while the muffle is off.
 //   - Glass shot out: a bullet whose impact is glass (the surface record's impact cue names GLASS; Rare's impact
 //     routine sub_8223F6B8, the hit data pdz_snd_hit_surface logs) within 0.5 m of a lantern's flame marks that
 //     lantern OPEN for the rest of the level: unmuffled, normal loudness.
@@ -51,7 +55,7 @@
 REXCVAR_DECLARE(bool, pdz_restored_sounds);
 REXCVAR_DEFINE_BOOL(pdz_snd_lantern_fire_Sat28Nov, true, "Gameplay",
                     "Restored sound (Sat 28 Nov): the Mansion's lanterns play Rare's own torch fire loop at their flame "
-                    "(within about 1 m), muffled behind the glass, clear once the glass is shot out")
+                    "(within about 1 m)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_range_m_Sat28Nov, 1.0, "Gameplay",
                       "pdz_snd_lantern_fire_Sat28Nov: full loudness within this many metres beside the flame (plus the "
@@ -68,13 +72,14 @@ REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_lift_max_Sat28Nov, 6.0, "Gameplay",
                       "fade to give the full-then-fade curve")
     .range(1.0, 10.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_glass_volume_Sat28Nov, 0.707, "Gameplay",
-                      "pdz_snd_lantern_fire_Sat28Nov: the loudness behind intact glass (0.707 = -3 dB)")
+REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_glass_volume_Sat28Nov, 1.0, "Gameplay",
+                      "pdz_snd_lantern_fire_Sat28Nov: the loudness behind intact glass (1.0 = as without glass; "
+                      "0.707 = -3 dB)")
     .range(0.0, 1.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_glass_lowpass_Sat28Nov, 0.5, "Gameplay",
+REXCVAR_DEFINE_DOUBLE(pdz_snd_lantern_fire_glass_lowpass_Sat28Nov, 0.0, "Gameplay",
                       "pdz_snd_lantern_fire_Sat28Nov: the low-pass behind intact glass (Rare's wall-rule amount, 0 = none "
-                      "to 1 = the most; the game's own value is kept when it is higher)")
+                      "(the default: no muffle) to 1 = the most; the game's own value is kept when it is higher)")
     .range(0.0, 1.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_INT32(pdz_snd_lantern_fire_max_Sat28Nov, 3, "Gameplay",
@@ -325,9 +330,12 @@ namespace pdz::lantern
       return;
     }
     near->open = true;
-    REXLOG_INFO("pdz_snd_lantern_fire: lantern {} OPEN: its glass was shot ({}, {:.0f} cm from the flame): its fire is clear "
-                "and at full loudness for the rest of the level",
-                near->index, cue, best);
+    const bool rule = REXCVAR_GET(pdz_snd_lantern_fire_glass_lowpass_Sat28Nov) > 0.0 ||
+                      REXCVAR_GET(pdz_snd_lantern_fire_glass_volume_Sat28Nov) < 1.0;
+    REXLOG_INFO("pdz_snd_lantern_fire: lantern {} OPEN: its glass was shot ({}, {:.0f} cm from the flame): {}", near->index,
+                cue, best,
+                rule ? "its fire is clear and at full loudness for the rest of the level"
+                     : "no effect (the glass muffle is off: low-pass 0, loudness 1.0)");
   }
 
   // Once a frame on the game thread (prop_motion_rate.cpp, the physics manager's update).
@@ -449,7 +457,13 @@ namespace pdz::lantern
                       l.sound ? "loop started" : "loop NOT started", kCue, d / 100.0f, reach[i] / 100.0f,
                       (reach[i] + fade_cm) / 100.0f,
                       l.sound ? (l.open ? std::string("glass shot out: clear, full loudness")
-                                        : std::string("behind its glass: muffled, quieter"))
+                                 : (REXCVAR_GET(pdz_snd_lantern_fire_glass_lowpass_Sat28Nov) > 0.0 ||
+                                    REXCVAR_GET(pdz_snd_lantern_fire_glass_volume_Sat28Nov) < 1.0)
+                                     ? fmt::format("behind its glass: muffled (low-pass {:.2f}), loudness {:.3f}",
+                                                   REXCVAR_GET(pdz_snd_lantern_fire_glass_lowpass_Sat28Nov),
+                                                   REXCVAR_GET(pdz_snd_lantern_fire_glass_volume_Sat28Nov))
+                                     : std::string("no muffle (glass low-pass 0, loudness 1.0: the glass rule has no "
+                                                   "effect)"))
                               : std::string(pdz::snd::Text(why)));
         }
       }
