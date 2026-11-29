@@ -14,10 +14,19 @@
 //   Mode 3: each press of the zoom action (+1804 bit 8) steps 0 -> 1 -> .. -> levels -> 0.
 // - R3: sets no action in the input block (+1800 held, +1804 pressed, +1808 released words): on foot it does nothing.
 //
-// pdz_zoom_steps (mode 2 only): while the aim / zoom input is held, the depth Rare reads is replaced, for this update
+// Step zoom (mode 2 only): while the aim / zoom input is held, the depth Rare reads is replaced, for this update
 // only, by the depth of the level chosen here: level 1 at the press; R3 (pad) steps 1 -> 2 -> 3 -> 1; wheel up / down
 // (mouse, SDK mnk zoom wheel) one level up / down, no wrap. Rare's own levels, amounts, blend and everything that
 // reads the zoom (sensitivity, auto-aim, the aim enhancements) stay as they are. One-level guns: unchanged.
+//
+// Two switches (Sun 29 Nov, 1.0.3.1). Reported on Discord: with the mouse, the right click is a full trigger pull, so
+// a gun always went to its deepest zoom, and the wheel stayed "select a weapon" while aiming.
+// - pdz_mouse_wheel_zoom (on): the mouse part. While the keyboard / mouse is the last device used, aiming goes to
+//   the gun's first zoom level and the wheel steps the levels; while aiming the wheel never selects a weapon (the
+//   SDK only takes the wheel from its binds while the aim bind is held). Not aiming: the wheel is unchanged.
+// - pdz_zoom_steps (off): the pad part, R3 steps the levels; it also turns the mouse part on, as it always did, so
+//   a settings file with pdz_zoom_steps = true keeps both.
+// The pad keeps Rare's trigger-depth zoom unless pdz_zoom_steps is on.
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/input/mnk/mnk_input_driver.h>
@@ -41,12 +50,17 @@
 
 #include "../game_constants.h"
 #include "zoom_steps.h"
+#include "mouse_look.h"
 
 REXCVAR_DEFINE_BOOL(pdz_zoom_steps, false, "Mouse",
-                    "Step zoom: holding the aim / zoom input (LT, right click) zooms to the gun's first zoom level; R3 "
-                    "(pad) steps to its next level and back to the first, the mouse wheel up / down to the next / "
-                    "previous (while aiming the wheel doesn't switch weapons). Off = Rare's zoom (the trigger's depth "
-                    "picks the level)");
+                    "Pad step zoom (R3): holding LT zooms to the gun's first zoom level and R3 steps to its next level "
+                    "and back to the first. Also turns pdz_mouse_wheel_zoom on. Off = the pad's zoom is Rare's (the "
+                    "trigger's depth picks the level)");
+REXCVAR_DEFINE_BOOL(pdz_mouse_wheel_zoom, true, "Mouse",
+                    "Mouse wheel zoom (1.0.3.1): with the keyboard and mouse, aiming (right click) zooms to the gun's "
+                    "first zoom level and the mouse wheel steps its levels (up = in, down = out); while aiming the wheel "
+                    "doesn't switch weapons. Not aiming, the wheel selects a weapon as before. One-level guns are "
+                    "unchanged. Off = a right click is a full trigger pull (the deepest zoom), as in 1.0.3");
 REXCVAR_DEFINE_BOOL(pdz_zoom_log, false, "Mouse",
                     "Log the zoom: each level change with its cause, the guns' zoom data, and once the zoom data of "
                     "every gun record found in memory");
@@ -300,20 +314,27 @@ REX_HOOK_RAW(sub_825AC408)
   const uint32_t depth_bits = LoadBe32(base, input + kInputZoomDepth);
   float depth;
   std::memcpy(&depth, &depth_bits, sizeof(depth));
-  const bool on = REXCVAR_GET(pdz_zoom_steps);
+  // Sun 29 Nov (1.0.3.1): the pad part (pdz_zoom_steps) and the mouse part (pdz_mouse_wheel_zoom, which
+  // pdz_zoom_steps also turns on). The mouse part steps only while the keyboard / mouse is the last device used.
+  const bool pad_steps = REXCVAR_GET(pdz_zoom_steps);
+  const bool wheel_zoom = REXCVAR_GET(pdz_mouse_wheel_zoom) || pad_steps;
   const bool log = REXCVAR_GET(pdz_zoom_log);
   if (user == 0)
   {
     // The keyboard and mouse are guest user 0's: the wheel zooms while aiming (SDK mnk).
     // (Sun 29 Nov: also while the audioscope is up, whose zoom the wheel then steps: audioscope_wheel_Sun29Nov.cpp)
-    rex::input::mnk::SetZoomWheel((on && mode == kModeDepth) || pdz::scope29::WheelWanted());
+    rex::input::mnk::SetZoomWheel((wheel_zoom && mode == kModeDepth) || pdz::scope29::WheelWanted());
+    // (1.0.3.1: while the audioscope is out the wheel is its zoom, aim held or not; it ends 0.3 s after it is put away)
+    rex::input::mnk::SetZoomWheelAnyTime(pdz::scope29::WheelWanted());
   }
   StepState &st = StateOf(player);
   const bool local = user >= 0 && user < 4;
+  const bool on = (pad_steps && local) || (wheel_zoom && user == 0 && pdz::mouse::MouseIsLastDevice());
   const bool r3 = local && (g_pad_buttons[user].load(std::memory_order_relaxed) & kPadRightThumb) != 0;
   const bool r3_pressed = r3 && !st.r3_was_down;
   st.r3_was_down = r3;
-  const int wheel = on && user == 0 && !pdz::scope29::WheelWanted() ? rex::input::mnk::TakeZoomWheelSteps() : 0;
+  // (Taken whenever the wheel is the zoom's, so a notch that has nothing to step, a one-level gun, is dropped.)
+  const int wheel = wheel_zoom && user == 0 && !pdz::scope29::WheelWanted() ? rex::input::mnk::TakeZoomWheelSteps() : 0;
   const GunZoom gun = (on || log) ? ZoomOfHeldGun(base, player) : GunZoom{};
   if (log && gun.ok && gun.record != st.last_record)
   {

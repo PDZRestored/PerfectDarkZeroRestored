@@ -458,6 +458,7 @@ namespace pdz::settings_ui
       kSensitivityLabel,
       kInvert,
       kZoomSteps,
+      kWheelZoom, // (1.0.3.1: Mouse wheel zoom, pdz_mouse_wheel_zoom)
       kBindList,
       kBindChange1,
       kBindChange2,
@@ -1424,8 +1425,9 @@ namespace pdz::settings_ui
 
     // The Controls tab's warning line: shown while Start (keybind_start) has no key the menus leave alone (or no key
     // at all); empty otherwise. Called with every change of the rows (RefreshBinds).
-    // The key list and its buttons (logical units, tab coordinates): with the Start warning the list is 146 tall and
-    // the warning sits under the buttons; without it the list takes the warning's room (186). The list's own scroll
+    // The key list and its buttons (logical units, tab coordinates): with the Start warning the list is 112 tall and
+    // the warning sits under the buttons; without it the list takes the warning's room (152). (1.0.3.1: the list
+    // starts at 118, under the row of the two zoom check boxes; it was 84, 146 / 186.) The list's own scroll
     // bar is clipped off by a window region (ours sits over its place), and the columns fill its client width, so
     // there is never a horizontal scroll bar.
     void PlaceKeyList(Ui &ui, bool warning)
@@ -1434,7 +1436,7 @@ namespace pdz::settings_ui
       {
         return;
       }
-      const int x = 28, y = 84, w = 604, h = warning ? 146 : 186, by = y + h + 8;
+      const int x = 28, y = 118, w = 604, h = warning ? 112 : 152, by = y + h + 8;
       auto at = [&](HWND c, int cx, int cy, int cw, int ch)
       {
         MoveWindow(c, ui.px(cx + kContentDx), ui.px(cy + kContentDy), ui.px(cw), ui.px(ch), TRUE);
@@ -1967,6 +1969,13 @@ namespace pdz::settings_ui
         mapping.push_back({"pdz_zoom_steps", zoom_steps});
         rex::cvar::SetFlagByName("pdz_zoom_steps", zoom_steps);
       }
+      // Mouse wheel zoom (1.0.3.1): the same rule.
+      const std::string wheel_zoom = Checked(ui, kWheelZoom) ? "true" : "false";
+      if (wheel_zoom != rex::cvar::GetFlagByName("pdz_mouse_wheel_zoom"))
+      {
+        mapping.push_back({"pdz_mouse_wheel_zoom", wheel_zoom});
+        rex::cvar::SetFlagByName("pdz_mouse_wheel_zoom", wheel_zoom);
+      }
       // Locktopus: what steers the pick and the mouse sensitivity, written only when they change (like step zoom);
       // a choice made here also switches the keyboard / mouse Locktopus on (pdz_fix_minigame_keyboard).
       {
@@ -2069,6 +2078,7 @@ namespace pdz::settings_ui
       SetWindowTextW(GetDlgItem(ui.window, kSensitivity), L"2.00");
       SetChecked(ui, kInvert, false);
       SetChecked(ui, kZoomSteps, false);
+      SetChecked(ui, kWheelZoom, true);
       SetSel(ui, kLockInputs, 2);
       SendMessageW(GetDlgItem(ui.window, kLockSens), TBM_SETPOS, TRUE, LockPosOfCounts(400.0));
       WriteKeys(ui.ctx.mapping_file, {{"pdz_minigame_inputs", ""}, {"pdz_minigame_mouse_counts", ""}});
@@ -2092,6 +2102,11 @@ namespace pdz::settings_ui
       {
         WriteKeys(ui.ctx.mapping_file, {{"pdz_zoom_steps", "false"}});
         rex::cvar::SetFlagByName("pdz_zoom_steps", "false");
+      }
+      if (rex::cvar::GetFlagByName("pdz_mouse_wheel_zoom") != "true")
+      {
+        WriteKeys(ui.ctx.mapping_file, {{"pdz_mouse_wheel_zoom", "true"}});
+        rex::cvar::SetFlagByName("pdz_mouse_wheel_zoom", "true");
       }
       Box(ui.window, L"Everything in this window is back to its default.", L"PDZ Restored Settings",
                   MB_OK | MB_ICONINFORMATION);
@@ -3018,6 +3033,7 @@ namespace pdz::settings_ui
         SetWindowTextW(GetDlgItem(ui.window, kSensitivity), L"2.00");
         SetChecked(ui, kInvert, false);
         SetChecked(ui, kZoomSteps, false);
+        SetChecked(ui, kWheelZoom, true);
         SetSel(ui, kLockInputs, 2);
         SendMessageW(GetDlgItem(ui.window, kLockSens), TBM_SETPOS, TRUE, LockPosOfCounts(400.0));
         break;
@@ -4464,17 +4480,25 @@ namespace pdz::settings_ui
       {
         SetChecked(ui, kInvert, true);
       }
-      Button(ui, kTabControls, L"Step zoom", 452, 46, 180, kZoomSteps,
-             L"Aiming zooms to your gun's first zoom level. While aiming, click R3 or roll the mouse wheel to zoom in "
-             L"further. Guns with one zoom level work as normal. Off: zoom works the way Rare made it.",
+      Button(ui, kTabControls, L"Mouse wheel zoom", x, 80, 230, kWheelZoom,
+             L"Right click zooms to your gun's first zoom level and the mouse wheel steps the levels; while aiming the "
+             L"wheel doesn't switch weapons.",
+             BS_AUTOCHECKBOX);
+      if (rex::cvar::GetFlagByName("pdz_mouse_wheel_zoom") != "false")
+      {
+        SetChecked(ui, kWheelZoom, true);
+      }
+      Button(ui, kTabControls, L"Pad step zoom (R3)", 270, 80, 240, kZoomSteps,
+             L"On a controller, LT zooms to your gun's first zoom level and R3 steps the levels. Off: the trigger's "
+             L"depth picks the level, as Rare made it.",
              BS_AUTOCHECKBOX);
       if (rex::cvar::GetFlagByName("pdz_zoom_steps") == "true")
       {
         SetChecked(ui, kZoomSteps, true);
       }
       ui.list = Add(ui, kTabControls, WC_LISTVIEWW, L"",
-                    LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, x, 84,
-                    604, 146, kBindList, L"");
+                    LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, x, 118,
+                    604, 112, kBindList, L""); // (1.0.3.1: from 84 / 146, under the zoom check boxes' row)
       const wchar_t *const list_help = L"Click Key 1 or Key 2, then press the key or mouse button you want. In menus, "
                                        L"Enter or left click selects, and Esc or right click goes back.";
       ui.help_of[ui.list] = list_help;
@@ -4541,7 +4565,7 @@ namespace pdz::settings_ui
              L"Change this action's second key.");
       Button(ui, kTabControls, L"Clear", x + 256, 238, 80, kBindClear, L"Removes both keys from this action.");
       Button(ui, kTabControls, L"Reset controls to defaults", x + 404, 238, 200, kBindReset,
-             L"Puts all keys, mouse sensitivity, invert, step zoom and the Locktopus settings back to their "
+             L"Puts all keys, mouse sensitivity, invert, the two zoom options and the Locktopus settings back to their "
              L"defaults.");
       // The warning line under the buttons (orange, WM_CTLCOLORSTATIC): Start without a key the menus leave alone.
       // Empty when there is nothing to say; UpdateStartWarning sets it with every change of the rows. Two lines.
@@ -4761,15 +4785,26 @@ namespace pdz::settings_ui
                              std::string(shown.begin(), shown.end())));
             continue;
           }
+          if (cvar == "pdz_mouse_wheel_zoom")
+          {
+            // The Mouse wheel zoom check box, clicked the way a player clicks it.
+            const bool want = input == "true";
+            if (Checked(ui, kWheelZoom) != want)
+            {
+              SendMessageW(GetDlgItem(ui.window, kWheelZoom), BM_CLICK, 0, 0);
+            }
+            Note(fmt::format("pdz_settings: test: Mouse wheel zoom check box {}", Checked(ui, kWheelZoom) ? "on" : "off"));
+            continue;
+          }
           if (cvar == "pdz_zoom_steps")
           {
-            // The Step zoom check box, clicked the way a player clicks it.
+            // The Pad step zoom (R3) check box, clicked the way a player clicks it.
             const bool want = input == "true";
             if (Checked(ui, kZoomSteps) != want)
             {
               SendMessageW(GetDlgItem(ui.window, kZoomSteps), BM_CLICK, 0, 0);
             }
-            Note(fmt::format("pdz_settings: test: Step zoom check box {}", Checked(ui, kZoomSteps) ? "on" : "off"));
+            Note(fmt::format("pdz_settings: test: Pad step zoom check box {}", Checked(ui, kZoomSteps) ? "on" : "off"));
             continue;
           }
           int row = -1;

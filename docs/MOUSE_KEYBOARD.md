@@ -304,7 +304,15 @@ There is no cursor (point-and-click is a later job). Button prompts stay Xbox.
 - **Test:** `mnk_test_script="20 Mouse5; 22 WheelRight; 24 RControl 0.3"` pushes those inputs as real SDL events (time
   from the first pad poll; optional hold); logged as above.
 
-## Step zoom (`pdz_zoom_steps`, off by default; `src/mod/zoom_steps.cpp`, 2026-11-04)
+## Step zoom (`src/mod/zoom_steps.cpp`, 2026-11-04; split in two in 1.0.3.1)
+
+Since 1.0.3.1 there are two switches. **Mouse wheel zoom** (`pdz_mouse_wheel_zoom`, on): with the keyboard and mouse
+as the last device used, right click zooms to the gun's first level and the wheel steps the levels; while aiming the
+wheel never selects a weapon (not aiming, it does as before). **Pad step zoom (R3)** (`pdz_zoom_steps`, off): LT zooms
+to the first level and R3 steps the levels; it also turns the mouse part on, so an older `pdz_zoom_steps = true` keeps
+both. The pad keeps Rare's trigger-depth zoom unless `pdz_zoom_steps` is on. Whenever the audioscope is out the wheel
+zooms it through its six stops, raising it on the first notch up, and never selects a weapon (Q still does;
+`pdz_mouse_scope_wheel_Sun29Nov`, on).
 
 An enhancement (a design change, not a fix). Off = Rare's zoom exactly.
 
@@ -343,8 +351,8 @@ Gun records loaded in Datacore (`pdz_zoom_log` scan):
 - **Unchanged:** one-level guns, guns whose levels give no zoom, zoom mode 3, players other than local ones.
 - **R3 source:** the buttons the game's XInputGetState returned (`test_harness.cpp`'s hook records them per user, the
   input script included).
-- **Settings:** the Controls tab's "Step zoom" check box writes `pdz_zoom_steps` into `mapping.toml` when it changes;
-  by hand `pdz_zoom_steps = true` in either settings file.
+- **Settings:** the Controls tab's "Mouse wheel zoom" and "Pad step zoom (R3)" check boxes write
+  `pdz_mouse_wheel_zoom` / `pdz_zoom_steps` into `mapping.toml` when they change; by hand in either settings file.
 - **Log:** `pdz_zoom_log`: each level change and its cause (aim pressed / R3 / wheel up / down), the amount it settles
   at, Rare's own level changes when step zoom is off, the held gun's zoom data, and once a scan of the gun records.
 

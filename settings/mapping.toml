@@ -47,9 +47,14 @@ pdz_mouse_invert = false
 # While the keyboard / mouse is the last device used, the game's auto-aim and
 # aim assist are off; using a controller brings them back (logged each switch).
 pdz_mouse_aim_assist_off = true
-# Step zoom (off by default; docs/MOUSE_KEYBOARD.md): holding LT / the aim key
-# zooms to the gun's first level, R3 / the mouse wheel steps to the others.
-# The settings window's Controls tab adds "pdz_zoom_steps = true" when ticked.
+# Mouse wheel zoom (on by default, 1.0.3.1; docs/MOUSE_KEYBOARD.md): right click
+# zooms to the gun's first level and the wheel steps to the others; while
+# aiming the wheel doesn't switch weapons. While the audioscope is out the
+# wheel zooms it (raising it if needed). The Controls tab writes the line when it changes.
+pdz_mouse_wheel_zoom = true
+# Pad step zoom (R3) (off by default): LT zooms to the gun's first level, R3
+# steps to the others; it also turns the mouse wheel zoom on. The Controls tab
+# adds "pdz_zoom_steps = true" when ticked.
 
 # ─────────────────────────────────────────────────────────────
 # Keyboard and mouse bindings (each to the controller input PDZ uses for it)

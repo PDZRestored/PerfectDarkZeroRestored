@@ -1045,23 +1045,11 @@ namespace
   uint64_t g_scope_n = 0, g_scope_stops = 0;
   int g_scope_dir = 0; // (Fri 20 Nov night: the last zoom change's direction, 1 in / -1 out)
 }
-namespace pdz::scope29
-{
-  void ZoomRuns(); // audioscope_wheel_Sun29Nov.cpp (the wheel's zoom stops)
-}
 REX_HOOK_RAW(sub_825C3D48)
 {
   const uint32_t scope = ctx.r3.u32;
   const bool on = Guest(scope) && REXCVAR_GET(pdz_restored_sounds) && REXCVAR_GET(pdz_snd_audioscope_zoom);
   const float zoom_before = on ? LoadF(base, scope + 1704) : 0.0f;
-  {
-    // Sun 29 Nov: the local player's audioscope is up and about to read the zoom input (pdz_mouse_scope_wheel_Sun29Nov).
-    const uint32_t scope_owner = Guest(scope) && pdz::guestmem::Ok(base, scope, 96) ? Load32(base, scope + 92) : 0;
-    if (Guest(scope_owner) && pdz::guestmem::Ok(base, scope_owner, 68) && (Load32(base, scope_owner + 64) & 2))
-    {
-      pdz::scope29::ZoomRuns();
-    }
-  }
   __imp__sub_825C3D48(ctx, base);
   if (!on)
   {
@@ -1174,9 +1162,22 @@ REX_HOOK_RAW(sub_825C3D48)
 // Sat 21 Nov (pdz_snd_audioscope_trace): the audioscope's update (DP_SoundAlyser, vtable 820C95E0): its state, each time
 // it changes, for the local player's scope only.
 REX_EXTERN(__imp__sub_825C1BC0);
+namespace pdz::scope29
+{
+  void BeforeUpdate(PPCContext &ctx, uint8_t *base, uint32_t scope); // audioscope_wheel_Sun29Nov.cpp (the wheel)
+}
 REX_HOOK_RAW(sub_825C1BC0)
 {
   const uint32_t scope = ctx.r3.u32;
+  {
+    // Sun 29 Nov (1.0.3.1, pdz_mouse_scope_wheel_Sun29Nov): the local player's audioscope, before its update.
+    const uint32_t scope_owner = Guest(scope) && pdz::guestmem::Ok(base, scope, 1360) ? Load32(base, scope + 92) : 0;
+    if (Guest(scope_owner) && pdz::guestmem::Ok(base, scope_owner, 68) && (Load32(base, scope_owner + 64) & 2))
+    {
+      PPCContext saved = ctx;
+      pdz::scope29::BeforeUpdate(saved, base, scope);
+    }
+  }
   __imp__sub_825C1BC0(ctx, base);
   if (!REXCVAR_GET(pdz_snd_audioscope_trace) || !Guest(scope))
   {
