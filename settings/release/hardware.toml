@@ -523,8 +523,8 @@ pdz_snd_lantern_fire_glass_lowpass_Sat28Nov = 0.0
 pdz_snd_lantern_fire_glass_volume_Sat28Nov = 1.0
 
 # --- 1.0.3.1 (Sun 29 Nov) ---
-# Audioscope with the mouse: while it is out the wheel zooms it (raising it if needed; Rare's six stops) and never
-# selects a weapon, which put the scope away; Q still does (false = as in 1.0.3).
+# Audioscope with the mouse: while it is out the wheel zooms its overlay (Rare's six stops; the zoom stays until
+# the wheel zooms out) and never selects a weapon, which put the scope away; Q still does (false = as in 1.0.3).
 pdz_mouse_scope_wheel_Sun29Nov = true
 # The original's sound mix (as on the Xbox 360).
 pdz_snd_wall_cut = false

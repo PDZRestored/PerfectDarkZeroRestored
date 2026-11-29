@@ -311,8 +311,8 @@ as the last device used, right click zooms to the gun's first level and the whee
 wheel never selects a weapon (not aiming, it does as before). **Pad step zoom (R3)** (`pdz_zoom_steps`, off): LT zooms
 to the first level and R3 steps the levels; it also turns the mouse part on, so an older `pdz_zoom_steps = true` keeps
 both. The pad keeps Rare's trigger-depth zoom unless `pdz_zoom_steps` is on. Whenever the audioscope is out the wheel
-zooms it through its six stops, raising it on the first notch up, and never selects a weapon (Q still does;
-`pdz_mouse_scope_wheel_Sun29Nov`, on).
+zooms its overlay through its six stops and the zoom stays until the wheel zooms out; it never brings the scope up
+(the D-pad does) and never selects a weapon (Q still does, B cancels; `pdz_mouse_scope_wheel_Sun29Nov`, on).
 
 An enhancement (a design change, not a fix). Off = Rare's zoom exactly.
 

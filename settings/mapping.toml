@@ -50,7 +50,7 @@ pdz_mouse_aim_assist_off = true
 # Mouse wheel zoom (on by default, 1.0.3.1; docs/MOUSE_KEYBOARD.md): right click
 # zooms to the gun's first level and the wheel steps to the others; while
 # aiming the wheel doesn't switch weapons. While the audioscope is out the
-# wheel zooms it (raising it if needed). The Controls tab writes the line when it changes.
+# wheel zooms its overlay in and out (the D-pad still brings it up). The Controls tab writes the line when it changes.
 pdz_mouse_wheel_zoom = true
 # Pad step zoom (R3) (off by default): LT zooms to the gun's first level, R3
 # steps to the others; it also turns the mouse wheel zoom on. The Controls tab

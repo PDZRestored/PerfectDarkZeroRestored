@@ -1188,17 +1188,20 @@ REX_HOOK_RAW(sub_825C1BC0)
   {
     return;
   }
-  static uint32_t last_mode = ~0u, last_scan = ~0u, lines = 0;
+  static uint32_t last_mode = ~0u, last_scan = ~0u, last_target = ~0u, lines = 0;
   static float last_zoom = -1.0f;
   const uint32_t mode = Load32(base, scope + 1356), scan = Load32(base, scope + 1408);
   const float zoom = LoadF(base, scope + 1704);
-  if ((mode != last_mode || scan != last_scan || std::fabs(zoom - last_zoom) > 0.001f) && lines < 400)
+  // (1.0.3.1: the tagged target, +0x568 of the target weak reference; 0 = none)
+  const uint32_t target = Load32(base, scope + 0x568);
+  if ((mode != last_mode || scan != last_scan || target != last_target || std::fabs(zoom - last_zoom) > 0.001f) &&
+      lines < 400)
   {
     ++lines;
-    REXLOG_INFO("pdz_snd_audioscope_trace: scope {:08X} mode {} (6 = up: its zoom runs), scanning {}, zoom {:.3f}; "
-                "zoom sound {}",
-                scope, int32_t(mode), scan, zoom, pdz::snd::Alive(base, g_scope_sound) ? "playing" : "not playing");
-    last_mode = mode, last_scan = scan, last_zoom = zoom;
+    REXLOG_INFO("pdz_snd_audioscope_trace: scope {:08X} mode {} (6 = up: its zoom runs), scanning {}, zoom {:.3f}, "
+                "target {:08X}; zoom sound {}",
+                scope, int32_t(mode), scan, zoom, target, pdz::snd::Alive(base, g_scope_sound) ? "playing" : "not playing");
+    last_mode = mode, last_scan = scan, last_zoom = zoom, last_target = target;
   }
 }
 namespace pdz::r2
