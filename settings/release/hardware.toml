@@ -521,6 +521,11 @@ pdz_snd_lantern_fire_Sat28Nov = true
 # The lantern fire is not muffled by the glass (the crackle is kept).
 pdz_snd_lantern_fire_glass_lowpass_Sat28Nov = 0.0
 pdz_snd_lantern_fire_glass_volume_Sat28Nov = 1.0
+
+# --- 1.0.3.1 (Sun 29 Nov) ---
+# Audioscope with the mouse: while it is up the wheel changes its zoom (Rare's six stops) and no longer selects a
+# weapon, which put the scope away (false = as in 1.0.3).
+pdz_mouse_scope_wheel_Sun29Nov = true
 # The original's sound mix (as on the Xbox 360).
 pdz_snd_wall_cut = false
 pdz_snd_group_ranges = false

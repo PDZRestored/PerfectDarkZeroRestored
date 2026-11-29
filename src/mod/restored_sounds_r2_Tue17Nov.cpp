@@ -1045,11 +1045,23 @@ namespace
   uint64_t g_scope_n = 0, g_scope_stops = 0;
   int g_scope_dir = 0; // (Fri 20 Nov night: the last zoom change's direction, 1 in / -1 out)
 }
+namespace pdz::scope29
+{
+  void ZoomRuns(); // audioscope_wheel_Sun29Nov.cpp (the wheel's zoom stops)
+}
 REX_HOOK_RAW(sub_825C3D48)
 {
   const uint32_t scope = ctx.r3.u32;
   const bool on = Guest(scope) && REXCVAR_GET(pdz_restored_sounds) && REXCVAR_GET(pdz_snd_audioscope_zoom);
   const float zoom_before = on ? LoadF(base, scope + 1704) : 0.0f;
+  {
+    // Sun 29 Nov: the local player's audioscope is up and about to read the zoom input (pdz_mouse_scope_wheel_Sun29Nov).
+    const uint32_t scope_owner = Guest(scope) && pdz::guestmem::Ok(base, scope, 96) ? Load32(base, scope + 92) : 0;
+    if (Guest(scope_owner) && pdz::guestmem::Ok(base, scope_owner, 68) && (Load32(base, scope_owner + 64) & 2))
+    {
+      pdz::scope29::ZoomRuns();
+    }
+  }
   __imp__sub_825C3D48(ctx, base);
   if (!on)
   {

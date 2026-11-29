@@ -52,6 +52,10 @@ REXCVAR_DEFINE_BOOL(pdz_zoom_log, false, "Mouse",
                     "every gun record found in memory");
 
 REX_EXTERN(__imp__sub_825AC408);
+namespace pdz::scope29
+{
+  bool WheelWanted(); // audioscope_wheel_Sun29Nov.cpp: the local player's audioscope is up and takes the wheel
+}
 
 namespace
 {
@@ -301,14 +305,15 @@ REX_HOOK_RAW(sub_825AC408)
   if (user == 0)
   {
     // The keyboard and mouse are guest user 0's: the wheel zooms while aiming (SDK mnk).
-    rex::input::mnk::SetZoomWheel(on && mode == kModeDepth);
+    // (Sun 29 Nov: also while the audioscope is up, whose zoom the wheel then steps: audioscope_wheel_Sun29Nov.cpp)
+    rex::input::mnk::SetZoomWheel((on && mode == kModeDepth) || pdz::scope29::WheelWanted());
   }
   StepState &st = StateOf(player);
   const bool local = user >= 0 && user < 4;
   const bool r3 = local && (g_pad_buttons[user].load(std::memory_order_relaxed) & kPadRightThumb) != 0;
   const bool r3_pressed = r3 && !st.r3_was_down;
   st.r3_was_down = r3;
-  const int wheel = on && user == 0 ? rex::input::mnk::TakeZoomWheelSteps() : 0;
+  const int wheel = on && user == 0 && !pdz::scope29::WheelWanted() ? rex::input::mnk::TakeZoomWheelSteps() : 0;
   const GunZoom gun = (on || log) ? ZoomOfHeldGun(base, player) : GunZoom{};
   if (log && gun.ok && gun.record != st.last_record)
   {
