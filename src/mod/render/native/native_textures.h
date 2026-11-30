@@ -66,6 +66,8 @@ namespace pdz::native
     uint32_t mips = 1, array_size = 1;
     uint32_t dimension = 1;                    // as FetchDecoded::dimension
     bool mirror = false;                        // resolve destination: render-target-backed, never uploaded
+    uint8_t bc_decode = 0;                      // Mon 30 Nov evening: BC1 1 / BC2 2 / BC3 3 / BC5 5 decoded to RGBA8 / RG8
+                                                // (no unaligned BC support on this GPU, base size not a multiple of 4)
     bool volume_of_array = false;               // Texture3D copy of a 2D / stacked texture (tfetch3D on it)
     uint32_t volume_layers = 1;                 // array layers of the source (depth = layers * replicas)
     D3D12_CPU_DESCRIPTOR_HANDLE rtv{};          // mirrors only

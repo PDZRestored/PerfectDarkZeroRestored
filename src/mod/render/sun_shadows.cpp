@@ -1277,10 +1277,12 @@ namespace
   }
 } // namespace
 
+void PdzCameraRollOnShadowCamera(uint32_t matrix); // camera_roll_Sun29Nov.cpp
 void PdzShadowCasterBox(PPCRegister &r31, PPCRegister &r10, PPCRegister &r11, PPCRegister &r28)
 {
   // cutscene_dump.h: the frame's camera matrix, read only (pdz_cutscene_frame_dump; one load while off).
   pdz::csdump::OnShadowCamera(r28.u32);
+  PdzCameraRollOnShadowCamera(r28.u32); // camera_roll_Sun29Nov.cpp (pdz_camera_roll_log_Sun29Nov, off: one load)
   const float k = CasterScale();
   if (k == 1.0f)
   {

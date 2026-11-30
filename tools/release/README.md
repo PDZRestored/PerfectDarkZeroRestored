@@ -49,7 +49,8 @@ No game files come with it. You need your own copy of the game.
 - Windows 10 or 11, 64-bit.
 - A processor with AVX2: Intel 4th generation ("Haswell", 2013) or newer, or AMD Ryzen or newer. Older processors
   can't run this version.
-- A graphics card that supports DirectX 12.
+- A graphics card that supports DirectX 12. Cards without "unaligned block-compressed textures" are now supported
+  too (on them the water was invisible).
 - The Microsoft Visual C++ Redistributable (x64): https://aka.ms/vs/17/release/vc_redist.x64.exe
 - Your own Perfect Dark Zero disc, as a disc image (.iso) or its extracted files. Any of the five original retail
   discs works, and so does the US Platinum Hits disc (see below).
@@ -102,7 +103,7 @@ stay the game's own.
     165 Hz screen it runs at 72 fps.
   - **VRR** is for G-Sync or FreeSync. Only choose it if G-Sync or FreeSync is switched on in your graphics driver
     for this screen. It runs the campaign at up to 120 fps on any VRR screen.
-  - **Off** can tear.
+  - **Off** can tear. It no longer speeds up the game's timing.
 - **Visual preset** (Graphics tab): Performance (the default) is Rare's look with distant lights fixed, at up to
   120 fps. Quality adds longer shadows and full streetlight beams at a steady 60 fps. Custom lets you choose.
 - **Restored or Original** (Gameplay tab): Restored is the game as PDZ Restored intends it: guard cover fixes,
@@ -143,7 +144,8 @@ You can add your own MP3 files to the multiplayer Music choice:
 ## Performance
 
 Most of the testing has been on one PC, with an NVIDIA graphics card. There it runs the campaign at 120 fps (the
-Quality preset at 60), and multiplayer, co-op and Counter-Op at 60.
+Quality preset at 60), and multiplayer, co-op and Counter-Op at 60. The campaign has also been seen at 120 fps on an
+AMD Ryzen 7 9800X3D with an RTX 5080.
 
 Slower PCs should hold 60 fps. How far above 60 you get depends mostly on your processor. AMD and Intel graphics
 cards haven't been tested yet, so reports are very welcome.

@@ -126,6 +126,18 @@ REXCVAR_DEFINE_BOOL(pdz_native_texture_guarded_read, true, "Render",
                     "(the texture is made again at its next use) instead of the whole game. One log line each time. "
                     "Off = before: such a read crashed the game (Jungle in Counter-Operative)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_native_bc_unaligned_decode_Mon30Nov, true, "Render",
+                    "Native renderer (Mon 30 Nov evening): on a GPU / driver without D3D12's 'unaligned block-compressed "
+                    "textures', a compressed texture (BC1 / BC2 / BC3 / BC5) whose size is not a multiple of 4 (mostly 2x2) "
+                    "is made as plain RGBA8 (RG8) of the same size and decoded on the CPU, so it samples the same. Without "
+                    "this such textures failed to be created (E_INVALIDARG) and were missing (the Nightclub sea). The cap and "
+                    "the count of decoded textures are logged once per level")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_no_unaligned_bc_Mon30Nov, false, "Testing",
+                    "TEST (Mon 30 Nov evening): behave as if the GPU had no 'unaligned block-compressed textures' (as on some "
+                    "other PCs). With pdz_native_bc_unaligned_decode_Mon30Nov off, those textures are NOT made, as on such "
+                    "a PC (before the fix); with it on, they are decoded (after the fix)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_native_texture_untile_cached, false, "Render",
                     "Native renderer: the per-block untiler (tiled textures, and linear ones with a format conversion) "
                     "builds each row in a cached scratch buffer and copies the finished row into the upload heap with "
@@ -1331,6 +1343,139 @@ namespace pdz::native
     // Untiles every level / slice of the guest texture into the upload buffer and records the copies. `async`
     // (pdz_native_async_upload, an upload worker): the job's own upload buffer and copy list instead of the frame's;
     // the bytes and copies are the same.
+    // ---- Mon 30 Nov evening (pdz_native_bc_unaligned_decode_Mon30Nov): block-compressed textures whose base size is
+    // not a multiple of 4 on a GPU / driver without D3D12's "unaligned block-compressed textures" (a player's RTX 2080
+    // Ti, log of 1.0.3: 13,547 creations failed with E_INVALIDARG, mostly 2x2; the Nightclub sea invisible). Such a
+    // texture is made as plain RGBA8 (RG8 for BC5) of the same size and its blocks are decoded on the CPU as they are
+    // copied, so it samples the same texels (padding to 4x4 would stretch a 2x2 over the whole block).
+    // One 4x4 block (already in D3D's little-endian layout) -> 16 RGBA texels.
+    void DecodeBC1Colour(const uint8_t *b, uint8_t out[16][4], bool four_always)
+    {
+      const uint32_t c0 = uint32_t(b[0]) | uint32_t(b[1]) << 8, c1 = uint32_t(b[2]) | uint32_t(b[3]) << 8;
+      const uint32_t idx = uint32_t(b[4]) | uint32_t(b[5]) << 8 | uint32_t(b[6]) << 16 | uint32_t(b[7]) << 24;
+      uint8_t pal[4][4];
+      const auto expand = [](uint32_t c, uint8_t p[4]) {
+        const uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, bl = c & 31;
+        p[0] = uint8_t(r << 3 | r >> 2), p[1] = uint8_t(g << 2 | g >> 4), p[2] = uint8_t(bl << 3 | bl >> 2), p[3] = 255;
+      };
+      expand(c0, pal[0]);
+      expand(c1, pal[1]);
+      const bool four = four_always || c0 > c1;
+      for (int k = 0; k < 3; ++k)
+      {
+        pal[2][k] = uint8_t(four ? (2 * pal[0][k] + pal[1][k] + 1) / 3 : (pal[0][k] + pal[1][k]) / 2);
+        pal[3][k] = uint8_t(four ? (pal[0][k] + 2 * pal[1][k] + 1) / 3 : 0);
+      }
+      pal[2][3] = 255;
+      pal[3][3] = four ? 255 : 0;
+      for (int i = 0; i < 16; ++i)
+      {
+        std::memcpy(out[i], pal[(idx >> (2 * i)) & 3], 4);
+      }
+    }
+    // A BC4-style channel block (BC3's alpha, BC5's red / green): 8 bytes -> 16 values.
+    void DecodeBC4Channel(const uint8_t *b, uint8_t out[16])
+    {
+      const uint32_t a0 = b[0], a1 = b[1];
+      uint64_t idx = 0;
+      for (int k = 0; k < 6; ++k)
+      {
+        idx |= uint64_t(b[2 + k]) << (8 * k);
+      }
+      uint32_t pal[8] = {a0, a1};
+      for (uint32_t i = 1; i < 7; ++i)
+      {
+        pal[i + 1] = a0 > a1 ? ((7 - i) * a0 + i * a1 + 3) / 7 : (i < 5 ? ((5 - i) * a0 + i * a1 + 2) / 5 : (i == 5 ? 0u : 255u));
+      }
+      for (int i = 0; i < 16; ++i)
+      {
+        out[i] = uint8_t(pal[(idx >> (3 * i)) & 7]);
+      }
+    }
+    // A signed BC4-style channel block (BC4_SNORM / BC5_SNORM): 8 bytes -> 16 signed values (as bytes).
+    void DecodeBC4ChannelSigned(const uint8_t *b, uint8_t out[16])
+    {
+      const int32_t a0 = std::max(-127, int32_t(int8_t(b[0]))), a1 = std::max(-127, int32_t(int8_t(b[1])));
+      uint64_t idx = 0;
+      for (int k = 0; k < 6; ++k)
+      {
+        idx |= uint64_t(b[2 + k]) << (8 * k);
+      }
+      int32_t pal[8] = {a0, a1};
+      for (int32_t i = 1; i < 7; ++i)
+      {
+        pal[i + 1] = a0 > a1 ? ((7 - i) * a0 + i * a1) / 7 : (i < 5 ? ((5 - i) * a0 + i * a1) / 5 : (i == 5 ? -127 : 127));
+      }
+      for (int i = 0; i < 16; ++i)
+      {
+        out[i] = uint8_t(int8_t(pal[(idx >> (3 * i)) & 7]));
+      }
+    }
+    // kind: 1 BC1, 2 BC2, 3 BC3, 4 BC4, 5 BC5, 6 BC4 signed, 7 BC5 signed. Texels out: RGBA8 (1-3), R8 (4, 6), RG8 (5, 7).
+    void DecodeBCBlock(uint8_t kind, const uint8_t *b, uint8_t out[16][4])
+    {
+      if (kind == 4 || kind == 6)
+      {
+        uint8_t r[16];
+        if (kind == 4)
+        {
+          DecodeBC4Channel(b, r);
+        }
+        else
+        {
+          DecodeBC4ChannelSigned(b, r);
+        }
+        for (int i = 0; i < 16; ++i)
+        {
+          out[i][0] = r[i], out[i][1] = 0, out[i][2] = 0, out[i][3] = 255;
+        }
+        return;
+      }
+      if (kind == 7)
+      {
+        uint8_t r[16], g[16];
+        DecodeBC4ChannelSigned(b, r);
+        DecodeBC4ChannelSigned(b + 8, g);
+        for (int i = 0; i < 16; ++i)
+        {
+          out[i][0] = r[i], out[i][1] = g[i], out[i][2] = 0, out[i][3] = 127;
+        }
+        return;
+      }
+      if (kind == 1)
+      {
+        DecodeBC1Colour(b, out, false);
+      }
+      else if (kind == 2)
+      {
+        DecodeBC1Colour(b + 8, out, true);
+        for (int i = 0; i < 16; ++i)
+        {
+          out[i][3] = uint8_t(((b[i / 2] >> (4 * (i & 1))) & 15) * 17);
+        }
+      }
+      else if (kind == 3)
+      {
+        DecodeBC1Colour(b + 8, out, true);
+        uint8_t a[16];
+        DecodeBC4Channel(b, a);
+        for (int i = 0; i < 16; ++i)
+        {
+          out[i][3] = a[i];
+        }
+      }
+      else
+      {
+        uint8_t r[16], g[16];
+        DecodeBC4Channel(b, r);
+        DecodeBC4Channel(b + 8, g);
+        for (int i = 0; i < 16; ++i)
+        {
+          out[i][0] = r[i], out[i][1] = g[i], out[i][2] = 0, out[i][3] = 255;
+        }
+      }
+    }
+
     bool UploadGuestTexture(NativeDevice &dev, std::vector<uint8_t> &scratch, HostTexture &t, const FetchDecoded &f,
                             const FormatInfo &fi, uint64_t *upload_bytes = nullptr,
                             asyncup::CopyTarget *async = nullptr)
@@ -1401,12 +1546,14 @@ namespace pdz::native
       // Linear textures without a format conversion go a row at a time (a 1280x720 video plane: 720 copies instead of
       // 921,600). The block loop's per-block endian swap is a no-op for blocks smaller than the swap unit and equals
       // the row-wide swap when the block size is a multiple of it, so the bytes are the same.
-      const bool row_copy = !f.tiled && fi.convert == Convert::kNone;
+      const bool bc_decode = t.bc_decode != 0; // (Mon 30 Nov evening: blocks decoded into RGBA8 / RG8 texels)
+      const uint32_t out_bpp = t.bc_decode == 5 || t.bc_decode == 7 ? 2u : t.bc_decode == 4 || t.bc_decode == 6 ? 1u : 4u;
+      const bool row_copy = !f.tiled && fi.convert == Convert::kNone && !bc_decode;
       const bool row_swap = f.endian != 0 && bpb % (f.endian == 1 ? 2u : 4u) == 0;
       // pdz_native_texture_untile_cached: the block loop's row is built in the scratch buffer (cached) and copied into
       // the upload heap once, so the heap (write-combined) is only written: swapping / converting a block in place
       // there reads it back through uncached memory (stage2/m5/m5_texstall.md).
-      const bool cached_rows = !row_copy && REXCVAR_GET(pdz_native_texture_untile_cached);
+      const bool cached_rows = !row_copy && !bc_decode && REXCVAR_GET(pdz_native_texture_untile_cached);
 
       for (uint32_t level = 0; level < t.mips; ++level)
       {
@@ -1499,6 +1646,25 @@ namespace pdz::native
                 else
                 {
                   src_offset = uint64_t(gz) * l.z_stride_bytes + uint64_t(gy) * l.pitch_blocks * bpb + uint64_t(gx) * bpb;
+                }
+                if (bc_decode)
+                {
+                  // the block decoded into the level's texels (4 rows of 4, clipped to the level's size)
+                  uint8_t blk[16];
+                  std::memcpy(blk, guest + src_offset, bpb);
+                  EndianSwap(blk, bpb, f.endian);
+                  uint8_t texels[16][4];
+                  DecodeBCBlock(t.bc_decode, blk, texels);
+                  const uint32_t lw = std::max(1u, t.width >> level), lh = std::max(1u, t.height >> level);
+                  for (uint32_t py = 0; py < 4 && y * 4 + py < lh; ++py)
+                  {
+                    uint8_t *out_row = dst_base + z * host_slice_pitch + (y * 4 + py) * host_row_pitch;
+                    for (uint32_t px = 0; px < 4 && x * 4 + px < lw; ++px)
+                    {
+                      std::memcpy(out_row + (x * 4 + px) * out_bpp, texels[py * 4 + px], out_bpp);
+                    }
+                  }
+                  continue;
                 }
                 uint8_t *dst = row_out + x * bpb;
                 std::memcpy(dst, guest + src_offset, bpb);
@@ -1764,6 +1930,101 @@ namespace pdz::native
       return REXCVAR_GET(pdz_native_texture_guarded_read) ? GuardedHash(p, bytes) : XXH3_64bits(p, bytes);
     }
 
+    // Mon 30 Nov evening: D3D12's "unaligned block-compressed textures" (options 8), asked once; the test switch
+    // pretends it is absent.
+    std::atomic<int> g_bc_cap{-1};
+    std::atomic<uint32_t> g_bc_decoded{0}, g_bc_decoded_level{0}, g_bc_odd_logged{0};
+    bool UnalignedBcSupported()
+    {
+      int cap = g_bc_cap.load();
+      if (cap < 0)
+      {
+        NativeDevice *dev = NativeDevice::Get();
+        D3D12_FEATURE_DATA_D3D12_OPTIONS8 o8{};
+        cap = dev && dev->device() && SUCCEEDED(dev->device()->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &o8, sizeof(o8))) &&
+                      o8.UnalignedBlockTexturesSupported
+                  ? 1
+                  : 0;
+        g_bc_cap = cap;
+        REXLOG_INFO("pdz_native: this GPU's unaligned block-compressed textures (D3D12 options 8): {}{}", cap ? "yes" : "NO",
+                    REXCVAR_GET(pdz_test_no_unaligned_bc_Mon30Nov) ? " (but pdz_test_no_unaligned_bc_Mon30Nov pretends NO)" : "");
+      }
+      return cap == 1 && !REXCVAR_GET(pdz_test_no_unaligned_bc_Mon30Nov);
+    }
+    // A block-compressed texture whose base size is not a multiple of 4: decoded when the GPU cannot make it. Sizes
+    // that are not tiny (over 4 on a side) or 3D ones are logged (the first 12 of the run) with their fetch constant:
+    // in the player's log two of them (145x2354x6 BC1, 11x595x153 BC3) look like a stale fetch slot, not a texture.
+    void UnalignedBc(HostTexture &t, const FetchDecoded &f, const FormatInfo &fi)
+    {
+      if (fi.block_w != 4 || ((f.width & 3) == 0 && (f.height & 3) == 0))
+      {
+        return;
+      }
+      if ((f.width > 4 || f.height > 4 || f.dimension == 2) && g_bc_odd_logged.fetch_add(1) < 12)
+      {
+        REXLOG_INFO("pdz_native: odd block-compressed texture {:08X} {} {}x{}x{} dim {} {} mips {}..{} (fetch {:08X} {:08X} {:08X} {:08X} "
+                    "{:08X} {:08X}): its size is not a multiple of 4 and not tiny",
+                    f.base_address, fi.name, f.width, f.height, f.depth, f.dimension, f.tiled ? "tiled" : "linear", f.mip_min_level,
+                    f.mip_max_level, f.dwords[0], f.dwords[1], f.dwords[2], f.dwords[3], f.dwords[4], f.dwords[5]);
+      }
+      if (UnalignedBcSupported())
+      {
+        return;
+      }
+      const DXGI_FORMAT r = t.resource_format;
+      const uint8_t kind = r == DXGI_FORMAT_BC1_UNORM || r == DXGI_FORMAT_BC1_UNORM_SRGB   ? 1
+                           : r == DXGI_FORMAT_BC2_UNORM || r == DXGI_FORMAT_BC2_UNORM_SRGB ? 2
+                           : r == DXGI_FORMAT_BC3_UNORM || r == DXGI_FORMAT_BC3_UNORM_SRGB ? 3
+                           : r == DXGI_FORMAT_BC4_UNORM                                    ? 4
+                           : r == DXGI_FORMAT_BC5_UNORM                                    ? 5
+                           : r == DXGI_FORMAT_BC4_SNORM                                    ? 6
+                           : r == DXGI_FORMAT_BC5_SNORM                                    ? 7
+                                                                                           : 0;
+      if (!kind || !REXCVAR_GET(pdz_native_bc_unaligned_decode_Mon30Nov))
+      {
+        // Not decoded: on a GPU without the cap its creation fails (E_INVALIDARG). Under the test switch it is refused
+        // here the same way, so this PC shows what such a PC shows ("before").
+        if (REXCVAR_GET(pdz_test_no_unaligned_bc_Mon30Nov))
+        {
+          t.bc_decode = 0xFF;
+        }
+        return;
+      }
+      const bool srgb = r == DXGI_FORMAT_BC1_UNORM_SRGB || r == DXGI_FORMAT_BC2_UNORM_SRGB || r == DXGI_FORMAT_BC3_UNORM_SRGB;
+      t.bc_decode = kind;
+      t.resource_format = kind == 4 ? DXGI_FORMAT_R8_UNORM
+                          : kind == 5 ? DXGI_FORMAT_R8G8_UNORM
+                          : kind == 6 ? DXGI_FORMAT_R8_SNORM
+                          : kind == 7 ? DXGI_FORMAT_R8G8_SNORM
+                          : srgb      ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                                      : DXGI_FORMAT_R8G8B8A8_UNORM;
+      const uint32_t n = g_bc_decoded.fetch_add(1) + 1;
+      g_bc_decoded_level.fetch_add(1);
+      if (n <= 40)
+      {
+        REXLOG_INFO("pdz_native: block-compressed texture made as plain texels on this GPU (#{}): {:08X} {} {}x{}x{} dim {} mips {} "
+                    "(pdz_native_bc_unaligned_decode_Mon30Nov)",
+                    n, f.base_address, fi.name, f.width, f.height, f.depth, f.dimension, t.mips);
+      }
+    }
+    // The test switch's refusal (decode off): counted and logged as the player's driver failure would be.
+    std::atomic<uint32_t> g_bc_refused{0};
+    bool RefusedAsWithoutCap(const HostTexture &t, const FetchDecoded &f)
+    {
+      if (t.bc_decode != 0xFF)
+      {
+        return false;
+      }
+      const uint32_t n = g_bc_refused.fetch_add(1) + 1;
+      if (n <= 40 || n % 1000 == 0)
+      {
+        REXLOG_INFO("pdz_native: TEST (pdz_test_no_unaligned_bc_Mon30Nov, decode off): block-compressed texture {:08X} format {} "
+                    "{}x{}x{} NOT made, as on a GPU without unaligned block-compressed textures (#{})",
+                    f.base_address, f.format, f.width, f.height, f.depth, n);
+      }
+      return true;
+    }
+
     // A new upload texture's fields (no resource yet): CreateUploadTexture on the record thread, TextureJob on an
     // upload worker (record_thread false: no phase accounting). The caller sets upload_frame and full_check_frame.
     HostTexture *NewUploadTexture(const FetchDecoded &f, const FormatInfo &fi, bool is_signed, bool srgb,
@@ -1790,6 +2051,7 @@ namespace pdz::native
       t->mips = volume && !sdk_layers ? 1 : (f.mip_address ? f.mip_max_level + 1 : 1);
       t->resource_format = srgb && fi.srgb != DXGI_FORMAT_UNKNOWN ? fi.srgb
                            : (is_signed && fi.snorm != DXGI_FORMAT_UNKNOWN ? fi.snorm : fi.unorm);
+      UnalignedBc(*t, f, fi); // (Mon 30 Nov evening: no unaligned BC support: made as plain texels)
       t->base_address = f.base_address;
       t->format = f.format;
       t->key_width = f.width;
@@ -1844,6 +2106,11 @@ namespace pdz::native
       t->upload_frame = dev.frame_index();
       t->full_check_frame = im.frame;
       const D3D12_RESOURCE_DESC desc = UploadDesc(*t, f);
+      if (RefusedAsWithoutCap(*t, f))
+      {
+        delete t;
+        return nullptr;
+      }
       t->resource = dev.CreateTexture(desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, "pdz_native texture");
       t->state = D3D12_RESOURCE_STATE_COPY_DEST;
       if (!t->resource)
@@ -1963,6 +2230,11 @@ namespace pdz::native
       }
       HostTexture *nt = NewUploadTexture(f, *fi, is_signed, srgb, content_hash, false, false);
       const D3D12_RESOURCE_DESC desc = UploadDesc(*nt, f);
+      if (RefusedAsWithoutCap(*nt, f))
+      {
+        delete nt;
+        return false;
+      }
       nt->resource = dev->CreateTexture(desc, D3D12_RESOURCE_STATE_COMMON, nullptr, "pdz_native texture (async)", false);
       nt->state = D3D12_RESOURCE_STATE_COMMON;
       if (!nt->resource)
@@ -3358,6 +3630,15 @@ namespace pdz::native
 
   void OnLevelChange(const char *key)
   {
+    // Mon 30 Nov evening: once per level, the cap and how many compressed textures were made as plain texels
+    if (g_bc_cap.load() >= 0)
+    {
+      const uint32_t n = g_bc_decoded_level.exchange(0);
+      REXLOG_INFO("pdz_native: level {}: unaligned block-compressed textures on this GPU: {}{}; compressed textures made as plain "
+                  "texels in the level before: {} ({} this run)",
+                  key && *key ? key : "(left)", g_bc_cap.load() ? "yes" : "NO",
+                  REXCVAR_GET(pdz_test_no_unaligned_bc_Mon30Nov) ? " (test switch: treated as NO)" : "", n, g_bc_decoded.load());
+    }
     if (key && *key)
     {
       PipelineCache::Get().WaitForWarmupAtLevelStart(key); // pdz_native_pso_level_wait_ms (game thread)

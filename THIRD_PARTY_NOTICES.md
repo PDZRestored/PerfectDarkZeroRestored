@@ -74,7 +74,36 @@ The release ships no Visual C++ runtime DLLs: install the Microsoft Visual C++ R
 `FFMPEG_LICENSE "LGPL version 2.1 or later"`) and the LZX decoder of libmspack (LGPL 2.1). Both are linked
 statically into `rexruntime.dll`. You may modify these libraries and use your modified versions with PDZ Restored:
 the complete source of FFmpeg and libmspack as built, and the source of the rest of `rexruntime.dll` so it can be
-rebuilt and relinked with them, is at: (source link to be added before release).
+rebuilt and relinked with them, is at:
+
+- **FFmpeg**, exactly as built: <https://github.com/wmarti/FFmpeg>, commit
+  `0604b464c7cb4ebc94940cf1f324a3b26b87717c`
+  (<https://github.com/wmarti/FFmpeg/tree/0604b464c7cb4ebc94940cf1f324a3b26b87717c>). No file of it is changed. The
+  three small list files that select the decoders (`codec_list.c`, `parser_list.c`, `bsf_list.c`) are in the SDK source
+  below, in `thirdparty/ffmpeg-overlay`.
+- **libmspack**, exactly as built: <https://github.com/kyz/libmspack>, commit
+  `305907723a4e7ab2018e58040059ffb5e77db837`
+  (<https://github.com/kyz/libmspack/tree/305907723a4e7ab2018e58040059ffb5e77db837>). No file of it is changed; one
+  file is compiled, `libmspack/mspack/lzxd.c`, with its headers.
+- **The rest of `rexruntime.dll`** (the ReXGlue SDK as used here, BSD-3-Clause) and the build files that compile and
+  link the two libraries into it: <https://github.com/PDZRestored/rexglue-sdk>, branch `pdz-tu3`, commit
+  `70da64408cec19305405117cc4a7a265aafbc9e4` for PDZ Restored 1.0.4. That repository names both libraries as git
+  submodules at exactly the commits above (`thirdparty/FFmpeg`, `thirdparty/libmspack`), so
+  `git clone --recursive` fetches everything in one step.
+- **How to build it**: <https://github.com/PDZRestored/PerfectDarkZeroRestored> (the source of `PDZRestored.exe`,
+  with the SDK as its submodule `thirdparty/rexglue-sdk` and the build steps in its README). Building it produces
+  `rexruntime.dll`; a `rexruntime.dll` you build yourself, with your own versions of the two libraries, replaces the
+  one in this folder.
+
+If any of these addresses stops working, open an issue at the last address and the source will be provided.
+
+## The Windows executable format header (`pe_image.h`)
+
+`rexruntime.dll` is compiled with `thirdparty/pe/pe_image.h` of the SDK: the layouts and constants of the Windows
+executable (PE) file format, which the SDK needs to read the game's own executable. The file comes to the SDK from
+the Xenia project and carries the notice "Copyright (c) Microsoft Corporation. All rights reserved." with Xenia's
+note "minor tweaks to bring up to date with winnt.h". It holds declarations only (structure layouts and numbers, no
+code), and the file itself is not part of this release.
 
 ## Local changes to SDL
 
@@ -93,4 +122,6 @@ Algorithm.
 
 In the SDK's source but not built into the three files: Tracy (not compiled in), the Vulkan loader (the system's
 `vulkan-1.dll` is used if present), SPIRV-Tools' library, MoltenVK, Catch2, inja, tiny-AES-c, the PowerPC
-disassembler (used only by the build-time code generator) and the SDK's code generator itself.
+disassembler (used only by the build-time code generator) and the SDK's code generator itself. SPIRV-Headers is a
+build dependency of the SDK's Vulkan parts only: none of its files is compiled into the three files (the SPIR-V
+definitions that are compiled in are glslang's own copies, covered by glslang's licence file).

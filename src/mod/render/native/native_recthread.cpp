@@ -111,6 +111,34 @@ REXCVAR_DEFINE_INT32(pdz_native_record_prefetch, 0, "Render",
                      "the program can observe. Read at startup. 0 = off, as before")
     .range(0, 8)
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_INT32(pdz_perf_draw_record_delta_Sat28Nov, 1, "Render",
+                     "Performance (Sat 28 Nov, needs pdz_native_record_thread): how a draw's 2 KB record reaches the "
+                     "record thread. 1 = the render thread keeps the record's ring to itself and sends, with the "
+                     "draw's payload, only the 64-byte blocks of the record that differ from the previous draw's; "
+                     "the record thread applies them to its own copy, which is then byte for byte the record the "
+                     "render thread made. (Before, the record thread read every record out of the ring: each draw "
+                     "moved about 32 cache lines from one core to the other and back.) 2 = verify: as 1, and the "
+                     "record thread compares its copy with the ring's record for every draw, byte for byte (counted "
+                     "and logged; the render thread waits for ring room as with 0). Read at startup. 0 = off, as "
+                     "before")
+    .range(0, 2)
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(pdz_perf_draw_publish_Sat28Nov, true, "Render",
+                    "Performance (Sat 28 Nov, needs pdz_native_record_thread): a draw's command is written straight "
+                    "into its place in the command queue, and only the 40 bytes a draw uses (one cache line of the "
+                    "queue instead of two; the other command types keep the whole 128). The same values reach the "
+                    "record thread. Read at startup. Off = every command is built on the stack and copied whole, as "
+                    "before")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(pdz_perf_payload_stream_Sat28Nov, false, "Render",
+                    "Performance (Sat 28 Nov, needs pdz_native_record_thread): a draw's payload (up to 16 KB) is built "
+                    "in a buffer of the render thread's own and then written to the shared arena whole cache lines "
+                    "at a time with streaming stores, which need no ownership of the lines (the record thread's core "
+                    "held them: every ordinary store waited for a transfer). The bytes the record thread reads are "
+                    "the same. MEASURED SLOWER on the Outpost fight (render thread 7.25 -> 8.20 ms busy, record "
+                    "thread 6.8 -> 7.8): kept off, for the record. Read at startup. Off = written straight into "
+                    "the arena, as before")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(pdz_native_view_first, false, "Render",
                     "pdz_native_record_thread (13 Nov, docs/CPU_STUDY_2.md): the record thread's reads of the D3D "
                     "device struct look in its device mirror first, instead of scanning the command's object copies "
@@ -131,6 +159,10 @@ namespace pdz::native::recthread
     int32_t g_onepass = 0;    // pdz_native_record_onepass
     uint64_t g_prefetch_ahead = 0; // pdz_native_record_prefetch (commands ahead; 0 = off)
     bool g_handoff_batch = false;  // pdz_native_record_handoff_batch
+    int32_t g_rec_delta = 0;       // pdz_perf_draw_record_delta_Sat28Nov
+    bool g_draw_publish = false;   // pdz_perf_draw_publish_Sat28Nov
+    bool g_payload_stream = false; // pdz_perf_payload_stream_Sat28Nov
+    constexpr uint32_t kStageBytes = 16384; // a draw's payload up to this size is staged (pdz_perf_payload_stream_Sat28Nov)
     constexpr uint64_t kHandoffBatch = 8; // draws queued before the head is shown to the worker
 
     // The producer lock. Off: std::mutex. On: a three-state lock word (0 free, 1 held, 2 held with a sleeper
@@ -215,6 +247,7 @@ namespace pdz::native::recthread
     constexpr uint32_t kBatch = 64;                   // commands per render-mutex hold
     constexpr uint32_t kPublishEvery = 8;             // worker: done marks published every that many commands
     constexpr uint32_t kShadowMargin = 32;            // shadow-ring slots kept free
+    constexpr uint32_t kDeltaRingSlots = 64;          // pdz_perf_draw_record_delta_Sat28Nov 1: shadow-ring slots in use
     constexpr uint32_t kFloatBytes = 8192;            // VS (+1920) and PS (+6016) float constants, contiguous
     constexpr uint32_t kLoopBytes = 128;              // +10144
     constexpr uint32_t kTargetsOffset = dev::kRenderTargets; // RT0..3 + DS: 20 bytes
@@ -242,20 +275,23 @@ namespace pdz::native::recthread
     const char *const kTypeNames[] = {"draw", "flush-pending", "end-vertices", "clear", "resolve", "callback",
                                       "gamma",  "swap",          "kick",         "texture-write", "nop"};
 
-    struct Cmd
+    // Sat 28 Nov (pdz_perf_draw_publish_Sat28Nov): a queue entry is two cache lines; everything a draw uses is in the
+    // first 40 bytes (up to time_us), so a draw's command touches one line on each side.
+    struct alignas(64) Cmd
     {
       Type type = Type::kDraw;
+      bool inline_payload = false;
       uint32_t device = 0;
       uint32_t slot = 0;      // kDraw: the record's sequence (shadow ring slot)
       uint32_t ring_head = 0; // shadow ring head when queued (slots below it are free once this command is done)
-      uint32_t a[10] = {};
       uint32_t payload_bytes = 0;
       uint64_t payload_pos = 0; // arena offset
       uint64_t arena_end = 0;   // arena head after this payload
       int64_t time_us = 0;      // kSwap: the game thread's Swap time (gpusync::NowUs)
       uint64_t swap_index = 0;  // kSwap
-      bool inline_payload = false;
+      uint32_t a[10] = {};
     };
+    static_assert(sizeof(Cmd) == 128 && offsetof(Cmd, time_us) == 40);
 
     enum class ChunkKind : uint16_t
     {
@@ -263,7 +299,14 @@ namespace pdz::native::recthread
       kVsGroups,
       kPsGroups,
       kCopy,
+      kRecord, // pdz_perf_draw_record_delta_Sat28Nov: guest = the block mask's low half, reserved = its high half
     };
+
+    // pdz_perf_draw_record_delta_Sat28Nov: a DrawRecord as 64-byte blocks (the last one may be shorter).
+    constexpr uint32_t kRecBlocks = uint32_t((sizeof(DrawRecord) + 63) / 64);
+    static_assert(kRecBlocks <= 64, "the block mask is 64 bits");
+    constexpr uint32_t kRecLastBytes = uint32_t(sizeof(DrawRecord) - 64u * (kRecBlocks - 1));
+    constexpr uint32_t RecBlockBytes(uint32_t i) { return i + 1 < kRecBlocks ? 64u : kRecLastBytes; }
     struct ChunkHeader
     {
       uint16_t kind;
@@ -330,6 +373,12 @@ namespace pdz::native::recthread
       bool bits_valid = false;
       bool bits_tv_valid = false; // pdz_native_record_onepass 1: bits_sent's targets / viewport are what the mirror holds
       uint32_t verify_logged = 0;
+      // pdz_perf_draw_record_delta_Sat28Nov: the record as the record thread's copy (rec_work) holds it once it has
+      // run every draw queued so far; blocks sent so far (for the log).
+      alignas(64) DrawRecord rec_sent{};
+      uint64_t rec_blocks_total = 0, rec_draws_total = 0;
+      uint64_t draw_payload_total = 0, draw_plan_total = 0, draws_total = 0; // payload bytes of the draws (for the log)
+      alignas(64) uint8_t stage[kStageBytes + 64] = {}; // pdz_perf_payload_stream_Sat28Nov: a draw's payload being built
 
       // Shared. Interception speed-up (31 Oct, docs/INTERCEPTION_SPEEDUP.md): the atomics each side writes for every
       // command are on cache lines of their own, apart from each other and from the producer's fields above (they
@@ -358,10 +407,14 @@ namespace pdz::native::recthread
       std::atomic<uint8_t *> base{nullptr};
       std::unique_ptr<Cmd[]> cmds;
       std::unique_ptr<uint8_t[]> arena;
+      uint8_t *arena_at = nullptr; // the arena's first byte, on a cache-line boundary (inside `arena`)
       std::thread worker;
       bool started = false;
 
       // Worker side.
+      // pdz_perf_draw_record_delta_Sat28Nov: the record of the draw the worker runs (the blocks sent, applied in order).
+      alignas(64) DrawRecord rec_work{};
+      std::atomic<uint64_t> rec_checked{0}, rec_differ{0}; // 2 = verify (one writer: the worker)
       alignas(64) uint8_t mirror[dev::kDeviceSize] = {};
       uint32_t mirror_device = 0;
       double busy_ms_frame = 0.0;
@@ -491,6 +544,10 @@ namespace pdz::native::recthread
     // none (a pending BeginVertices batch is a copy), whatever ring_done says (records with no command: native off).
     void WaitShadowRoom()
     {
+      if (g_rec_delta == 1)
+      {
+        return; // pdz_perf_draw_record_delta_Sat28Nov: the worker never reads the ring
+      }
       State &s = S();
       const uint32_t head = pdz::shadow::Get().head;
       WaitFor(kWaitRoom, [&] {
@@ -550,6 +607,30 @@ namespace pdz::native::recthread
         p += size;
         return data;
       }
+      // pdz_perf_draw_record_delta_Sat28Nov: the blocks of `r` named by `mask`, which also become `sent`'s.
+      void Record(const DrawRecord &r, DrawRecord &sent, uint64_t mask)
+      {
+        const uint32_t bytes = 64u * uint32_t(std::popcount(mask));
+        const uint32_t size = ChunkSize(bytes);
+        if (!p || p + size > end)
+        {
+          return; // sizes are computed exactly; never reached
+        }
+        ChunkHeader h{uint16_t(ChunkKind::kRecord), 0, uint32_t(mask), bytes, uint32_t(mask >> 32)};
+        std::memcpy(p, &h, sizeof(h));
+        uint8_t *d = p + 16;
+        const uint8_t *src = reinterpret_cast<const uint8_t *>(&r);
+        uint8_t *keep = reinterpret_cast<uint8_t *>(&sent);
+        for (uint64_t m = mask; m; m &= m - 1)
+        {
+          const uint32_t i = uint32_t(std::countr_zero(m));
+          const uint32_t n = RecBlockBytes(i);
+          std::memcpy(d, src + 64u * i, n);
+          std::memcpy(keep + 64u * i, src + 64u * i, n);
+          d += 64;
+        }
+        p += size;
+      }
       // Any mirror write but WriteDeviceBits' own clears pdz_native_record_delta's record of what the mirror holds.
       void Mirror(const uint8_t *dev_ptr, uint32_t offset, uint32_t bytes)
       {
@@ -571,6 +652,37 @@ namespace pdz::native::recthread
         }
       }
     };
+
+    // pdz_perf_draw_record_delta_Sat28Nov: which 64-byte blocks of `r` differ from `sent` (bit i = block i).
+    uint64_t RecordDiff(const DrawRecord &r, const DrawRecord &sent)
+    {
+      const uint8_t *a = reinterpret_cast<const uint8_t *>(&r);
+      const uint8_t *b = reinterpret_cast<const uint8_t *>(&sent);
+      uint64_t mask = 0;
+      for (uint32_t i = 0; i + 1 < kRecBlocks; ++i)
+      {
+        mask |= uint64_t(std::memcmp(a + 64u * i, b + 64u * i, 64) != 0) << i;
+      }
+      mask |= uint64_t(std::memcmp(a + 64u * (kRecBlocks - 1), b + 64u * (kRecBlocks - 1), kRecLastBytes) != 0)
+              << (kRecBlocks - 1);
+      return mask;
+    }
+    uint32_t RecordChunkSize(uint64_t mask) { return ChunkSize(64u * uint32_t(std::popcount(mask))); }
+    // The blocks of a kRecord chunk into a record copy (the worker's, or the prefetch scan's).
+    void RecordApply(DrawRecord &to, uint64_t mask, const uint8_t *data, uint32_t bytes)
+    {
+      if (bytes != 64u * uint32_t(std::popcount(mask)) || (kRecBlocks < 64 && (mask >> kRecBlocks) != 0))
+      {
+        return; // never: the producer writes both
+      }
+      uint8_t *dst = reinterpret_cast<uint8_t *>(&to);
+      for (uint64_t m = mask; m; m &= m - 1)
+      {
+        const uint32_t i = uint32_t(std::countr_zero(m));
+        std::memcpy(dst + 64u * i, data, RecBlockBytes(i));
+        data += 64;
+      }
+    }
 
     // A guest range worth copying: a plausible pointer, the whole range inside the user address space.
     bool CopyableRange(uint32_t guest, uint64_t bytes)
@@ -692,7 +804,7 @@ namespace pdz::native::recthread
         s.spike_arena_waits.fetch_add(1, std::memory_order_relaxed);
       }
       r.pos = head & (g_arena_bytes - 1);
-      r.ptr = s.arena.get() + r.pos;
+      r.ptr = s.arena_at + r.pos;
       r.end = need_end;
       s.arena_head = need_end;
       return r;
@@ -701,6 +813,61 @@ namespace pdz::native::recthread
     void Execute(const Cmd &c, const uint8_t *payload);
 
     // Queues `c` with the payload written into `r` (or runs it here: oversize payload or the worker stopped).
+    // pdz_perf_payload_stream_Sat28Nov: `bytes` of the staged payload to the arena, whole cache lines with streaming
+    // stores (both pointers are on line boundaries; the reservation is a whole number of lines). The lines become
+    // visible to other cores at the next locked instruction or SFENCE: PublishShow's store of the head.
+    void StreamToArena(uint8_t *dst, const uint8_t *src, uint32_t bytes)
+    {
+      const uint32_t n = (bytes + 63u) & ~63u;
+      for (uint32_t i = 0; i < n; i += 64)
+      {
+        _mm256_stream_si256(reinterpret_cast<__m256i *>(dst + i),
+                            _mm256_load_si256(reinterpret_cast<const __m256i *>(src + i)));
+        _mm256_stream_si256(reinterpret_cast<__m256i *>(dst + i + 32),
+                            _mm256_load_si256(reinterpret_cast<const __m256i *>(src + i + 32)));
+      }
+    }
+
+    // Publish's two halves, shared with PublishDraw: room in the queue and the counters; then the entry is shown.
+    void PublishRoom(State &s, uint32_t payload_bytes)
+    {
+      WaitFor(kWaitRoom, [&] { return s.cmd_head_local - s.completed.load(std::memory_order_acquire) < g_cmd_count; });
+      const uint64_t depth = s.cmd_head_local - s.completed.load(std::memory_order_relaxed);
+      s.frame.depth_sum += depth;
+      s.frame.depth_max = std::max(s.frame.depth_max, depth);
+      s.frame.depth_samples += 1;
+      if (depth > s.spike_depth_max.load(std::memory_order_relaxed))
+      {
+        s.spike_depth_max.store(depth, std::memory_order_relaxed); // races the Swap's exchange: a max may be lost
+      }
+      s.spike_payload_bytes.store(s.spike_payload_bytes.load(std::memory_order_relaxed) + payload_bytes,
+                                  std::memory_order_relaxed);
+    }
+    void PublishShow(State &s, bool draw)
+    {
+      ++s.cmd_head_local;
+      if (g_handoff_batch)
+      {
+        // Draws come in runs: the head is shown every kHandoffBatch draws; any other command shows it at once (and
+        // WaitFor, Drain and Stop show it before they wait), so a held-back draw is seen at the next command at the
+        // latest (a frame ends with a Swap command).
+        if (draw && s.cmd_head_local - s.cmd_head_shown < kHandoffBatch)
+        {
+          return;
+        }
+        s.cmd_head_shown = s.cmd_head_local;
+      }
+      if (g_payload_stream)
+      {
+        _mm_sfence(); // streamed payloads are in memory before the worker can see their commands
+      }
+      s.cmd_head.store(s.cmd_head_local, std::memory_order_seq_cst);
+      if (s.worker_waiting.load(std::memory_order_seq_cst))
+      {
+        SetEvent(s.work_event);
+      }
+    }
+
     void Publish(Cmd &c, const Reservation &r)
     {
       State &s = S();
@@ -714,38 +881,41 @@ namespace pdz::native::recthread
         Execute(c, r.ptr);
         return;
       }
-      WaitFor(kWaitRoom, [&] { return s.cmd_head_local - s.completed.load(std::memory_order_acquire) < g_cmd_count; });
-      const uint64_t depth = s.cmd_head_local - s.completed.load(std::memory_order_relaxed);
-      s.frame.depth_sum += depth;
-      s.frame.depth_max = std::max(s.frame.depth_max, depth);
-      s.frame.depth_samples += 1;
-      if (depth > s.spike_depth_max.load(std::memory_order_relaxed))
-      {
-        s.spike_depth_max.store(depth, std::memory_order_relaxed); // races the Swap's exchange: a max may be lost
-      }
-      s.spike_payload_bytes.store(s.spike_payload_bytes.load(std::memory_order_relaxed) + c.payload_bytes,
-                                  std::memory_order_relaxed);
+      PublishRoom(s, c.payload_bytes);
       c.payload_pos = r.pos;
       c.arena_end = r.end;
       c.ring_head = pdz::shadow::Get().head;
       s.cmds[s.cmd_head_local & (g_cmd_count - 1)] = c;
-      ++s.cmd_head_local;
-      if (g_handoff_batch)
+      PublishShow(s, c.type == Type::kDraw);
+    }
+
+    // A draw's command (pdz_perf_draw_publish_Sat28Nov): the fields a draw uses, written in place. The rest of the
+    // entry keeps whatever an earlier command left there: Execute reads none of it for a draw.
+    void PublishDraw(uint32_t device, uint32_t slot, uint32_t payload_bytes, const Reservation &r)
+    {
+      State &s = S();
+      if (!g_draw_publish || r.inline_payload)
       {
-        // Draws come in runs: the head is shown every kHandoffBatch draws; any other command shows it at once (and
-        // WaitFor, Drain and Stop show it before they wait), so a held-back draw is seen at the next command at the
-        // latest (a frame ends with a Swap command).
-        if (c.type == Type::kDraw && s.cmd_head_local - s.cmd_head_shown < kHandoffBatch)
-        {
-          return;
-        }
-        s.cmd_head_shown = s.cmd_head_local;
+        Cmd c;
+        c.type = Type::kDraw;
+        c.device = device;
+        c.slot = slot;
+        c.payload_bytes = payload_bytes;
+        Publish(c, r);
+        return;
       }
-      s.cmd_head.store(s.cmd_head_local, std::memory_order_seq_cst);
-      if (s.worker_waiting.load(std::memory_order_seq_cst))
-      {
-        SetEvent(s.work_event);
-      }
+      s.frame.commands += 1;
+      PublishRoom(s, payload_bytes);
+      Cmd &q = s.cmds[s.cmd_head_local & (g_cmd_count - 1)];
+      q.type = Type::kDraw;
+      q.inline_payload = false;
+      q.device = device;
+      q.slot = slot;
+      q.ring_head = pdz::shadow::Get().head;
+      q.payload_bytes = payload_bytes;
+      q.payload_pos = r.pos;
+      q.arena_end = r.end;
+      PublishShow(s, true);
     }
 
     void NoteBase(uint8_t *base)
@@ -962,6 +1132,9 @@ namespace pdz::native::recthread
         case ChunkKind::kCopy:
           v.Add(h.guest, h.bytes, data);
           break;
+        case ChunkKind::kRecord:
+          RecordApply(s.rec_work, uint64_t(h.guest) | (uint64_t(h.reserved) << 32), data, h.bytes);
+          break;
         }
       }
     }
@@ -1044,7 +1217,31 @@ namespace pdz::native::recthread
       {
       case Type::kDraw:
       {
-        const DrawRecord &r = pdz::shadow::Get().ring[c.slot & pdz::shadow::RingMask()];
+        // pdz_perf_draw_record_delta_Sat28Nov: the worker's own copy (ApplyPayload above brought it to this draw).
+        const DrawRecord &r = g_rec_delta ? s.rec_work : pdz::shadow::Get().ring[c.slot & pdz::shadow::RingMask()];
+        if (g_rec_delta == 2)
+        {
+          const DrawRecord &ring = pdz::shadow::Get().ring[c.slot & pdz::shadow::RingMask()];
+          const bool same = std::memcmp(&ring, &r, sizeof(DrawRecord)) == 0;
+          s.rec_checked.store(s.rec_checked.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+          if (!same)
+          {
+            const uint64_t n = s.rec_differ.load(std::memory_order_relaxed) + 1;
+            s.rec_differ.store(n, std::memory_order_relaxed);
+            if (n <= 8)
+            {
+              uint32_t first = 0;
+              const uint8_t *a = reinterpret_cast<const uint8_t *>(&ring), *b = reinterpret_cast<const uint8_t *>(&r);
+              while (first < sizeof(DrawRecord) && a[first] == b[first])
+              {
+                ++first;
+              }
+              REXLOG_WARN("pdz_recthread: draw record delta verify: draw #{} (kind {}, caller {:08X}): the worker's "
+                          "copy differs from the ring's record, first at byte {} (ring sequence {}, copy {})",
+                          c.slot, uint32_t(ring.kind), ring.caller, first, ring.sequence, r.sequence);
+            }
+          }
+        }
         if (r.sequence != c.slot)
         {
           s.total_lost.fetch_add(1, std::memory_order_relaxed);
@@ -1139,6 +1336,14 @@ namespace pdz::native::recthread
       }
       const auto &ring = pdz::shadow::Get().ring;
       pdz::native::Textures &textures = pdz::native::Textures::Get();
+      // pdz_perf_draw_record_delta_Sat28Nov: the scan's own record copy, brought forward draw by draw from the queued
+      // payloads. Whenever the scan is not ahead of the worker it restarts from the worker's copy, which is the record
+      // as of the command about to run (a draw run inline never passes through the queue).
+      alignas(64) static DrawRecord scan_rec{};
+      if (g_rec_delta && scanned <= tail)
+      {
+        std::memcpy(&scan_rec, &s.rec_work, sizeof(DrawRecord));
+      }
       for (uint64_t i = from; i < to; ++i)
       {
         const Cmd &c = s.cmds[i & (g_cmd_count - 1)];
@@ -1146,7 +1351,23 @@ namespace pdz::native::recthread
         {
           continue;
         }
-        const DrawRecord &r = ring[c.slot & pdz::shadow::RingMask()];
+        if (g_rec_delta)
+        {
+          // A draw's payload starts with its record chunk.
+          if (c.payload_bytes < sizeof(ChunkHeader))
+          {
+            continue;
+          }
+          const uint8_t *chunk = s.arena_at + c.payload_pos;
+          ChunkHeader h;
+          std::memcpy(&h, chunk, sizeof(h));
+          if (ChunkKind(h.kind) != ChunkKind::kRecord || ChunkSize(h.bytes) > c.payload_bytes)
+          {
+            continue;
+          }
+          RecordApply(scan_rec, uint64_t(h.guest) | (uint64_t(h.reserved) << 32), chunk + 16, h.bytes);
+        }
+        const DrawRecord &r = g_rec_delta ? scan_rec : ring[c.slot & pdz::shadow::RingMask()];
         if (r.sequence != c.slot)
         {
           continue;
@@ -1285,7 +1506,7 @@ namespace pdz::native::recthread
           for (uint32_t n = 0; tail != head && n < kBatch; ++n)
           {
             const Cmd &c = s.cmds[tail & (g_cmd_count - 1)];
-            const uint8_t *payload = c.payload_bytes ? s.arena.get() + c.payload_pos : nullptr;
+            const uint8_t *payload = c.payload_bytes ? s.arena_at + c.payload_pos : nullptr;
             const uint64_t c0 = spike || split ? __rdtsc() : 0;
             if (g_prefetch_ahead && tail + g_prefetch_ahead < head)
             {
@@ -1295,14 +1516,14 @@ namespace pdz::native::recthread
               const Cmd &next = s.cmds[(tail + g_prefetch_ahead) & (g_cmd_count - 1)];
               if (next.payload_bytes)
               {
-                const char *p = reinterpret_cast<const char *>(s.arena.get() + next.payload_pos);
+                const char *p = reinterpret_cast<const char *>(s.arena_at + next.payload_pos);
                 const char *end = p + std::min<uint32_t>(next.payload_bytes, 1536);
                 for (; p < end; p += 64)
                 {
                   _mm_prefetch(p, _MM_HINT_T0);
                 }
               }
-              if (next.type == Type::kDraw)
+              if (next.type == Type::kDraw && !g_rec_delta)
               {
                 const char *p = reinterpret_cast<const char *>(&pdz::shadow::Get().ring[next.slot & pdz::shadow::RingMask()]);
                 const char *end = p + sizeof(DrawRecord);
@@ -1475,10 +1696,21 @@ namespace pdz::native::recthread
     view::g_first_range_first = REXCVAR_GET(pdz_native_view_first);
     g_prefetch_ahead = uint64_t(std::clamp(REXCVAR_GET(pdz_native_record_prefetch), 0, 8));
     g_handoff_batch = REXCVAR_GET(pdz_native_record_handoff_batch);
+    g_rec_delta = std::clamp(REXCVAR_GET(pdz_perf_draw_record_delta_Sat28Nov), 0, 2);
+    g_draw_publish = REXCVAR_GET(pdz_perf_draw_publish_Sat28Nov);
+    g_payload_stream = REXCVAR_GET(pdz_perf_payload_stream_Sat28Nov);
+    if (g_rec_delta == 1)
+    {
+      // The ring is the render thread's alone now (the worker never reads it), so it only has to hold the records a
+      // hook still looks at: the newest (the checks, the census) and a BeginVertices batch between its entry and its
+      // exit. 64 slots (126 KB) stay in the render thread's own cache; cycling through 1024 (2 MB) did not.
+      pdz::shadow::g_ring_mask = kDeltaRingSlots - 1;
+    }
     g_state = new State();
     State &s = S();
     s.cmds.reset(new Cmd[g_cmd_count]);
-    s.arena.reset(new uint8_t[g_arena_bytes]);
+    s.arena.reset(new uint8_t[g_arena_bytes + 64]);
+    s.arena_at = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(s.arena.get()) + 63) & ~uintptr_t(63));
     s.psamples.reserve(20000);
     s.wsamples.reserve(20000);
     s.work_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -1495,6 +1727,25 @@ namespace pdz::native::recthread
                 "frame; pass dump and draw dump refused; verify {}",
                 g_cmd_count, g_arena_bytes >> 20, pdz::shadow::RingSlots(),
                 REXCVAR_GET(pdz_native_record_thread_verify) ? "on (8 KB constant compare per draw)" : "off");
+    if (g_rec_delta)
+    {
+      REXLOG_INFO("pdz_recthread: pdz_perf_draw_record_delta_Sat28Nov {}: a draw's record ({} bytes, {} blocks of 64) "
+                  "reaches the record thread as its changed blocks, in the payload{}",
+                  g_rec_delta, sizeof(DrawRecord), kRecBlocks,
+                  g_rec_delta == 2 ? "; verify: every draw's copy is compared with the ring's record" : "");
+    }
+    if (g_payload_stream)
+    {
+      REXLOG_INFO("pdz_recthread: pdz_perf_payload_stream_Sat28Nov on: a draw's payload (up to {} bytes) is built in the "
+                  "render thread's buffer and streamed to the arena",
+                  kStageBytes);
+    }
+    if (g_draw_publish)
+    {
+      REXLOG_INFO("pdz_recthread: pdz_perf_draw_publish_Sat28Nov on: a draw's command is written in place, {} of the "
+                  "queue entry's {} bytes",
+                  offsetof(Cmd, time_us), sizeof(Cmd));
+    }
     if (g_handoff_batch)
     {
       REXLOG_INFO("pdz_recthread: pdz_native_record_handoff_batch on: queued draws are shown to the record thread {} "
@@ -1566,22 +1817,36 @@ namespace pdz::native::recthread
       up_bytes = plan.size - before;
     }
     const bool full = s.need_full;
-    const uint32_t size = ConstSize(&r, full) + kDeviceBitsSize + plan.size;
+    // pdz_perf_draw_record_delta_Sat28Nov: the record's changed blocks go first in the payload.
+    const uint64_t rec_mask = g_rec_delta ? RecordDiff(r, s.rec_sent) : 0;
+    const uint32_t size =
+        ConstSize(&r, full) + kDeviceBitsSize + plan.size + (g_rec_delta ? RecordChunkSize(rec_mask) : 0);
     const Reservation res = Reserve(size);
-    Writer w{res.ptr, res.ptr + size};
+    // pdz_perf_payload_stream_Sat28Nov: built in the render thread's own buffer, streamed to the arena below.
+    const bool staged = g_payload_stream && !res.inline_payload && size <= kStageBytes;
+    uint8_t *const out = staged ? s.stage : res.ptr;
+    Writer w{out, out + size};
+    if (g_rec_delta)
+    {
+      w.Record(r, s.rec_sent, rec_mask);
+      s.rec_blocks_total += uint64_t(std::popcount(rec_mask));
+      s.rec_draws_total += 1;
+    }
     WriteConsts(w, dev_ptr, &r, full);
     s.need_full = false;
     WriteDeviceBits(w, dev_ptr, true);
     plan.Write(w, base);
+    if (staged)
+    {
+      StreamToArena(res.ptr, s.stage, uint32_t(w.p - out));
+    }
     s.frame.up_bytes += up_bytes;
     s.frame.other_bytes += other_bytes + kDeviceBitsSize;
     s.pending_vs = s.pending_ps = 0; // the worker flushes a pending batch at the top of this draw
-    Cmd c;
-    c.type = Type::kDraw;
-    c.device = device;
-    c.slot = r.sequence;
-    c.payload_bytes = uint32_t(w.p - res.ptr);
-    Publish(c, res);
+    s.draw_payload_total += uint64_t(w.p - out);
+    s.draw_plan_total += plan.size;
+    s.draws_total += 1;
+    PublishDraw(device, r.sequence, uint32_t(w.p - out), res);
   }
 
   uint32_t OnBeginVerticesEnter(uint8_t *base, uint32_t device, uint32_t caller, uint32_t a0, uint32_t a1,
@@ -1651,23 +1916,35 @@ namespace pdz::native::recthread
     }
     plan.Surface(r.depth_stencil);
     const bool full = s.need_full;
-    const uint32_t size = ConstSize(&r, full) + kDeviceBitsSize + plan.size;
+    const uint64_t rec_mask = g_rec_delta ? RecordDiff(r, s.rec_sent) : 0; // after the r.a[3] patch above
+    const uint32_t size =
+        ConstSize(&r, full) + kDeviceBitsSize + plan.size + (g_rec_delta ? RecordChunkSize(rec_mask) : 0);
     const Reservation res = Reserve(size);
-    Writer w{res.ptr, res.ptr + size};
+    const bool staged = g_payload_stream && !res.inline_payload && size <= kStageBytes;
+    uint8_t *const out = staged ? s.stage : res.ptr;
+    Writer w{out, out + size};
+    if (g_rec_delta)
+    {
+      w.Record(r, s.rec_sent, rec_mask);
+      s.rec_blocks_total += uint64_t(std::popcount(rec_mask));
+      s.rec_draws_total += 1;
+    }
     WriteConsts(w, dev_ptr, &r, full); // the values the call's flush emitted (unchanged since its entry)
     s.need_full = false;
     WriteDeviceBits(w, dev_ptr, true);
     plan.Write(w, base);
+    if (staged)
+    {
+      StreamToArena(res.ptr, s.stage, uint32_t(w.p - out));
+    }
     s.frame.other_bytes += plan.size + kDeviceBitsSize;
     // A batch the worker keeps pending until the next entry point (unless it is DrawVerticesUP's inner one).
     s.pending_vs = r.vertex_shader;
     s.pending_ps = r.pixel_shader;
-    Cmd c;
-    c.type = Type::kDraw;
-    c.device = device;
-    c.slot = r.sequence;
-    c.payload_bytes = uint32_t(w.p - res.ptr);
-    Publish(c, res);
+    s.draw_payload_total += uint64_t(w.p - out);
+    s.draw_plan_total += plan.size;
+    s.draws_total += 1;
+    PublishDraw(device, r.sequence, uint32_t(w.p - out), res);
   }
 
   namespace
@@ -1989,6 +2266,17 @@ namespace pdz::native::recthread
     }
     REXLOG_INFO("pdz_recthread: drained for {} in {:.1f} ms ({} commands queued, {} done)", why, QpcMs() - t0,
                 s.cmd_head.load(std::memory_order_relaxed), s.completed.load(std::memory_order_relaxed));
+    REXLOG_INFO("pdz_recthread: draws queued {}: payload {:.0f} bytes a draw, of which object copies {:.0f}", s.draws_total,
+                s.draws_total ? double(s.draw_payload_total) / double(s.draws_total) : 0.0,
+                s.draws_total ? double(s.draw_plan_total) / double(s.draws_total) : 0.0);
+    if (g_rec_delta)
+    {
+      REXLOG_INFO("pdz_recthread: draw record delta (pdz_perf_draw_record_delta_Sat28Nov {}): {} draws, {:.2f} of {} "
+                  "blocks sent per draw; verify: {} draws compared, {} differ",
+                  g_rec_delta, s.rec_draws_total,
+                  s.rec_draws_total ? double(s.rec_blocks_total) / double(s.rec_draws_total) : 0.0, kRecBlocks,
+                  s.rec_checked.load(std::memory_order_relaxed), s.rec_differ.load(std::memory_order_relaxed));
+    }
     if (g_spin_lock || g_onepass || view::g_first_range_first)
     {
       REXLOG_INFO("pdz_recthread: Part D: producer lock {}; device mirror read first {}; onepass {} ({}); onepass "

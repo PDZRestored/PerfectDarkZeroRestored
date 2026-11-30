@@ -1138,10 +1138,45 @@ namespace
 // sub_821E1B48: the Jo-AI conversation task's update (r3 = the task). After
 // Rare's code: in state 2 (the armed wait after the first gun warning) past
 // kGunWarning2At, the recorded second warning, once per conversation.
+// Sat 28 Nov (carroll_orders_Sat28Nov.cpp): a conversation Dr Carroll's orders started is prepared before Rare's
+// update and read after it; every other conversation passes straight through.
+bool PdzCarrollOrdersConversationBefore(PPCContext &ctx, uint8_t *base, uint32_t task);
+void PdzCarrollOrdersConversationAfter(PPCContext &ctx, uint8_t *base, uint32_t task, uint8_t state_before);
+// Sun 29 Nov (jungle_pilot_Sun29Nov.cpp): the Jungle pilot's orders, the same way.
+bool PdzPilotOrdersConversationBefore(PPCContext &ctx, uint8_t *base, uint32_t task);
+void PdzPilotOrdersConversationAfter(PPCContext &ctx, uint8_t *base, uint32_t task, uint8_t state_before);
+namespace convos29
+{
+  bool HoldConversation(PPCContext &ctx, uint8_t *base, uint32_t task); // conversation_hint_Sun29Nov.cpp
+}
+namespace pdz::speech29
+{
+  // speech_polish_Sun29Nov.cpp (Mon 30 Nov: pdz_fix_conversation_duck_hold_Mon30Nov)
+  void ConversationSeen(const uint8_t *base, uint32_t task, bool held_for_hint);
+}
 REX_HOOK_RAW(sub_821E1B48)
 {
   const uint32_t task = ctx.r3.u32;
+  if (convos29::HoldConversation(ctx, base, task))
+  {
+    pdz::speech29::ConversationSeen(base, task, true);
+    return; // Sun 29 Nov night: Chandra's conversation hint comes before this task's first prompt
+  }
+  const bool carroll_orders = PdzCarrollOrdersConversationBefore(ctx, base, task);
+  const bool pilot_orders = !carroll_orders && PdzPilotOrdersConversationBefore(ctx, base, task);
+  const uint8_t carroll_state = carroll_orders || pilot_orders ? base[task + kConvState] : 0;
+  pdz::speech29::ConversationSeen(base, task, false);
   __imp__sub_821E1B48(ctx, base);
+  if (carroll_orders)
+  {
+    PdzCarrollOrdersConversationAfter(ctx, base, task, carroll_state);
+    return; // (not a Laboratory conversation)
+  }
+  if (pilot_orders)
+  {
+    PdzPilotOrdersConversationAfter(ctx, base, task, carroll_state);
+    return;
+  }
   if (!REXCVAR_GET(pdz_lab_gun_warning2) || !IsGuestPointer(task))
   {
     return;

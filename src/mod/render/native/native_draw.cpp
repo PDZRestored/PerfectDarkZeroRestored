@@ -2,6 +2,7 @@
 // vertex / index uploads, which are cached across frames by (guest address, length, content sample hash) in
 // persistent upload-heap chunks (GeometryCache). No heap allocation in steady state: the maps are reserved,
 // the per-frame tables are reused by key, constant buffers come from the device's frame upload ring.
+#include "../ultrawide_Mon30Nov.h"
 #include "native_draw.h"
 
 #include <algorithm>
@@ -3845,6 +3846,47 @@ namespace pdz::native
         vb_slots = s + 1;
       }
       Lap(kStageGeometry);
+
+      // Mon 30 Nov (ultrawide): the game's 2D layer keeps its shape in a wide picture: its x is drawn 1 / factor as
+      // wide about the middle of the render target (screen-space draws use a huge host viewport whose NDC 0 is not
+      // the screen's middle: ComputeHostViewport, clip disabled). Only the VS position constants change (below);
+      // the draw memo keeps the unsqueezed viewport. A shape that spans the whole screen (a fade, a flash) is left
+      // alone: the x range of the draw's own vertices (the first big-endian float of each) says so.
+      if (pdz::ultrawide::Factor() > 1.0f || pdz::ultrawide::CensusOn())
+      {
+        float lo = 1.0f, hi = 0.0f; // the x range of the draw's own vertices, in their own units (lo > hi: not known)
+        if (args.user_data && args.stride >= 8 && args.vertex_count != 0 && args.vertex_count <= 4096 && host_width &&
+            hv.viewport.Width > 0.0f && shadow::IsGuestPointer(args.data))
+        {
+          const uint8_t *v = view::Ptr(base, args.data, args.vertex_count * args.stride);
+          float x0 = 0.0f, x1 = 0.0f;
+          for (uint32_t k = 0; v && k < args.vertex_count; ++k)
+          {
+            uint32_t bits;
+            std::memcpy(&bits, v + k * args.stride, 4);
+            bits = _byteswap_ulong(bits);
+            float x;
+            std::memcpy(&x, &bits, 4);
+            x0 = k ? std::min(x0, x) : x;
+            x1 = k ? std::max(x1, x) : x;
+          }
+          if (v && std::isfinite(x0) && std::isfinite(x1))
+          {
+            lo = x0;
+            hi = x1;
+          }
+        }
+        if (pdz::ultrawide::SqueezeDraw(r.caller, uint32_t(r.kind), r.vs_hash, hv.vte_flags, r.render_targets[0], r.frame, lo, hi,
+                                        r.textures[0] != 0))
+        {
+          const float squeeze = 1.0f / pdz::ultrawide::Factor();
+          const float middle = host_width && hv.viewport.Width > 0.0f
+                                   ? (float(host_width) * 0.5f - hv.viewport.TopLeftX) / hv.viewport.Width * 2.0f - 1.0f
+                                   : 0.0f;
+          hv.ndc_scale[0] *= squeeze;
+          hv.ndc_offset[0] = middle + (hv.ndc_offset[0] - middle) * squeeze;
+        }
+      }
 
       // Constants.
       // The device struct: guest memory, or the record thread's mirror (native_view.h).

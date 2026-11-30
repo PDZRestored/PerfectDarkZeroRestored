@@ -953,8 +953,10 @@ namespace lab_dark
 // level's type 1 light; r5 the light, r7 the view's world-to-view matrix, whose second column it uploads as the
 // hemisphere ambient's up axis c4). With local darkness on, the lamps that are out go to the native renderer in this
 // view's space for the draws this call records. Render thread; no logging unless pdz_lab_dark_log (at most every 5 s).
+void PdzCameraRollOnViewMatrix(const uint8_t *base, uint32_t matrix); // camera_roll_Sun29Nov.cpp
 REX_HOOK_RAW(sub_826043E0)
 {
+  PdzCameraRollOnViewMatrix(base, ctx.r7.u32); // (pdz_camera_roll_log_Sun29Nov, off: one load)
   if (!REXCVAR_GET(pdz_lab_dark_patches) || !REXCVAR_GET(pdz_lab_dark_visual) ||
       !(REXCVAR_GET(pdz_lab_dark_visual_strength) > 0.0) || !VisualWanted(base))
   {

@@ -50,6 +50,7 @@
 // guest may be waiting for the ring that thread consumes; never the render mutex on that thread) keeps the two
 // producers apart. Swap numbers: the native OnSwap count against the command processor's IssueSwap count (both from
 // 1, as the auto-diff's captures assume); their lead at each XE_SWAP is counted for the summary.
+#include "../ultrawide_Mon30Nov.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -616,7 +617,7 @@ namespace pdz::native
           slot.stage = Stage::kStaging;
           slot.swap = p.swaps;
           slot.swap_us = p.swap_us;
-          slot.display_width = front.width;
+          slot.display_width = pdz::ultrawide::DisplayWidth(front.width); // Mon 30 Nov: the wide picture's aspect
           slot.display_height = front.height;
         }
         if (!slot.texture || slot.width != width || slot.height != height)
@@ -1238,7 +1239,7 @@ namespace pdz::native
       pdz::timing::PhaseScope sdk_phase(pdz::timing::Phase::kPresentSdkPre);
       // The display aspect is the guest front buffer's (1280x720 or 640x480); the host texture may be scaled.
       presenter->RefreshGuestOutput(
-          out_width, out_height, front.width, front.height,
+          out_width, out_height, pdz::ultrawide::DisplayWidth(front.width), front.height, // Mon 30 Nov: wide in play
           [&](rex::ui::Presenter::GuestOutputRefreshContext &context) -> bool {
             wait.Phase("presenter refresh: the native refresher (gamma pass, EndFrame submit)");
             // After this refresher returns, RefreshGuestOutput continues as present.sdk_post (host vblank latch wait,

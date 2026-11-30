@@ -35,6 +35,8 @@
 #include "cutscene_dump.h"
 #include "sign_lights.h"
 
+void PdzCameraRollOnSwap(PPCContext &ctx, uint8_t *base); // camera_roll_Sun29Nov.cpp
+
 // Draw path
 REX_EXTERN(__imp__sub_826EA128); // D3DDevice_DrawIndexedVertices
 REX_EXTERN(__imp__sub_826E9EE8); // D3DDevice_DrawVertices
@@ -461,6 +463,15 @@ namespace pdz::steps
 {
   void PushFrameClock(); // step_log_Fri27Nov.cpp (pdz_vrr_even_steps_Fri27Nov)
 }
+namespace convos29
+{
+  void HintFrame(const uint8_t *base); // conversation_hint_Sun29Nov.cpp
+  void TestFrame(PPCContext &ctx, uint8_t *base); // convos_Sun29Nov.cpp
+}
+namespace restore29
+{
+  void OnSwap(PPCContext &ctx, uint8_t *base); // restore_small_Sun29Nov.cpp
+}
 REX_HOOK_RAW(sub_826DF960)
 {
   pdz::steps::PushFrameClock();
@@ -503,6 +514,10 @@ REX_HOOK_RAW(sub_826DF960)
   pdz::cpu::OnSwapThread();   // cpu_placement.h: the game thread's CPU-set hint (once; pdz_cpu_placement)
   pdz::latency::OnSwap(base); // latency_log.h: the frame reacting to an input change (pdz_latency_log)
   pdz::csdump::OnSwap(base);  // cutscene_dump.h: Swap count, the frame's row (pdz_cutscene_frame_dump; read-only)
+  convos29::HintFrame(base); // conversation_hint_Sun29Nov.cpp: a new run of a mission
+  convos29::TestFrame(ctx, base); // convos_Sun29Nov.cpp: test tools and the A-target log
+  restore29::OnSwap(ctx, base); // restore_small_Sun29Nov.cpp: its test tools (the lead-in sequencer runs on the Nightclub update)
+  PdzCameraRollOnSwap(ctx, base); // camera_roll_Sun29Nov.cpp: the camera roll line (pdz_camera_roll_log_Sun29Nov, off)
   OnSwap(base);
   pdz::pm4skip::OnSwap(); // pm4_skip.h: pdz_native_skip_pm4 frame counters and mode (one cvar load while off)
   pdz::census::OnSwap(base, device); // gpu_census.h: hooked call totals, periodic line (checks its own switch)

@@ -150,8 +150,8 @@ REXCVAR_DEFINE_BOOL(pdz_mouse_direct_steer, true, "Mouse",
                     "(pdz_mouse_sensitivity's degrees per count, whatever the frame rate, no stick turn cap); the "
                     "game's turret limits still apply. Off = the mouse is the right stick the turret reads "
                     "(mnk_sensitivity's scale, capped at the stick's top turn rate), as in 0.9.3. The controller is "
-                    "the same either way. The hovercraft and the jetpack keep the mouse as the right stick (the CamSpy "
-                    "and the guided rocket have their own switches). Needs pdz_mouse_look")
+                    "the same either way. The jetpack keeps the mouse as the right stick (the CamSpy, the guided "
+                    "rocket and the hovercraft have their own switches). Needs pdz_mouse_look")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_mouse_direct_camspy, true, "Mouse",
                     "Mouse aim with the CamSpy (Thu 19 Nov night): the mouse turns the CamSpy's own view directly, as "
@@ -167,6 +167,15 @@ REXCVAR_DEFINE_BOOL(pdz_mouse_direct_rocket, true, "Mouse",
                     "turrets take it. Off = the mouse is the right stick the rocket reads (slow). Only if the rocket's "
                     "view keeps its yaw / pitch in plain fields (logged when a rocket is first steered). The "
                     "controller is the game's own either way. Needs pdz_mouse_look")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_mouse_direct_hovercraft_Mon30Nov, true, "Mouse",
+                    "Mouse steering in the River hovercraft (Mon 30 Nov): the mouse turns the hovercraft's view "
+                    "directly, as Jo's view on foot (pdz_mouse_sensitivity's degrees per count, whatever the frame rate, "
+                    "no stick turn cap), the way the turrets, the CamSpy and the guided rocket take it; the hovercraft "
+                    "then follows its view as with the stick, and Rare's own pitch limits for it (-0.45 .. 1.45 rad, "
+                    "82675EF0) still apply. Mouse up = look up, as on foot; pdz_mouse_invert flips it, as on foot and "
+                    "in every steered view (the game's own Look Inversion is for the controller). Off = the mouse is "
+                    "the right stick the hovercraft reads (slow to turn). Needs pdz_mouse_look")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_fix_rocket_control_back, true, "Mouse",
                     "The guided rocket gives the mouse back the moment it explodes (Tue 24 Nov evening, default on). "
@@ -338,11 +347,18 @@ namespace pdz::mouse
     // look update (sub_822533E8 at 82253584: owner = the player who fired, view = the rocket, vtable 820C8478, look
     // state rocket +1412). Rare reads the rocket's angles after the update returns (822535E4 on), as the CamSpy's.
     constexpr uint32_t kRocketCaller = 0x82253588;
+    // Mon 30 Nov (pdz_mouse_direct_hovercraft_Mon30Nov): the hovercraft's caller of the look update (sub_82675B20 at
+    // 82675EC8: owner = the hovercraft, view = Jo at hovercraft +12, look state Jo +3676). As the turret: before it
+    // Rare turns Jo's view yaw / pitch (+5744 / +5748, plain fields) from radians into degrees through her vtable
+    // +32 / +36, after it back into radians (82675ECC..82675F54), wrapped, pitch clamped to -0.45 .. 1.45. The turn
+    // goes into Jo's own view fields, so its sign is the one she has on foot (TurnFromCounts).
+    constexpr uint32_t kHoverCaller = 0x82675ECC;
     bool DirectCaller(uint32_t caller)
     {
       return (caller == kTurretCaller && REXCVAR_GET(pdz_mouse_direct_steer)) ||
              (caller == kCamSpyCaller && REXCVAR_GET(pdz_mouse_direct_camspy)) ||
-             (caller == kRocketCaller && REXCVAR_GET(pdz_mouse_direct_rocket));
+             (caller == kRocketCaller && REXCVAR_GET(pdz_mouse_direct_rocket)) ||
+             (caller == kHoverCaller && REXCVAR_GET(pdz_mouse_direct_hovercraft_Mon30Nov));
     }
 
     // A steered view's yaw / pitch fields, from its own vtable: +24 / +28 must be 'lfs f1,D(r3); blr' and +32 / +36
@@ -651,6 +667,15 @@ namespace pdz::mouse
         REXLOG_INFO("pdz_mouse: the guided rocket takes the mouse into its own view (object {:08X}, vtable {:08X}, yaw "
                     "+{} pitch +{}): {:.4f} deg per count as Jo's view (pdz_mouse_sensitivity {:.2f}), mouse up = {}; "
                     "no stick model (pdz_mouse_direct_rocket)",
+                    object, Be32(base, object), fields.yaw, fields.pitch, REXCVAR_GET(pdz_mouse_sensitivity) * kDegreesPerCount,
+                    REXCVAR_GET(pdz_mouse_sensitivity), REXCVAR_GET(pdz_mouse_invert) ? "look down (pdz_mouse_invert)" : "look up");
+      }
+      else if (direct && caller == kHoverCaller)
+      {
+        REXLOG_INFO("pdz_mouse: the hovercraft takes the mouse into Jo's view (object {:08X}, vtable {:08X}, yaw +{} "
+                    "pitch +{}): {:.4f} deg per count as Jo's view (pdz_mouse_sensitivity {:.2f}), mouse up = {} (as on "
+                    "foot; the game's Look Inversion is the controller's); Rare's pitch clamp -0.45 .. 1.45 rad after it "
+                    "(pdz_mouse_direct_hovercraft_Mon30Nov)",
                     object, Be32(base, object), fields.yaw, fields.pitch, REXCVAR_GET(pdz_mouse_sensitivity) * kDegreesPerCount,
                     REXCVAR_GET(pdz_mouse_sensitivity), REXCVAR_GET(pdz_mouse_invert) ? "look down (pdz_mouse_invert)" : "look up");
       }
@@ -1844,7 +1869,8 @@ namespace pdz::mouse
   void AfterSteeredLook(uint8_t *base, uint32_t owner, uint32_t object, uint32_t caller, Steer steer)
   {
     const bool log = REXCVAR_GET(pdz_mouse_direct_steer_log);
-    if (steer == Steer::kNotTaken || (caller != kTurretCaller && caller != kCamSpyCaller && caller != kRocketCaller) ||
+    if (steer == Steer::kNotTaken ||
+        (caller != kTurretCaller && caller != kCamSpyCaller && caller != kRocketCaller && caller != kHoverCaller) ||
         (steer != Steer::kDirect && !log))
     {
       return;
@@ -1884,8 +1910,9 @@ namespace pdz::mouse
     if (steer == Steer::kDirect)
     {
       // (The CamSpy: Jo's degrees per count, no zoom scale of the player's: the CamSpy's view is its own.)
-      const MouseLook::SteerTurn st =
-          MouseLook::Get().ConsumeSteer(caller == kCamSpyCaller || caller == kRocketCaller ? 1.0 : ::ZoomScale(base, owner));
+      // (The hovercraft: no zoom; its owner is the hovercraft, not a player.)
+      const MouseLook::SteerTurn st = MouseLook::Get().ConsumeSteer(
+          caller == kCamSpyCaller || caller == kRocketCaller || caller == kHoverCaller ? 1.0 : ::ZoomScale(base, owner));
       if (st.turn.yaw != 0.0 || st.turn.pitch != 0.0)
       {
         ::Turn(base, object, st.turn.yaw, st.turn.pitch, false, f.yaw, f.pitch);

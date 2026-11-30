@@ -1,5 +1,6 @@
-# PDZ Restored: the release's settings file (settings/release/hardware.toml, shipped as settings\hardware.toml by
-# tools/release/stage_release.py). The settings window (PDZ Restored Settings, or hold Shift when starting) changes
+# PDZ Restored: the release's settings file (settings/release/hardware.toml, shipped as
+# settings\defaults\hardware.toml by tools/release/stage_release.py; the game copies it to settings\hardware.toml
+# at the first start and never overwrites yours). The settings window (PDZ Restored Settings, or hold Shift when starting) changes
 # only the lines in its own section at the end, plus vsync and, only when you change them there, its Graphics and
 # Gameplay tabs' lines where they are (present_effect, swap_post_effect, anisotropic_override,
 # pdz_far_lighting, pdz_far_lighting_beams, pdz_ai_cover_fixes, pdz_lab_guard_stealth, pdz_aim_still_lock,
@@ -507,7 +508,7 @@ pdz_fix_scripted_smooth_root = true
 pdz_fix_ladder_camera_smooth = true
 # Water reflections, per level.
 pdz_fix_reflection_visibility_levels = "nightclub,subway,rooftops,mansion,laboratory,river,jungle,temple,outpost,bridge,arena,multiplayer"
-# Sounds: hits on unarmoured characters, and the restored machine sounds.
+# Sounds: hits on living characters, and the restored machine sounds.
 pdz_fix_character_hit_sound = true
 pdz_snd_hardpoint_motor = true
 pdz_snd_gas_cylinder_roll = true
@@ -522,10 +523,167 @@ pdz_snd_lantern_fire_Sat28Nov = true
 pdz_snd_lantern_fire_glass_lowpass_Sat28Nov = 0.0
 pdz_snd_lantern_fire_glass_volume_Sat28Nov = 1.0
 
+# --- Outpost performance (Sat 28 Nov) ---
+# How each draw reaches the record thread (the render thread's cost per draw). Nothing drawn changes.
+# 1 = only the parts of a draw's record that changed are sent (2 = the same, checked byte for byte; 0 = as in 1.0.3).
+pdz_perf_draw_record_delta_Sat28Nov = 1
+# A draw's queue entry is written in place (false = as in 1.0.3).
+pdz_perf_draw_publish_Sat28Nov = true
+# VRR only: in a long dip a finished frame no longer waits past the next frame's arrival (false = as in 1.0.3).
+pdz_vrr_hold_limit_Sat28Nov = true
+
+# --- Dr Carroll's orders, Trinity | Infiltration (Sat 28 Nov): off in 1.0.4 ---
+# Once Dr Carroll has met Jo, Rare's 3-way prompt shows while Jo's crosshair is green on him:
+# D-pad LEFT = WAIT, UP = FOLLOW, RIGHT = LEAD ON. Jo's recorded order and his recorded reply play (false = no prompt).
+pdz_carroll_orders_prompt_Sat28Nov = false
+# What he does with the order (false = the lines play, he carries on as Rare made him).
+pdz_carroll_orders_ai_Sat28Nov = false
+# The prompt shows while Jo's crosshair is green on him, within 15 m (false = within 3 m and in view, as round 1).
+pdz_carroll_orders_crosshair_Sun29Nov = false
+# After his cower (shooting near him) he goes back to the last WAIT / FOLLOW (false = Rare's leading again).
+pdz_carroll_orders_resume_Sun29Nov = false
+
+# --- Small restorations (Sun 29 Nov): Rare's own recordings at Rare's own moments; off until listened to ---
+# Nightclub, Perfect / Dark Agent: Jo's radio report before Chandra's powerboat / smuggling-op replies.
+pdz_restore_nightclub_radio_Sun29Nov = false
+# Nightclub, Perfect / Dark Agent: the club-entrance powerboat reminder recorded for it (CHAN_49).
+pdz_restore_chan49_Sun29Nov = false
+# Rooftops: Killian's taunt B as a fourth opener (Jo's recorded answers), TAUNT_TIMEOUT when Jo doesn't answer.
+pdz_restore_killian_list_Sun29Nov = false
+# Trinity Infiltration: Clay / Virgil say their recorded blinded lines when a flashbang catches them.
+pdz_restore_brothers_blinded_Sun29Nov = false
+# Subway (else the Mansion): Chandra's recorded conversation hint before the first three-way prompt; the prompt waits for her.
+pdz_restore_conversation_hint_Sun29Nov = false
+# Subway: the robot lifter's unused recordings (engine, track squeak, handshake at the warehouse door).
+pdz_snd_robotrans_Sun29Nov = true
+# Trinity Infiltration: the scientist who asks "What is it with all this Father crap?" says his recorded comeback after the answer.
+pdz_restore_scientist_comeback_Sun29Nov = false
+# Jungle: orders for the rescued pilot (HOLD / FOLLOW with Jo's crosshair green on him), off until heard.
+pdz_pilot_orders_Sun29Nov = false
+# Jungle: after the pilot stays back at the jetpack, he takes orders again while Jo is out of it.
+pdz_pilot_choice_Sun29Nov = false
+# Outpost: Rare's TAUNT / INSULT / RIDICULE prompt after Mai Hem's taunts; Jo's recorded comebacks.
+pdz_restore_maihem_outpost_Sun29Nov = false
+# Arena: Zhang Li's five recorded taunts with Rare's prompt, Jo's answers and his reaction.
+pdz_restore_zhangli_taunts_Sun29Nov = false
+# Mansion: Mai Hem's four recorded taunts in every third of Zhang's comment slots, Jo's answers.
+pdz_restore_maihem_mansion_Sun29Nov = false
+# Trinity Infiltration: Virgil's and Clay's recorded taunts between their fight plans, Jo's answers.
+pdz_restore_brothers_taunts_Sun29Nov = false
+# Trinity Infiltration: a twin who really throws a flashbang says his recorded line for it.
+pdz_restore_brothers_flashbang_Sun29Nov = false
+# Boss taunts: TAUNT / INSULT / RIDICULE each play their own recorded answer (off = a random one of the three).
+pdz_taunt_button_lines_Sun29Nov = false
+# The Magsec's secondary shot: the unused laser ricochet on every bounce (off = the surface's ricochet).
+pdz_snd_magsec_laser_ricochet_Sun29Nov = true
+# Outpost, Trinity Escape, the Bridge: squad orders for Jonathan and the Institute troopers (COVER / FOLLOW / STORM
+# with Jo's crosshair green on one of them; Jonathan passes the order on to his men). Off until heard and played.
+pdz_squad_orders_Sun29Nov = false
+pdz_squad_orders_outpost_Sun29Nov = false
+pdz_squad_orders_escape_Sun29Nov = false
+pdz_squad_orders_bridge_Sun29Nov = false
+
+# --- Fixes (Sun 29 Nov) ---
+# Stealth: the characters a mission objective depends on (the Nightclub's audioscope enforcers and their partners,
+# anyone with one of Rare's conversation lists) are Rare's alone, outside the stealth layer (false = as in 1.0.3).
+pdz_stealth_objective_rares_Sun29Nov = true
+# Audioscope: its zoom sound starts only on a real zoom move, this much of the zoom range within a quarter of a
+# second (0 = any change, as in 1.0.3).
+pdz_snd_audioscope_zoom_min_Sun29Nov = 0.05
+# A log line if the picture is ever rolled in normal play (a report of a tilted view after a mission restart).
+pdz_camera_roll_watch_Sun29Nov = false
+# Rare's camera shake and rotation kick are ended at every level start and mission restart (false = as in 1.0.3).
+pdz_fix_camera_kick_reset_Sun29Nov = true
+
+# --- Mon 30 Nov ---
+# Jo stops when the stick is let go: above 30 fps she kept creeping about 1 cm/s the way she last moved (false = as before).
+pdz_fix_move_stop_Mon30Nov = true
+# Rare's three-way conversations keep the music down until they end: the end of a radio line during one no longer brings
+# the music back up over the rest of the talk (false = as before).
+pdz_fix_conversation_duck_hold_Mon30Nov = true
+# The Magsec's secondary shot (with pdz_snd_magsec_laser_ricochet_Sun29Nov): each bounce's sound starts when the visible
+# shot gets there (false = all at once); at most this many bounce sounds a shot (0 = every bounce); the shot's speed for
+# the timing in m/s (0 = the speed of Rare's own tracer).
+pdz_snd_magsec_ricochet_timed_Mon30Nov = true
+pdz_snd_magsec_ricochet_max_Mon30Nov = 0
+# At least this many milliseconds between one bounce sound of a shot and the next (0 = the shot's own timing only).
+pdz_snd_magsec_ricochet_gap_ms_Mon30Nov = 0.0
+pdz_snd_magsec_ricochet_speed_mps_Mon30Nov = 0.0
+# Ultrawide: "auto" = in play the view is widened to fill a window wider than 16:9, "off" = always 16:9 with bars at the
+# sides, or an aspect to force ("21:9", "32:9", "2.39"; on a 16:9 screen this shows the wide picture with bars above and
+# below). Menus, loading screens and cutscenes stay 16:9. The display mode is never changed.
+pdz_ultrawide_Mon30Nov = "off"
+# Ultrawide: the HUD keeps its shape in the middle ("centre") or is stretched over the whole width ("stretch").
+pdz_ultrawide_hud_Mon30Nov = "centre"
+# Ultrawide: cutscenes wide too (false = 16:9, as they were composed).
+pdz_ultrawide_cutscenes_Mon30Nov = false
+
+# --- 1.0.4: fixes proven on Mon 30 Nov ---
+# Small compressed textures (2x2 and other sizes that are not a multiple of 4) on graphics cards without D3D12's
+# "unaligned block-compressed textures": decoded so they are made (they were missing: the Nightclub sea, Datacore's doors).
+pdz_native_bc_unaligned_decode_Mon30Nov = true
+# The game's vblanks come at the game's rate whatever vsync says (vsync off made the game run several times too fast).
+guest_vblank_paced_Mon30Nov = true
+# River's hovercraft: the mouse steers it directly, as Jo's view on foot (mouse up = look up; pdz_mouse_invert flips it).
+pdz_mouse_direct_hovercraft_Mon30Nov = true
+# The Magsec secondary's homing turn after a bounce never picks the shooter (plain bounces still can).
+pdz_fix_magsec_homing_shooter_Mon30Nov = true
+# Every bullet hit on a living character sounds like flesh, armoured or not, as on the 360.
+pdz_fix_character_hit_flesh_only_Mon30Nov = true
+
+# --- Sound levels matched to Rare's (Sun 29 Nov) ---
+# The sounds we add, played at the level of Rare's own sounds of the same family. Off until listened to.
+pdz_snd_level_match_Sun29Nov = false
+# One line per sound: its gain in dB as heard, used only while the switch above is on (0 = the cue's own level).
+pdz_snd_level_guns_fbang_throwover_db_Sun29Nov = 3.1
+pdz_snd_level_guns_frag_grenade_lower_db_Sun29Nov = 10.9
+pdz_snd_level_guns_frag_grenade_throwunder_db_Sun29Nov = 6.0
+pdz_snd_level_guns_snipe_idlestretch_rattle_db_Sun29Nov = 9.6
+pdz_snd_level_guns_snipe_idletweek_clicks_db_Sun29Nov = 7.0
+pdz_snd_level_guns_snipe_idletweek_rattle1_db_Sun29Nov = 8.0
+pdz_snd_level_guns_snipe_idletweek_rattle2_db_Sun29Nov = 7.8
+pdz_snd_level_guns_snipe_lower_rattle_db_Sun29Nov = 7.6
+pdz_snd_level_guns_snipe_raisefast_rattle1_db_Sun29Nov = 8.2
+pdz_snd_level_guns_snipe_raisefast_rattle2_db_Sun29Nov = 9.8
+pdz_snd_level_guns_torch_off_db_Sun29Nov = 7.4
+pdz_snd_level_guns_torch_on_db_Sun29Nov = 7.6
+pdz_snd_level_airvent_grate_fall_db_Sun29Nov = -2.7
+pdz_snd_level_audioscope_zoom_db_Sun29Nov = -2.1
+pdz_snd_level_camspy_rotate_stop_db_Sun29Nov = 0.0
+pdz_snd_level_can_bounce_hard_db_Sun29Nov = 4.3
+pdz_snd_level_crate_hit_metal_db_Sun29Nov = -1.8
+pdz_snd_level_crate_wood_fall_db_Sun29Nov = 0.0
+pdz_snd_level_door_locked_db_Sun29Nov = 7.7
+pdz_snd_level_door_wood_thud_db_Sun29Nov = 6.1
+pdz_snd_level_electrical_explosion_db_Sun29Nov = -3.4
+pdz_snd_level_gas_cylinder_roll_db_Sun29Nov = 0.0
+pdz_snd_level_glass_container_door_db_Sun29Nov = 0.0
+pdz_snd_level_hardpoint_motor_db_Sun29Nov = 8.1
+pdz_snd_level_laptop_comp_idle_db_Sun29Nov = 6.8
+pdz_snd_level_lifecard_updated_db_Sun29Nov = -1.3
+pdz_snd_level_light_metal_fall_db_Sun29Nov = 4.1
+pdz_snd_level_melon_bounce_db_Sun29Nov = 4.5
+pdz_snd_level_metal_bounce_db_Sun29Nov = 0.0
+pdz_snd_level_monitor_fall_db_Sun29Nov = 6.8
+pdz_snd_level_monitor_smash_db_Sun29Nov = 0.0
+pdz_snd_level_oildrum_bounce_db_Sun29Nov = -3.1
+pdz_snd_level_pigeon_flaps_db_Sun29Nov = 0.0
+pdz_snd_level_pot_bounce_hard_db_Sun29Nov = 3.8
+pdz_snd_level_seccamera_fall_db_Sun29Nov = 5.6
+pdz_snd_level_seccamera_smash_db_Sun29Nov = 0.0
+pdz_snd_level_sparking_db_Sun29Nov = -1.6
+pdz_snd_level_spark_small_db_Sun29Nov = 0.0
+pdz_snd_level_table_tip_db_Sun29Nov = 0.0
+pdz_snd_level_typing_lp_db_Sun29Nov = 9.5
+pdz_snd_level_valve_turn_db_Sun29Nov = -3.4
+pdz_snd_level_weapon_chest_close_db_Sun29Nov = 5.5
+pdz_snd_level_weapon_chest_open_db_Sun29Nov = 6.6
+
 # --- 1.0.3.1 (Sun 29 Nov) ---
 # Audioscope with the mouse: while it is out the wheel zooms its overlay (Rare's six stops; the zoom stays until
 # the wheel zooms out) and never selects a weapon, which put the scope away; Q still does (false = as in 1.0.3).
 pdz_mouse_scope_wheel_Sun29Nov = true
+
 # The original's sound mix (as on the Xbox 360).
 pdz_snd_wall_cut = false
 pdz_snd_group_ranges = false

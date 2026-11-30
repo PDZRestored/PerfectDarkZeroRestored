@@ -668,6 +668,18 @@ namespace unwired_sounds
 {
   uint32_t CueName(PPCContext &ctx, uint8_t *base, uint32_t name); // unwired_sounds_Tue17Nov.cpp
 }
+namespace restore29
+{
+  uint32_t CueName(PPCContext &ctx, uint8_t *base, uint32_t name); // restore_small_Sun29Nov.cpp
+}
+namespace pdz::maihem
+{
+  void CueName(const uint8_t *base, uint32_t name); // maihem_outpost_Sun29Nov.cpp (notes her taunts; no change)
+}
+namespace convos29
+{
+  void CueName(const uint8_t *base, uint32_t name, uint32_t lr); // convos_Sun29Nov.cpp (log only)
+}
 namespace pdz::soundmissing
 {
   // sound_missing_log_Tue17Nov.cpp: the 'pdz_sound: MISSING' line (only called when a lookup found nothing)
@@ -692,6 +704,9 @@ REX_HOOK_RAW(sub_82202D20)
   ctx.r4.u64 = pdz::artefact::CueName(ctx, base, ctx.r4.u32); // Wed 25 Nov: Artefact Control's lines
   ctx.r4.u64 = mp_announcer::CueName(ctx, base, ctx.r4.u32);
   ctx.r4.u64 = PdzProtectionCueName(base, ctx.r4.u32);
+  ctx.r4.u64 = restore29::CueName(ctx, base, ctx.r4.u32); // Sun 29 Nov: small restorations (Nightclub radio, ...)
+  pdz::maihem::CueName(base, ctx.r4.u32);                   // Sun 29 Nov: Mai Hem's Outpost taunts (the comeback prompt)
+  convos29::CueName(base, ctx.r4.u32, asked_from);          // Sun 29 Nov night: the mechanic / Father lines (log only)
   if (Log())
   {
     // Log 147 / 150: Sabotage isn't a cut scenario match, so its plant cues
@@ -1403,12 +1418,30 @@ REX_HOOK_RAW(sub_82539AA0)
 // 82436C10 (the room's teleporter: the team's spawn pads, group colour + 1).
 
 REX_EXTERN(__imp__sub_825AD148);
+REXCVAR_DEFINE_BOOL(pdz_test_move_log_Mon30Nov, false, "Testing",
+                    "TESTING TOOL (Mon 30 Nov): a log line for every use of Rare's move / warp routines on player 1, "
+                    "with the caller's address and the place (who puts Jo back after a pdz_test_warp)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REX_EXTERN(__imp__sub_82539DE8);
 
 namespace
 {
   void LogMove(const uint8_t *base, const char *what, uint32_t character, uint32_t lr, uint32_t pos)
   {
+    // Mon 30 Nov (testing): who moves player 1 (the Trinity warp that was undone within 0.1 s).
+    if (REXCVAR_GET(pdz_test_move_log_Mon30Nov) && IsGuestPointer(character) && character == Load32(base, 0x82E3C3E4))
+    {
+      if (IsGuestPointer(pos))
+      {
+        REXLOG_INFO("pdz_test_move: Rare's {} of player 1 {:08X}, called from {:08X}, to ({:.0f} {:.0f} {:.0f}); she was at ({:.0f} {:.0f} {:.0f})",
+                    what, character, lr, LoadFloat(base, pos), LoadFloat(base, pos + 4), LoadFloat(base, pos + 8),
+                    LoadFloat(base, character + 48), LoadFloat(base, character + 52), LoadFloat(base, character + 56));
+      }
+      else
+      {
+        REXLOG_INFO("pdz_test_move: Rare's {} of player 1 {:08X}, called from {:08X} (r4 {:08X})", what, character, lr, pos);
+      }
+    }
     if (!PlantTheFlagRunning() || !Log())
     {
       return;
@@ -23464,8 +23497,16 @@ REXCVAR_DEFINE_BOOL(pdz_level_speech_log, false, "Debug",
                     "the 'busy' flags of the Rooftops script's companion (script +0x700)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+namespace restore29
+{
+  bool QueueAdjust(PPCContext &ctx); // restore_small_Sun29Nov.cpp (Sun 29 Nov: Nightclub radio lead-ins)
+}
 REX_HOOK_RAW(sub_822014B8)
 {
+  if (restore29::QueueAdjust(ctx))
+  {
+    return; // held back: the lead-in sequencer queues it after Jo's line
+  }
   if (REXCVAR_GET(pdz_level_speech_log) && IsGuestPointer(ctx.r3.u32))
   {
     const char *text = reinterpret_cast<const char *>(base + ctx.r3.u32);

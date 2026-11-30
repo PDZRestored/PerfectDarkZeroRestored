@@ -245,6 +245,13 @@ REXCVAR_DEFINE_BOOL(pdz_snd_audioscope_trace, false, "Testing",
                     "+1356, scanning +1408, zoom +1704) and every zoom sound start / stop with the number of zoom "
                     "sounds alive")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_snd_audioscope_zoom_min_Sun29Nov, 0.05, "Gameplay",
+                      "pdz_snd_audioscope_zoom (Sun 29 Nov): the zoom sound starts (or restarts at a turn) only on a "
+                      "real zoom move: the zoom fraction must travel at least this much within a quarter of a second "
+                      "(0.05 = a quarter of one of the scope's six stops, which are 0.2 apart). The small automatic "
+                      "changes while the scope holds a target no longer start it. 0 = as in 1.0.3 (any change)")
+    .range(0.0, 0.5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_DOUBLE(pdz_snd_audioscope_zoom_press_gap_s, 0.06, "Gameplay",
                       "pdz_snd_audioscope_zoom_restart: a zoom that moves again after standing still this long (seconds) "
                       "is a new press")
@@ -1045,6 +1052,10 @@ namespace
   uint64_t g_scope_n = 0, g_scope_stops = 0;
   int g_scope_dir = 0; // (Fri 20 Nov night: the last zoom change's direction, 1 in / -1 out)
 }
+namespace pdz::scope29
+{
+  void AfterUpdate(const uint8_t *base, uint32_t scope); // audioscope_fixes_Sun29Nov.cpp (the target log)
+}
 REX_HOOK_RAW(sub_825C3D48)
 {
   const uint32_t scope = ctx.r3.u32;
@@ -1068,7 +1079,40 @@ REX_HOOK_RAW(sub_825C3D48)
   const auto now = std::chrono::steady_clock::now();
   g_scope_ran = now;
   const float zoom_after = LoadF(base, scope + 1704);
-  const bool moving = std::fabs(zoom_after - zoom_before) > 0.0005f;
+  bool moving = std::fabs(zoom_after - zoom_before) > 0.0005f;
+  if (moving)
+  {
+    // Sun 29 Nov (pdz_snd_audioscope_zoom_min_Sun29Nov; log 109: starts at "1.00 -> 1.00" and "0.87 -> 0.87"): only a
+    // real zoom move starts the sound or turns it. The zoom's travel is measured from a pivot (where it started to go
+    // this way); travel that does not reach the minimum within 0.25 s is the scope's own small adjustment while it
+    // holds a target, and the pivot starts again. A sound already playing for a move in this direction stays alive.
+    static float pivot = 0.0f;
+    static int pivot_dir = 0;
+    static std::chrono::steady_clock::time_point pivot_at{};
+    const float min_move = float(REXCVAR_GET(pdz_snd_audioscope_zoom_min_Sun29Nov));
+    const int way = zoom_after > zoom_before ? 1 : -1;
+    if (way != pivot_dir || now - pivot_at > std::chrono::milliseconds(250))
+    {
+      pivot = zoom_before;
+      pivot_dir = way;
+      pivot_at = now;
+    }
+    if (min_move > 0.0f && std::fabs(zoom_after - pivot) < min_move)
+    {
+      if (g_scope_action && way == g_scope_dir)
+      {
+        g_scope_moved = now; // (the tail of a real move)
+        return;
+      }
+      if (REXCVAR_GET(pdz_snd_audioscope_trace))
+      {
+        REXLOG_INFO("pdz_snd_audioscope_trace: zoom {:.3f} -> {:.3f}: {:.3f} from where it set off, under the minimum {:.2f}: "
+                    "not a zoom move, no sound",
+                    zoom_before, zoom_after, std::fabs(zoom_after - pivot), min_move);
+      }
+      moving = false;
+    }
+  }
   if (moving)
   {
     // (Fri 20 Nov night, log 032 22:28: rapid presses gave one long sound: the zoom never stood still for 0.12 s, so
@@ -1179,6 +1223,7 @@ REX_HOOK_RAW(sub_825C1BC0)
     }
   }
   __imp__sub_825C1BC0(ctx, base);
+  pdz::scope29::AfterUpdate(base, scope); // (Sun 29 Nov: pdz_audioscope_target_log_Sun29Nov, off: one load)
   if (!REXCVAR_GET(pdz_snd_audioscope_trace) || !Guest(scope))
   {
     return;
@@ -1507,7 +1552,7 @@ namespace
 // (+332) gets the measured trim pdz_snd_trim_bullet_water (pdz::snd::Trimmed), as our own restored sounds' starts do.
 namespace pdz::snd
 {
-  float Trimmed(const char *cue, float volume); // restored_voice_Wed18Nov.cpp
+  float Trimmed(const char *cue, float volume, bool placed); // restored_voice_Wed18Nov.cpp
 }
 namespace pdz::water
 {
@@ -1518,7 +1563,7 @@ namespace pdz::water
       return;
     }
     const float was = LoadF(base, sound + 332);
-    const float now = pdz::snd::Trimmed("GUNS_BULLETHIT_WATER", std::isfinite(was) && was > 0.0f ? was : 1.0f);
+    const float now = pdz::snd::Trimmed("GUNS_BULLETHIT_WATER", std::isfinite(was) && was > 0.0f ? was : 1.0f, true);
     Store32(base, sound + 332, std::bit_cast<uint32_t>(now));
     static int said = 0;
     if (said < 5)
@@ -1528,6 +1573,11 @@ namespace pdz::water
                   said);
     }
   }
+}
+namespace pdz::magsec
+{
+  int OnImpact(uint32_t caller);                   // magsec_ricochet_Sun29Nov.cpp
+  bool Ricochet(PPCContext &ctx, uint8_t *base);
 }
 REX_EXTERN(__imp__sub_821FFDE0); // the impact routine's hit sound (r3 surface, r4 &place): the surface record +140 cue
 REX_EXTERN(__imp__sub_821FFE60); // ... and its ricochet sound (record +144)
@@ -1576,6 +1626,10 @@ REX_HOOK_RAW(sub_821FFE60)
   if ((t_mute_bottom || t_char_mute) && uint32_t(ctx.lr) == 0x8223F774u)
   {
     return; // (pdz_snd_water_mute_bottom: ... and no ricochet)
+  }
+  if (uint32_t(ctx.lr) == 0x8223F774u && pdz::magsec::Ricochet(ctx, base))
+  {
+    return; // Sun 29 Nov night: a Magsec secondary shot's impact: Rare's unused laser ricochet, every time
   }
   if (t_wood_surface && uint32_t(ctx.lr) == 0x8223F774u)
   {
@@ -1628,6 +1682,7 @@ REX_HOOK_RAW(sub_8223F6B8)
 {
   const uint32_t object = ctx.r4.u32, surface = ctx.r6.u32, where = ctx.r7.u32;
   pdz::lantern::OnBulletHit(ctx, base, object, surface, where); // Sat 28 Nov: a lantern's glass shot out
+  pdz::magsec::OnImpact(uint32_t(ctx.lr)); // Sun 29 Nov night: counted inside a Magsec secondary (bouncing) shot
   uint32_t hit_prev = 0;
   if (REXCVAR_GET(pdz_snd_hit_log)) // Thu 26 Nov: the per-hit log (log only)
   {

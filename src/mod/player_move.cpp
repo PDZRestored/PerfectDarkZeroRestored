@@ -97,6 +97,13 @@ REXCVAR_DEFINE_BOOL(pdz_ladder_log, false, "Diagnostics",
                     "dismount view turn. No behaviour change")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_BOOL(pdz_move_drift_log_Mon30Nov, false, "Diagnostics",
+                    "Log player 1's mover while the stick is let go: every frame in which her speed input is under "
+                    "60 cm/s and she still moves or the input is not zero (300 lines per stop), and once a second the "
+                    "distance her feet moved in that second with the speed input. For the slow drift after a move. No "
+                    "behaviour change")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REXCVAR_DEFINE_INT32(pdz_step_marker, 0, "Diagnostics",
                      "Testing: a number written into the step log when it changes (input scripts label attempts)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -573,6 +580,59 @@ REX_HOOK_RAW(sub_82697088)
   }
   MoverState *m = MoverFor(character);
   ++m->updates;
+  // Mon 30 Nov: the drift log (declared first: logs after the update, on every way out).
+  struct DriftLog
+  {
+    const uint8_t *base;
+    uint32_t mover;
+    float dt;
+    bool on;
+    V3 before;
+    DriftLog(const uint8_t *b, uint32_t mv, float d)
+        : base(b), mover(mv), dt(d), on(REXCVAR_GET(pdz_move_drift_log_Mon30Nov))
+    {
+      if (on)
+      {
+        before = LoadV(base, mover + kMoverPosition);
+      }
+    }
+    ~DriftLog()
+    {
+      if (!on)
+      {
+        return;
+      }
+      static int episode_lines = 0;
+      static double second_s = 0.0, second_cm = 0.0, second_x = 0.0, second_z = 0.0;
+      static int second_frames = 0;
+      const V3 after = LoadV(base, mover + kMoverPosition);
+      const float vx = LoadF(base, mover + 372), vy = LoadF(base, mover + 376), vz = LoadF(base, mover + 380);
+      const float sx = LoadF(base, mover + 328), sz = LoadF(base, mover + 336);
+      const double dx = double(after.x) - before.x, dz = double(after.z) - before.z;
+      const float vin = std::hypot(vx, vz);
+      if (vin >= 60.0f)
+      {
+        episode_lines = 0;
+      }
+      else if ((dx != 0.0 || dz != 0.0 || vx != 0.0f || vz != 0.0f) && episode_lines < 300)
+      {
+        ++episode_lines;
+        REXLOG_INFO("pdz_move_drift: frame dt {:.5f} | speed input ({:+.5f}, {:+.5f}, {:+.5f}) cm/s, used {} (state "
+                    "{:+.5f}, {:+.5f}) | feet moved ({:+.5f}, {:+.5f}) cm = {:.4f} cm/s | pos ({:.4f}, {:.4f}, {:.4f})",
+                    dt, vx, vy, vz, int(base[mover + 620]), sx, sz, dx, dz, dt > 0.0f ? std::hypot(dx, dz) / dt : 0.0,
+                    after.x, after.y, after.z);
+      }
+      second_s += dt, second_cm += std::hypot(dx, dz), second_x += dx, second_z += dz, ++second_frames;
+      if (second_s >= 1.0)
+      {
+        REXLOG_INFO("pdz_move_drift: last {:.2f} s ({} frames): feet moved {:.4f} cm in all, net ({:+.4f}, {:+.4f}) = "
+                    "{:.4f} m/s | speed input now ({:+.5f}, {:+.5f}) cm/s",
+                    second_s, second_frames, second_cm, second_x, second_z,
+                    std::hypot(second_x, second_z) / 100.0 / second_s, vx, vz);
+        second_s = second_cm = second_x = second_z = 0.0, second_frames = 0;
+      }
+    }
+  } drift_log(base, mover, float(ctx.f1.f64));
   if (!REXCVAR_GET(pdz_step_log))
   {
     t_frame = Frame{};

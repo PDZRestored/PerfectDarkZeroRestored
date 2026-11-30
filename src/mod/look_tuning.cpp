@@ -39,6 +39,27 @@
 #include <rex/logging.h>
 
 #include "../game_cvars.h"
+#include <rex/cvar.h>
+#include <chrono>
+
+// Sun 29 Nov polish: the left stick (movement). Its path: SDL -> the SDK pad driver (rex::input; its own
+// left_stick_deadzone_percentage is 0 = off unless set) -> the guest's XInput state -> Rare's pad filter sub_822733D0
+// slot 0 (pad 0's left stick; this hook): per axis, a learned centre (the average of raw samples within +-6000 of zero,
+// 3600 samples, then rolling) and a dead zone around it, 5000 / 32767 (0.153) on a quiet stick, 7000 (0.214) when the
+// jitter it measures is high, rescaled from the dead zone's edge (a CROSS, not round). Nothing of ours changes slot 0
+// except the mouse while it steers the CamSpy / a turret / a vehicle in a layout that puts it there. pdz_stick_deadzone
+// is read nowhere (only shown in F4's text): it touches neither stick.
+REXCVAR_DEFINE_BOOL(pdz_move_stick_log_Sun29Nov, false, "Debug",
+                    "Left stick (movement), Sun 29 Nov: once a second while the stick is within 30% of its centre, the "
+                    "raw stick, Rare's learned centre and dead zone, what Rare's filter passes on and Jo's speed; and a "
+                    "line whenever Jo moves with no stick input")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_move_deadzone_Sun29Nov, -1.0, "Gameplay",
+                      "Left stick (movement), Sun 29 Nov: a round dead zone as a fraction of the stick's travel, around "
+                      "Rare's learned centre, the push rescaled from its edge (small pushes still work). -1 = Rare's own "
+                      "(per axis, 0.153 on a quiet stick, 0.214 on a jittery one)")
+    .range(-1.0, 0.6)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 #include "game_fixes.h"
 #include "mnk_layout.h"
 #include "mouse_look.h"
@@ -839,6 +860,11 @@ REX_HOOK_RAW(sub_825AC978)
   }
 }
 
+namespace pdz::movestop
+{
+  bool Feet(float *x, float *z, uint32_t *moves); // move_stop_Mon30Nov.cpp: player 1's feet after her last move
+}
+
 // sub_822733D0 [8226BE48](slot, &x, &y): one stick through the pad filter, in
 // place (-32767..32767 per axis). pdz_look_radial, right sticks (slots 4-7):
 // the filter's quiet-stick deadzone becomes the round one (jitter zeroed so
@@ -847,12 +873,116 @@ REX_HOOK_RAW(sub_825AC978)
 // full deflection in every direction, and each axis pre-shaped by 1 / e so
 // the look code's per-axis |v| ^ e curve comes out as magnitude ^ e along the
 // stick's own direction (diagonals as fast as straight).
+namespace
+{
+  // Sun 29 Nov polish: pad 0's left stick after Rare's filter: the optional round dead zone, and the log.
+  void MoveStick(uint8_t *base, uint32_t x_address, uint32_t y_address, int32_t raw_x, int32_t raw_y, bool mouse_steers)
+  {
+    const uint32_t pad = kPadFilterState; // slot 0
+    const float cx = LoadBeFloat(base, pad), cy = LoadBeFloat(base, pad + 4);
+    const float dzx = LoadBeFloat(base, pad + kPadDeadzoneInUse), dzy = LoadBeFloat(base, pad + kPadDeadzoneInUse + 4);
+    const int32_t rare_x = int32_t(LoadBe32(base, x_address)), rare_y = int32_t(LoadBe32(base, y_address));
+    const double want = REXCVAR_GET(pdz_move_deadzone_Sun29Nov);
+    int32_t out_x = rare_x, out_y = rare_y;
+    if (want >= 0.0 && !mouse_steers && LoadBe32(base, pad + kPadConnected))
+    {
+      // Round, around Rare's learned centre, each side scaled to its own rim, the push rescaled from the edge.
+      const float dx = ToRimUnits(float(raw_x) - cx, cx), dy = ToRimUnits(float(raw_y) - cy, cy);
+      const float length = std::hypot(dx, dy), dead = float(want) * 32767.0f;
+      out_x = out_y = 0;
+      if (length > dead && length > 0.0f)
+      {
+        const float magnitude = std::min(1.0f, (length - dead) / (32767.0f - dead));
+        out_x = int32_t(std::lround(dx / length * magnitude * 32767.0f));
+        out_y = int32_t(std::lround(dy / length * magnitude * 32767.0f));
+      }
+      StoreBe32(base, x_address, uint32_t(out_x));
+      StoreBe32(base, y_address, uint32_t(out_y));
+    }
+    if (!REXCVAR_GET(pdz_move_stick_log_Sun29Nov))
+    {
+      return;
+    }
+    // Jo's horizontal speed from her position between log samples.
+    static int64_t last_ns = 0, moving_ns = 0;
+    static float last_px = 0.0f, last_pz = 0.0f;
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Mon 30 Nov: when the stick was last pushed (the speed below is an average between two samples: a sample taken
+    // just after the stick was let go still holds the end of the push and her stop).
+    static int64_t last_push_ns = 0;
+    if (out_x != 0 || out_y != 0)
+    {
+      last_push_ns = now;
+    }
+    const uint32_t jo = LoadBe32(base, 0x82E3C3E4);
+    if (jo < 0x10000u || jo >= 0xF0000000u)
+    {
+      return;
+    }
+    // Mon 30 Nov: her FEET (the mover's position after her last move), not the eye position at +48: the eye sways
+    // 1-2 cm/s with her idle breathing, which read as "Jo 0.01 m/s" while she stood still.
+    float px = LoadBeFloat(base, jo + 48), pz = LoadBeFloat(base, jo + 56);
+    {
+      static uint32_t last_moves = 0;
+      float fx, fz;
+      uint32_t moves;
+      static bool last_feet = false;
+      const bool feet = pdz::movestop::Feet(&fx, &fz, &moves) && moves != last_moves;
+      if (feet)
+      {
+        px = fx, pz = fz;
+      }
+      last_moves = moves;
+      if (feet != last_feet)
+      {
+        last_feet = feet;
+        last_ns = 0; // the other position from here on: no speed across the change
+      }
+    }
+    const double dt = double(now - last_ns) * 1e-9;
+    if (last_ns == 0 || dt > 2.0)
+    {
+      last_ns = now, last_px = px, last_pz = pz;
+      return;
+    }
+    if (dt < 0.25)
+    {
+      return;
+    }
+    const double speed = std::hypot(double(px - last_px), double(pz - last_pz)) / 100.0 / dt; // m/s
+    last_ns = now, last_px = px, last_pz = pz;
+    const double off = std::hypot(double(raw_x) - cx, double(raw_y) - cy) / 32767.0;
+    const bool idle = out_x == 0 && out_y == 0;
+    // (only when the stick has been let go since a second before the measured stretch began: her stop takes that long)
+    if (idle && speed > 0.15 && now - moving_ns > 1'000'000'000LL && double(now - last_push_ns) * 1e-9 > dt + 1.0)
+    {
+      moving_ns = now;
+      REXLOG_INFO("pdz_move_stick: Jo moves at {:.2f} m/s with NO stick input passed on{} (raw {:+d} {:+d}, Rare's centre {:+.0f} "
+                  "{:+.0f}, dead zone {:.0f} / {:.0f})",
+                  speed, speed > 12.0 ? " (too fast for walking: a teleport, a vehicle or a fall)" : "", raw_x, raw_y, cx, cy, dzx, dzy);
+    }
+    static int64_t line_ns = 0;
+    if (off < 0.30 && now - line_ns > 1'000'000'000LL)
+    {
+      line_ns = now;
+      REXLOG_INFO("pdz_move_stick: raw {:+d} {:+d} ({:.3f} of travel from Rare's centre {:+.0f} {:+.0f}); Rare's dead zone {:.0f} / "
+                  "{:.0f} (per axis); Rare's filter passes {:+d} {:+d}{}; Jo {:.2f} m/s",
+                  raw_x, raw_y, off, cx, cy, dzx, dzy, rare_x, rare_y,
+                  want >= 0.0 ? fmt::format(", ours (round {:.3f}) {:+d} {:+d}", want, out_x, out_y) : std::string(), speed);
+    }
+  }
+} // namespace
+
 REX_HOOK_RAW(sub_822733D0)
 {
   const uint32_t slot = ctx.r3.u32;
   const uint32_t x_address = ctx.r4.u32;
   const uint32_t y_address = ctx.r5.u32;
   const bool right = slot >= 4 && slot < 8;
+  // Sun 29 Nov polish: pad 0's left stick as it arrives (before the mouse or Rare's filter touch it).
+  const bool move0 = slot == 0 && (REXCVAR_GET(pdz_move_stick_log_Sun29Nov) || REXCVAR_GET(pdz_move_deadzone_Sun29Nov) >= 0.0);
+  const int32_t move_raw_x = move0 ? int32_t(LoadBe32(base, x_address)) : 0;
+  const int32_t move_raw_y = move0 ? int32_t(LoadBe32(base, y_address)) : 0;
   // pdz_mouse_steer_log: pad 0's right stick in and out (declared first: logs after everything below, on every way out).
   struct StickLog
   {
@@ -994,6 +1124,10 @@ REX_HOOK_RAW(sub_822733D0)
     }
   }
   __imp__sub_822733D0(ctx, base);
+  if (move0)
+  {
+    MoveStick(base, x_address, y_address, move_raw_x, move_raw_y, g_steer_taken && (g_steer_route.x_left || g_steer_route.y_left));
+  }
   if (capture)
   {
     PadSample &p = g_pad_sample[slot - 4];

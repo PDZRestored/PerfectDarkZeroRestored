@@ -48,8 +48,22 @@ REXCVAR_DEFINE_BOOL(pdz_fix_character_hit_sound, true, "Gameplay",
                     "(the game's own flesh hit, as on a corpse) instead of a bullet hitting concrete. Hits on a "
                     "character still wearing armour keep the game's hard sound. Needs pdz_restored_sounds")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// Mon 30 Nov evening: on the 360 a shot guard sounds like flesh (seen in testing: the Nightclub docks guard, armoured), so the
+// hard hit kept for armour above is ours, not Rare's. Where the surface comes from: Rare's hit report 8223F2A0 copies
+// it from word +28 of the model's hit-sphere entry (32 bytes: +8 body part, +12 centre, +24 radius, +28 surface; table
+// [[hit geometry]+0]+32 / +36), and that word was 0 in every character hit logged. Why it is 0 in ours was not found
+// within the hour, so every hit on a living character is flesh only.
+REXCVAR_DEFINE_BOOL(pdz_fix_character_hit_flesh_only_Mon30Nov, true, "Gameplay",
+                    "Restored sound (Mon 30 Nov evening): a bullet hit on ANY living character sounds like flesh, armoured "
+                    "or not, as on the 360 (the Nightclub docks guard). Off = an armoured character keeps the hard hit "
+                    "(pdz_fix_character_hit_sound's armour exception)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DECLARE(bool, pdz_restored_sounds);
 
+namespace pdz::magsec
+{
+  int Impact(); // magsec_ricochet_Sun29Nov.cpp: this impact's number inside a Magsec secondary shot, 0 outside one
+}
 namespace pdz::walls
 {
   int Count(PPCContext &ctx, uint8_t *base, const float src[3], const float ears[3], int *straight_out, int *storeys_out);
@@ -191,11 +205,12 @@ namespace pdz::hitsnd
         rec += fmt::format(" +{}={:X}", o, Load32(base, record + o));
     }
     REXLOG_INFO("pdz_snd_hit: #{} t {:.0f} shooter {:08X}{} hit {} | record +56 = {:08X} ({}) | surface {} (impact {}, ricochet {}) | "
-                "caller {:08X} | at ({:.0f} {:.0f} {:.0f}), {:.1f} m from the listener, walls {} (our cut x{:.2f}){}",
+                "caller {:08X} | at ({:.0f} {:.0f} {:.0f}), {:.1f} m from the listener, walls {} (our cut x{:.2f}){}{}",
                 id, NowMs(), shooter, shooter && shooter == jo ? " (Jo)" : "", what, value, int32_t(value), surface,
                 Ok(base, surface_record, 148) ? Text(base, Load32(base, surface_record + 140)) : std::string("?"),
                 Ok(base, surface_record, 148) ? Text(base, Load32(base, surface_record + 144)) : std::string("?"), caller, at[0],
-                at[1], at[2], dist, walls, walls >= 0 ? pdz::walls::Factor(walls) : 1.0f, rec);
+                at[1], at[2], dist, walls, walls >= 0 ? pdz::walls::Factor(walls) : 1.0f, rec,
+                pdz::magsec::Impact() ? fmt::format(" | Magsec secondary, impact {}", pdz::magsec::Impact()) : std::string());
     return prev;
   }
   void End(uint32_t prev) { t_hit = prev; }
@@ -227,10 +242,12 @@ namespace pdz::hitsnd
       }
     }
     const int pieces = ArmourPieces(base, ch);
-    const bool armoured = armour > 0.0f && (pieces > 0 || cls == 2);
+    const bool armoured = armour > 0.0f && (pieces > 0 || cls == 2) && !REXCVAR_GET(pdz_fix_character_hit_flesh_only_Mon30Nov);
     if (REXCVAR_GET(pdz_snd_hit_log) && Room())
       REXLOG_INFO("pdz_fix_character_hit_sound: #{} the {} {:08X}: armour {:.2f}, armour pieces {}: {}", t_hit, ClassName(cls), ch,
-                  armour, pieces, armoured ? "the game's hard hit kept (armour)" : "stone impact and ricochet left out (flesh only, as on a corpse)");
+                  armour, pieces, armoured ? "the game's hard hit kept (armour)"
+                                  : armour > 0.0f && pieces > 0 ? "armoured, but flesh only (pdz_fix_character_hit_flesh_only_Mon30Nov)"
+                                                                : "stone impact and ricochet left out (flesh only, as on a corpse)");
     return !armoured;
   }
 

@@ -803,8 +803,11 @@ namespace
       else
       {
         ++flat_n;
-        flat += fmt::format("{}{} [kind {}] xact {}", flat.empty() ? "" : "; ",
-                            m.name.rfind("XACT_SOUNDBANK_", 0) == 0 ? m.name.substr(15) : m.name, m.kind, F(m.xact));
+        // (Sun 29 Nov: the unplaced sound's group, its loudness +332 and send too: Jo's and the radio's lines are unplaced)
+        flat += fmt::format("{}{} [kind {}] xact {} (voice {} x category {}), group {:08X}, loudness {}, send {}{}",
+                            flat.empty() ? "" : "; ", m.name.rfind("XACT_SOUNDBANK_", 0) == 0 ? m.name.substr(15) : m.name,
+                            m.kind, F(m.xact), F(m.voice_vol), F(m.voice_cat), m.group, F(m.loud), F(m.send),
+                            m.owner_text.empty() ? std::string() : ", " + m.owner_text);
       }
     }
     std::sort(placed.begin(), placed.end(), [](const Meas &a, const Meas &b) {

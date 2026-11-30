@@ -8251,8 +8251,13 @@ REXCVAR_DEFINE_BOOL(pdz_test_keep_dropship, false, "Testing",
                     "agent always gets ~15 s in) is ignored, so long unattended Jungle tests can run")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REX_EXTERN(__imp__sub_82311AB0);
+bool PdzJunglePilotMessage(PPCContext &ctx, uint8_t *base); // jungle_pilot_Sun29Nov.cpp: the "pilot down" messages (true: dropped)
 REX_HOOK_RAW(sub_82311AB0)
 {
+  if (PdzJunglePilotMessage(ctx, base))
+  {
+    return;
+  }
   const uint32_t rec = ctx.r8.u32;
   if (REXCVAR_GET(pdz_test_keep_dropship) && rec >= 0x10000u && rec < 0xFFFF0000u && base[rec + 1] == 8 &&
       base[rec + 2] == 6)

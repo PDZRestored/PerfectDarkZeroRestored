@@ -39,6 +39,7 @@
 //   was. The proposal (bymodel_sounds_Wed18Nov.cpp): pdz_fix_lv13_door_wood (off) drops their wooden layer as
 //   pdz_fix_round_door_wood does for the round doors.
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -171,10 +172,11 @@ namespace
   bool On() { return REXCVAR_GET(pdz_restored_sounds); }
   bool Log() { return REXCVAR_GET(pdz_snd_wed25_log); }
 
+  thread_local bool t_any_alignment = false; // (Mon 30 Nov: the valve rules read a name at any alignment)
   std::string EntryName(const uint8_t *base, uint32_t entry)
   {
     const uint32_t text = R32(base, entry);
-    if (!Rd(base, text, 96))
+    if (t_any_alignment ? !(text >= 0x10000u && text < 0xF0000000u && pdz::guestmem::Ok(base, text, 96)) : !Rd(base, text, 96))
       return {};
     const char *t = reinterpret_cast<const char *>(base + text);
     return std::string(t, strnlen(t, 96));
@@ -495,13 +497,28 @@ namespace pdz::animsnd
     const bool probe = REXCVAR_GET(pdz_snd_anim_probe);
     if (!probe && !On() && !REXCVAR_GET(pdz_snd_door_log))
       return;
-    const std::string n = EntryName(base, entry);
-    if (n.empty())
+    std::string n = EntryName(base, entry);
+    // Mon 30 Nov (log 129: River's gate valve silent): the valve rules also match a name of any case and any
+    // alignment. River's package names the valve's animation 'prop_electrical_waterwheel_open' as well as
+    // '..._Waterwheel_Open', and the old match was case-sensitive and read only 4-byte-aligned names (the census never
+    // saw STOCK_VALVE_TURN on River). The other rules are as before.
+    t_any_alignment = true;
+    const std::string any = EntryName(base, entry);
+    t_any_alignment = false;
+    if (n.empty() && any.empty())
       return;
+    const auto lower = [](std::string s) {
+      for (char &ch : s)
+        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      return s;
+    };
+    const std::string any_lower = lower(any);
     const Rule *rule = nullptr;
     for (const Rule &r : kRules)
-      if (Has(n, r.part))
+      if ((!n.empty() && Has(n, r.part)) || (r.family == 1 && Has(any_lower, lower(r.part).c_str())))
         rule = &r;
+    if (n.empty())
+      n = any;
     if (probe && g_probe_lines < 600 &&
         (rule || Has(n, "prop_") || Has(n, "Typing") || Has(n, "hardpoint") || Has(n, "valve") || Has(n, "Valve")))
     {
@@ -892,6 +909,8 @@ namespace pdz::animsnd
   }
 } // namespace pdz::animsnd
 
+bool PdzBrothersWatchThrow(const uint8_t *base); // boss_taunts_Sun29Nov.cpp
+void PdzBrothersThrowAnim(const uint8_t *base, uint32_t owner, uint32_t owner2, const char *anim);
 namespace pdz::animsnd
 {
   // From counter_op_jetpack.cpp's hook of the dispatcher 821EDD40, before Rare's call: the event to hand on (ours for
@@ -899,6 +918,14 @@ namespace pdz::animsnd
   uint32_t EventSwap(PPCContext &ctx, uint8_t *base, uint32_t owner, uint32_t ev)
   {
     (void)ctx;
+    // Night of Sun 29 Nov: a Brother's flashbang throw animation raises an event (only looked at while the Brothers'
+    // fight runs and a twin holds a flashbang): his recorded line follows a real throw (boss_taunts_Sun29Nov.cpp).
+    if (PdzBrothersWatchThrow(base) && Rd(base, ev, 12))
+    {
+      const std::string anim = AnimOfEvent(base, ev);
+      if (Has(anim, "flashbang") && Has(anim, "throw"))
+        PdzBrothersThrowAnim(base, owner, OwnerOf(base, owner), anim.c_str());
+    }
     // Thu 26 Nov night (pdz_snd_door_log): every sound event Rare's dispatcher gets for a Bridge blast door, so a hand
     // test shows whether gates 2 / 3 hand theirs on at all (with pdz_snd_heard_cues STOCK_LABDOOR_: what became of it)
     if (REXCVAR_GET(pdz_snd_door_log) && Rd(base, ev, 12) && (Load32(base, ev + 4) >> 16) == 8 && Rd(base, owner, 0x60) &&

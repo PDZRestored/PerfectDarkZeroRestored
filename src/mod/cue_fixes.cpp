@@ -80,6 +80,7 @@ namespace
     std::vector<std::string> targets;   // recorded names (full XACT names)
     std::vector<uint32_t> guest;        // the same, as guest strings
     bool logged = false;
+    uint32_t only_lr = 0;               // Sun 29 Nov: only when asked from this return address (0 = always)
   };
 
   std::mutex g_mutex;
@@ -90,12 +91,13 @@ namespace
   // looks up "NDBANK_GUNS_BULLETHIT_METAL" and finds nothing.
   constexpr const char *kMetalTableName = "XACT_SOXACT_SOUNDBANK_GUNS_BULLETHIT_METAL";
 
-  void Add(const char *from, bool speech, const char *what, std::vector<std::string> to)
+  void Add(const char *from, bool speech, const char *what, std::vector<std::string> to, uint32_t only_lr = 0)
   {
     Remap r;
     r.speech = speech;
     r.what = what;
     r.targets = std::move(to);
+    r.only_lr = only_lr;
     g_remaps.emplace(std::string("XACT_SOUNDBANK_") + from, std::move(r));
   }
 
@@ -159,7 +161,9 @@ namespace
         {"XACT_SOUNDBANK_ELITE1_PLAYER_RETREATS\x7fTEAM"});
     for (const char *jo : {"LV04_SPEECH_JO_J", "LV04_SPEECH_JO_I", "LV04_SPEECH_JO_H"})
     {
-      Add(jo, true, "Mansion voice check after the hack (G7)", {"XACT_SOUNDBANK_LV04_SPEECH_GUARD_S"});
+      // (Sun 29 Nov: only for a Jo line said in a conversation, as node 11's is: 8262C620's lookup returns to 8262C6A0.
+      // JO_H is also Jo's recorded answer to Mai Hem's TAUNT_D, which the boss taunt exchange plays as itself.)
+      Add(jo, true, "Mansion voice check after the hack (G7)", {"XACT_SOUNDBANK_LV04_SPEECH_GUARD_S"}, 0x8262C6A0u);
     }
   }
 
@@ -206,6 +210,10 @@ namespace cue_fixes
       return name;
     }
     Remap &r = found->second;
+    if (r.only_lr && uint32_t(ctx.lr) != r.only_lr)
+    {
+      return name;
+    }
     if (!REXCVAR_GET(pdz_fix_speech_names) && r.speech)
     {
       return name;
@@ -277,6 +285,11 @@ namespace sound_census // sound_census_Tue17Nov.cpp (pdz_sound_census)
   void PrimeEnd(const uint8_t *base, uint32_t sound, uint32_t started, uint32_t stack, uint32_t token);
 }
 
+namespace pdz::takes
+{
+  void PrimeBegin(const uint8_t *base, uint32_t sound); // speech_polish_Sun29Nov.cpp (one line per button)
+  void PrimeEnd();
+}
 namespace pdz::hitsnd
 {
   void OnPrime(const uint8_t *base, uint32_t sound, uint32_t started, uint32_t stack); // hit_sound_Thu26Nov.cpp
@@ -307,7 +320,9 @@ REX_HOOK_RAW(sub_82205C68)
   const uint32_t census_stack = ctx.r1.u32;
   const uint32_t census = sound_census::PrimeBegin(base, sound); // pdz_sound_census (0 = off)
   lab_stealth::PrimeBegin(base, sound); // Laboratory guard stealth: the guard line's take
+  pdz::takes::PrimeBegin(base, sound);  // Sun 29 Nov night: a boss comeback's take by button
   __imp__sub_82205C68(ctx, base);
+  pdz::takes::PrimeEnd();
   sound_census::PrimeEnd(base, sound, ctx.r3.u32, census_stack, census);
   pdz::hitsnd::OnPrime(base, sound, ctx.r3.u32, census_stack); // Thu 26 Nov: pdz_snd_hit_log
   lab_stealth::PrimeEnd(base, sound);

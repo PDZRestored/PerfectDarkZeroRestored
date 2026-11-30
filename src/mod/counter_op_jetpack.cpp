@@ -2512,8 +2512,17 @@ namespace pdz::animsnd
   uint32_t EventSwap(PPCContext &ctx, uint8_t *base, uint32_t owner, uint32_t ev); // sounds_Wed25Nov.cpp
 }
 
+namespace pdz::robotrans
+{
+  void OnEvent(PPCContext &ctx, uint8_t *base, uint32_t owner, uint32_t ev); // robotrans_Sun29Nov.cpp
+}
+
 REX_HOOK_RAW(sub_821EDD40)
 {
+  {
+    PPCContext c3 = ctx;
+    pdz::robotrans::OnEvent(c3, base, ctx.r3.u32, ctx.r4.u32); // Sun 29 Nov night: the Subway lifter's unused sounds
+  }
   {
     PPCContext c2 = ctx;
     ctx.r4.u64 = pdz::animsnd::EventSwap(c2, base, ctx.r3.u32, ctx.r4.u32); // Wed 25 Nov: the frag grenade's underarm throw

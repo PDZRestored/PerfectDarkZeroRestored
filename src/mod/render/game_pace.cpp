@@ -734,9 +734,12 @@ namespace
   // 2 ms (unpaced): Rare's wait is left alone there.
   bool VsyncOn()
   {
+    // (Mon 30 Nov evening: the guest's vblanks are paced whatever vsync says while the SDK's
+    // guest_vblank_paced_Mon30Nov is on: Rare's pacing is then kept as with vsync on)
     static const bool on = [] {
       const std::string v = rex::cvar::GetFlagByName("vsync");
-      return v.empty() || v == "true" || v == "1";
+      const std::string p = rex::cvar::GetFlagByName("guest_vblank_paced_Mon30Nov");
+      return v.empty() || v == "true" || v == "1" || p.empty() || p == "true" || p == "1";
     }();
     return on;
   }
@@ -1910,6 +1913,8 @@ namespace pdz::pace
       }
       return v == "true" || v == "1";
     }
+    // (Mon 30 Nov evening) the guest's vblanks are paced: vsync on, or the SDK's guest_vblank_paced_Mon30Nov
+    bool GuestPaced() { return FlagTrue("vsync", true) || FlagTrue("guest_vblank_paced_Mon30Nov", true); }
 
     uint32_t PrimaryDisplayHz()
     {
@@ -2264,7 +2269,11 @@ namespace pdz::pace
                   host.gamescope ? "yes" : "no", host.deck ? "yes" : "no",
                   host.env.empty() ? std::string("no SteamDeck / SteamGamescope / GAMESCOPE_WAYLAND_DISPLAY")
                                    : host.env,
-                  reported_hz, FlagTrue("vsync", true) ? "on" : "OFF (nothing is paced)", g_frames_in_flight);
+                  reported_hz,
+                  FlagTrue("vsync", true) ? "on"
+                  : FlagTrue("guest_vblank_paced_Mon30Nov", true) ? "OFF (the guest's vblanks still paced: guest_vblank_paced_Mon30Nov)"
+                                                                  : "OFF (nothing is paced)",
+                  g_frames_in_flight);
     }
 
     double ChoosePresentPacing(uint32_t hz)
@@ -2560,11 +2569,11 @@ namespace pdz::pace
       const uint32_t display = PrimaryDisplayHz();
       // fixed paces any display at its own refresh (or an even division of it); vrr / latch / present assume 120 Hz.
       const uint32_t min_display = !g_present_mode && WantedPacing(false) == "fixed" ? 30u : 119u;
-      if (!null_backend || !FlagTrue("vsync", true) || display < min_display)
+      if (!null_backend || !GuestPaced() || display < min_display)
       {
         REXLOG_INFO("pdz_pace: pdz_sp_120: off ({}): 60 fps everywhere",
                     !null_backend ? "graphics_backend null is not in effect"
-                                  : !FlagTrue("vsync", true) ? "vsync is off"
+                                  : !GuestPaced() ? "vsync is off"
                                                               : fmt::format("the display runs at {} Hz", display));
       }
       else
@@ -2587,7 +2596,7 @@ namespace pdz::pace
                     "plugin the guest refresh is video_mode_refresh_rate)",
                     want);
       }
-      else if (!FlagTrue("vsync", true))
+      else if (!GuestPaced())
       {
         REXLOG_WARN("pdz_pace: pdz_null_refresh_hz {} ignored: vsync is off (the vsync worker then delivers a guest "
                     "vblank about every 2 ms, unpaced)",

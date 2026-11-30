@@ -155,6 +155,11 @@ void PdzCounterOpLevelSetup(uint8_t *base); // mod/counter_op.cpp (Sun 22 Nov)
 namespace pdz::restored_sounds { void LevelReset(); } // mod/restored_sounds_Tue17Nov.cpp
 namespace pdz::hums { void LevelReset(); }            // mod/hums_Fri20Nov.cpp
 namespace pdz::r3 { void LevelReset(); }              // mod/restored_sounds_r3_Wed18Nov.cpp
+void PdzCameraKickResetLevelStart(PPCContext &ctx, uint8_t *base); // camera_roll_Sun29Nov.cpp
+namespace pdz::speech29
+{
+  void LevelReset(); // speech_polish_Sun29Nov.cpp
+}
 
 #if PDZ_MUSIC_LIFTED
 // Level music setup: TU3 dropped starting the layers.
@@ -173,6 +178,7 @@ REX_HOOK_RAW(sub_82200738)
   // Stealth round 3c (Sun 15 Nov night, fix 1): Rare runs this setup once at every level start, a mission restart
   // included (where the AI clock keeps running): the stealth layer forgets the attempt before.
   lab_stealth::LevelStartSignal(1);
+  PdzCameraKickResetLevelStart(ctx, base); // camera_roll_Sun29Nov.cpp (pdz_fix_camera_kick_reset_Sun29Nov)
 #ifdef PDZ_COUNTEROP
   PdzCounterOpLevelSetup(base); // Sun 22 Nov (pdz_counterop_restart_keeps): a Restart mission keeps Counter-Op
 #endif
@@ -181,6 +187,7 @@ REX_HOOK_RAW(sub_82200738)
   pdz::restored_sounds::LevelReset(); // the body falls' dead figures, controllers and ragdolls
   pdz::hums::LevelReset();            // the hums' props and lights
   pdz::r3::LevelReset();              // the strip-light fittings and the single pigeons
+  pdz::speech29::LevelReset();        // Sun 29 Nov night: the taunt exchanges and restored lines forget the attempt before
   if (music_cause_log::Enabled())
   {
     music_cause_log::AfterSetup(base);
@@ -227,6 +234,7 @@ REX_HOOK_RAW(sub_82200738)
 {
   __imp__sub_82200738(ctx, base);
   lab_stealth::LevelStartSignal(1);
+  PdzCameraKickResetLevelStart(ctx, base); // camera_roll_Sun29Nov.cpp (pdz_fix_camera_kick_reset_Sun29Nov)
 #ifdef PDZ_COUNTEROP
   PdzCounterOpLevelSetup(base);
 #endif
@@ -234,6 +242,7 @@ REX_HOOK_RAW(sub_82200738)
   pdz::restored_sounds::LevelReset();
   pdz::hums::LevelReset();
   pdz::r3::LevelReset();
+  pdz::speech29::LevelReset(); // the taunt exchanges and restored lines forget the attempt before
 }
 #endif // PDZ_MUSIC_LIFTED
 

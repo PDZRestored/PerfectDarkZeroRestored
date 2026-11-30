@@ -126,6 +126,9 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/render/step_log_Fri27Nov.cpp
     src/mod/render/fixed_steps_Sat28Nov.cpp
     src/mod/lantern_fire_Sat28Nov.cpp
+    src/mod/carroll_orders_Sat28Nov.cpp
+    src/mod/camera_roll_Sun29Nov.cpp
+    src/mod/audioscope_fixes_Sun29Nov.cpp
     src/mod/audioscope_wheel_Sun29Nov.cpp
     src/mod/camera_motor_Fri27Nov.cpp
     src/mod/camera_log_Wed25Nov.cpp
@@ -147,9 +150,23 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/sound_missing_log_Tue17Nov.cpp
     src/mod/sound_census_Tue17Nov.cpp
     src/mod/unwired_sounds_Tue17Nov.cpp
+    src/mod/restore_small_Sun29Nov.cpp
+    src/mod/convos_Sun29Nov.cpp
+    src/mod/conversation_hint_Sun29Nov.cpp
+    src/mod/robotrans_Sun29Nov.cpp
+    src/mod/ally_talk_Sun29Nov.cpp
+    src/mod/jungle_pilot_Sun29Nov.cpp
+    src/mod/maihem_outpost_Sun29Nov.cpp
+    src/mod/taunt_exchange_Sun29Nov.cpp
+    src/mod/boss_taunts_Sun29Nov.cpp
+    src/mod/speech_polish_Sun29Nov.cpp
+    src/mod/magsec_ricochet_Sun29Nov.cpp
+    src/mod/squad_bank_Sun29Nov.cpp
+    src/mod/squad_orders_Sun29Nov.cpp
     src/mod/unarmed_log.cpp
     src/mod/prop_motion_rate.cpp
     src/mod/player_move.cpp
+    src/mod/move_stop_Mon30Nov.cpp
     src/mod/rate_fixes.cpp
     src/mod/file_read_log.cpp
     src/mod/stream_bank_warm.cpp
@@ -197,6 +214,7 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/render/pm4_skip.cpp
     src/mod/render/cpu_placement.cpp
     src/mod/render/game_pace.cpp
+    src/mod/render/ultrawide_Mon30Nov.cpp
     src/mod/render/cutscene_smooth.cpp
     src/mod/render/latency_log.cpp
     src/mod/render/sun_shadows.cpp

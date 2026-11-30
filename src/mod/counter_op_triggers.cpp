@@ -49,6 +49,7 @@
 #include "render/game_pace.h"   // SpLevelName
 #include <string>
 #include "guest_readable_Sat21Nov.h" // Sat 21 Nov evening: names read only mapped memory
+#include "squad_orders_Sun29Nov.h" // Sun 29 Nov night: squad orders
 
 REXCVAR_DEFINE_BOOL(pdz_counterop_block_triggers, true, "Gameplay",
                     "Counter-Operative (default on): the level's own triggers meant for the agent ignore player 2: a "
@@ -465,7 +466,11 @@ REX_EXTERN(__imp__sub_82294680);
 REX_HOOK_RAW(sub_82294680)
 {
   SoloScripts solo(base);
+  const uint32_t task = ctx.r3.u32;
+  pdz::squad::TaskBefore(ctx, base, pdz::squad::kBridge, task); // Sun 29 Nov night: squad orders
+  ctx.r3.u64 = task;
   __imp__sub_82294680(ctx, base);
+  pdz::squad::TaskAfter(ctx, base, pdz::squad::kBridge, task);
 }
 
 // Round 9 (item 0): Datacore's lift never came down. The lift is called by the script when the last scientist's
@@ -495,9 +500,31 @@ PDZ_COUNTEROP_SOLO_TASK(sub_822F75D8) // 822F8924
 // Round 9's search of every level's task library for the same shape (a task outside the script's four calls that
 // looks at the partner):
 PDZ_COUNTEROP_SOLO_TASK(sub_8234E9F0) // Temple: an ally's task; its follow target becomes the partner when one exists
-PDZ_COUNTEROP_SOLO_TASK(sub_8236C4C0) // Outpost: an ally's task; holds while the partner's body stands beside him
-PDZ_COUNTEROP_SOLO_TASK(sub_822CF218) // Trinity Escape: 'a player is near' / 'a player holds the item': Jo only
 #undef PDZ_COUNTEROP_SOLO_TASK
+// Trinity Escape: 'a player is near' / 'a player holds the item': Jo only
+// (Sun 29 Nov night: written out, with the squad orders' calls before and after Rare's update.)
+REX_EXTERN(__imp__sub_822CF218);
+REX_HOOK_RAW(sub_822CF218)
+{
+  SoloScripts solo(base);
+  const uint32_t task = ctx.r3.u32;
+  pdz::squad::TaskBefore(ctx, base, pdz::squad::kEscape, task);
+  ctx.r3.u64 = task;
+  __imp__sub_822CF218(ctx, base);
+  pdz::squad::TaskAfter(ctx, base, pdz::squad::kEscape, task);
+}
+// Outpost: an ally's task; holds while the partner's body stands beside him
+// (Sun 29 Nov night: written out, with the squad orders' calls before and after Rare's update.)
+REX_EXTERN(__imp__sub_8236C4C0);
+REX_HOOK_RAW(sub_8236C4C0)
+{
+  SoloScripts solo(base);
+  const uint32_t task = ctx.r3.u32;
+  pdz::squad::TaskBefore(ctx, base, pdz::squad::kOutpost, task);
+  ctx.r3.u64 = task;
+  __imp__sub_8236C4C0(ctx, base);
+  pdz::squad::TaskAfter(ctx, base, pdz::squad::kOutpost, task);
+}
 
 // Round 10 (item 1): "where Rare uses co-op settings for the AI because there are two players, Counter-Op uses the
 // single-player settings". Found outside the level scripts (round 10 helper A; the list in the report):

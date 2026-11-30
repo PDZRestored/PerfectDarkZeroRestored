@@ -62,6 +62,7 @@
 // Read from the host's per-frame match-over check (mp_announcer.cpp's sub_8243B668 hook, game thread): a frame
 // without a snapshot reads a few words and compares; nothing is allocated. The test exit runs in the Swap hook (game
 // thread too).
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -103,6 +104,8 @@ REX_EXTERN(__imp__sub_8216A190);
 REX_EXTERN(__imp__sub_825AD3B0);
 REX_EXTERN(sub_825AD148); // move a character (character, &position, 0): pdz_test_warp
 REX_EXTERN(sub_825AD3B0); // a human's look angles (character, f1 pitch, f2 yaw; radians): pdz_test_warp
+REX_EXTERN(sub_824FE9D0); // Rare's "out of cover" (player, r4 = at once): pdz_test_warp (Mon 30 Nov)
+REX_EXTERN(sub_825AAAD0); // the context action callback (player, target): target == player = take the cover on offer
 
 namespace
 {
@@ -803,12 +806,144 @@ namespace
   }
 } // namespace
 
+// Mon 30 Nov (test tools only). In cover (Rare's cover module: state at player +0x1CA4, 0 = none) the module's update
+// puts the player back at her cover spot every frame, so a warp was undone within a frame or two ("pulled back to the
+// twins within 0.1 s": Jo was in cover from them when the settings line was saved). pdz_test_warp now takes her out
+// of cover first, with Rare's own routine (824FE9D0, at once).
+REXCVAR_DEFINE_BOOL(pdz_test_warp_leave_cover_Mon30Nov, true, "Testing",
+                    "TESTING TOOL: pdz_test_warp takes player 1 out of cover first (Rare's own routine). In cover the "
+                    "game puts her back at her cover spot every frame, which undid the warp. Off = the warp as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_take_cover_Mon30Nov, false, "Testing",
+                    "TESTING TOOL: while on, player 1 takes the cover the game offers as soon as it offers one (as if A "
+                    "were pressed at the prompt), once per switch-on: for testing pdz_test_warp out of cover")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_DOUBLE(pdz_test_warp_hold_s_Mon30Nov, 4.0, "Testing",
+                      "TESTING TOOL: for this many seconds after a pdz_test_warp, player 1 is kept at the place: if "
+                      "something puts her more than 3 m away she is warped again (at most 30 times), with a log line "
+                      "of where she was put, her cover state and, through pdz_test_move_log_Mon30Nov (switched on for "
+                      "the hold), which of Rare's move routines did it and from where. 0 = one warp, as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DECLARE(bool, pdz_test_move_log_Mon30Nov);
+
+namespace
+{
+  constexpr uint32_t kCoverStateMon30 = 0x1CA4, kCoverCandidateMon30 = 0x1D4C;
+  struct WarpHold
+  {
+    bool on = false;
+    float target[3] = {}, angles[2] = {};
+    bool has_angles = false;
+    uint32_t character = 0;
+    std::chrono::steady_clock::time_point until{};
+    int again = 0;
+    bool move_log_was = false;
+  };
+  WarpHold g_warp_hold;
+  void TestTakeCoverTick(PPCContext &ctx, uint8_t *base)
+  {
+    static bool done = false;
+    static uint32_t last_state = 0;
+    if (!REXCVAR_GET(pdz_test_take_cover_Mon30Nov))
+    {
+      done = false;
+      return;
+    }
+    const uint32_t c = Load32(base, 0x82E3C3E4);
+    if (!IsGuestPointer(c) || Load32(base, c + kCharacterType) != 2)
+    {
+      return;
+    }
+    const uint32_t state = Load32(base, c + kCoverStateMon30);
+    if (state != last_state)
+    {
+      REXLOG_INFO("pdz_test: take cover: player 1's cover state {} -> {} (0 none, 1 entering, 3 in cover), at ({:.0f} {:.0f} {:.0f})",
+                  last_state, state, LoadFloat(base, c + kCharacterPosition), LoadFloat(base, c + kCharacterPosition + 4),
+                  LoadFloat(base, c + kCharacterPosition + 8));
+      last_state = state;
+    }
+    if (done || state != 0 || Load32(base, c + kCoverCandidateMon30) == 0)
+    {
+      return;
+    }
+    done = true;
+    REXLOG_INFO("pdz_test: take cover: the game offers cover (type {:#x}): taken (Rare's context action)",
+                Load32(base, c + kCoverCandidateMon30));
+    rex::CallFrame frame(ctx);
+    frame.ctx.r3.u64 = c;
+    frame.ctx.r4.u64 = c;
+    sub_825AAAD0(frame.ctx, base);
+  }
+} // namespace
+
 void PdzTestWarpTick(PPCContext &ctx, uint8_t *base)
 {
   TestKillGuardsTick(ctx, base);
   TestAimAtTick(ctx, base);
+  TestTakeCoverTick(ctx, base);
   static std::string applied;
   static uint32_t scratch = 0;
+  // Mon 30 Nov: the hold after a warp (log 125: Jo was back in the twins' arena 0.2-0.4 s after the warp, twice).
+  if (WarpHold &h = g_warp_hold; h.on)
+  {
+    const uint32_t c = Load32(base, 0x82E3C3E4);
+    const bool over = std::chrono::steady_clock::now() > h.until || c != h.character || !IsGuestPointer(c) || !scratch;
+    if (over)
+    {
+      h.on = false;
+      rex::cvar::SetFlagByName("pdz_test_move_log_Mon30Nov", h.move_log_was ? "true" : "false");
+      REXLOG_INFO("pdz_test: warp hold over: player 1 was warped again {} time(s) (pdz_test_warp_hold_s_Mon30Nov)", h.again);
+    }
+    else
+    {
+      const float x = LoadFloat(base, c + kCharacterPosition), y = LoadFloat(base, c + kCharacterPosition + 4),
+                  z = LoadFloat(base, c + kCharacterPosition + 8);
+      const float away = std::sqrt((x - h.target[0]) * (x - h.target[0]) + (y - h.target[1]) * (y - h.target[1]) +
+                                   (z - h.target[2]) * (z - h.target[2]));
+      if (away > 300.0f && h.again < 30)
+      {
+        ++h.again;
+        const uint32_t cover = Load32(base, c + kCoverStateMon30);
+        REXLOG_INFO("pdz_test: warp hold: SOMETHING PUT PLAYER 1 BACK: she is at ({:.0f} {:.0f} {:.0f}), {:.1f} m from the warp's place; "
+                    "cover state {} (0 none, 3 in cover), cover offer {:#x}; warped again ({} of 30). A 'pdz_test_move:' line just "
+                    "above names the routine if it was one of Rare's move / warp routines; none = her position was written "
+                    "directly",
+                    x, y, z, away / 100.0f, cover, Load32(base, c + kCoverCandidateMon30), h.again);
+        if (cover)
+        {
+          rex::CallFrame frame(ctx);
+          frame.ctx.r3.u64 = c;
+          frame.ctx.r4.u64 = 1;
+          sub_824FE9D0(frame.ctx, base);
+        }
+        auto put = [&](uint32_t address, float f) {
+          uint32_t bits;
+          std::memcpy(&bits, &f, 4);
+          bits = _byteswap_ulong(bits);
+          std::memcpy(base + address, &bits, 4);
+        };
+        put(scratch, h.target[0]);
+        put(scratch + 4, h.target[1]);
+        put(scratch + 8, h.target[2]);
+        {
+          rex::CallFrame frame(ctx);
+          frame.ctx.r3.u64 = c;
+          frame.ctx.r4.u64 = scratch;
+          frame.ctx.r5.u64 = 0;
+          sub_825AD148(frame.ctx, base);
+        }
+        if (h.has_angles)
+        {
+          rex::CallFrame frame(ctx);
+          frame.ctx.r3.u64 = c;
+          frame.ctx.f1.f64 = double(h.angles[1]);
+          frame.ctx.f2.f64 = double(h.angles[0]);
+          sub_825AD3B0(frame.ctx, base);
+        }
+      }
+    }
+  }
   const std::string value = REXCVAR_GET(pdz_test_warp);
   if (value.empty() || value == applied)
   {
@@ -866,6 +1001,26 @@ void PdzTestWarpTick(PPCContext &ctx, uint8_t *base)
   store_float(scratch, v[0]);
   store_float(scratch + 4, v[1]);
   store_float(scratch + 8, v[2]);
+  if (const uint32_t cover = Load32(base, c + kCoverStateMon30))
+  {
+    if (REXCVAR_GET(pdz_test_warp_leave_cover_Mon30Nov))
+    {
+      rex::CallFrame frame(ctx);
+      frame.ctx.r3.u64 = c;
+      frame.ctx.r4.u64 = 1;
+      sub_824FE9D0(frame.ctx, base);
+      REXLOG_INFO("pdz_test: warp: player 1 was in cover (state {}): taken out of cover first (Rare's 824FE9D0, at once; "
+                  "state now {}), or the cover module would put her back at her cover spot "
+                  "(pdz_test_warp_leave_cover_Mon30Nov)",
+                  cover, Load32(base, c + kCoverStateMon30));
+    }
+    else
+    {
+      REXLOG_INFO("pdz_test: warp: player 1 is in cover (state {}) and pdz_test_warp_leave_cover_Mon30Nov is off: the cover "
+                  "module may put her back",
+                  cover);
+    }
+  }
   {
     rex::CallFrame frame(ctx);
     frame.ctx.r3.u64 = c;
@@ -886,6 +1041,27 @@ void PdzTestWarpTick(PPCContext &ctx, uint8_t *base)
               "{:.1f}",
               value, c, LoadFloat(base, c + kCharacterPosition), LoadFloat(base, c + kCharacterPosition + 4),
               LoadFloat(base, c + kCharacterPosition + 8), LoadFloat(base, c + 0x1670), LoadFloat(base, c + 0x1674));
+  if (const double hold = REXCVAR_GET(pdz_test_warp_hold_s_Mon30Nov); hold > 0.0)
+  {
+    WarpHold &h = g_warp_hold;
+    if (!h.on)
+    {
+      h.move_log_was = REXCVAR_GET(pdz_test_move_log_Mon30Nov);
+    }
+    h.on = true;
+    h.character = c;
+    // (where Rare's move left her: the place's own read-back, so her height above the feet does not count as "away")
+    h.target[0] = LoadFloat(base, c + kCharacterPosition);
+    h.target[1] = LoadFloat(base, c + kCharacterPosition + 4);
+    h.target[2] = LoadFloat(base, c + kCharacterPosition + 8);
+    h.has_angles = n >= 4;
+    constexpr double kRadHold = 3.14159265358979323846 / 180.0;
+    h.angles[0] = float(double(v[3]) * kRadHold);
+    h.angles[1] = float(double(n >= 5 ? v[4] : 0.0f) * kRadHold);
+    h.until = std::chrono::steady_clock::now() + std::chrono::milliseconds(int64_t(std::min(hold, 60.0) * 1000.0));
+    h.again = 0;
+    rex::cvar::SetFlagByName("pdz_test_move_log_Mon30Nov", "true");
+  }
 }
 
 namespace

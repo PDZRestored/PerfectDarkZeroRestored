@@ -396,6 +396,19 @@ REXCVAR_DEFINE_BOOL(pdz_snd_trim, true, "Gameplay",
                     "Restored sounds (Fri 20 Nov night): each restored sound's loudness trim, measured so it is clearly "
                     "heard standing at the thing (pdz_snd_trim_*). Off = the loudness before tonight")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_snd_level_match_Sun29Nov, false, "Gameplay",
+                    "Level match (Sun 29 Nov): the sounds we add are played at the level of Rare's own sounds of the "
+                    "same family (machinery, doors, object knocks, gadget and weapon foley, fire ...): each gets the "
+                    "gain of its own pdz_snd_level_<name>_db_Sun29Nov line. Rare's own sounds, the music and the "
+                    "category volumes are not touched. Off = every added sound exactly as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+#define PDZ_LEVEL(short_name, cue, db)                                                                                    \
+  REXCVAR_DEFINE_DOUBLE(pdz_snd_level_##short_name##_db_Sun29Nov, db, "Gameplay",                                          \
+                        "pdz_snd_level_match_Sun29Nov: the gain of " cue " in dB as heard (0 = the cue's own level)")      \
+      .range(-24.0, 36.0)                                                                                                 \
+      .lifecycle(rex::cvar::Lifecycle::kHotReload);
+#include "sound_levels_Sun29Nov.inc"
+#undef PDZ_LEVEL
 REXCVAR_DEFINE_DOUBLE(pdz_snd_trim_computer, 6.0, "Gameplay",
                       "pdz_snd_trim: the volume factor of the mainframe / computer hum (the bank keeps it 21 dB down) (heard as its square; 1 = before)")
     .range(0.1, 8.0)
@@ -558,8 +571,56 @@ namespace pdz::snd
   }
 
   // pdz_snd_trim: the measured loudness trim of a restored cue (by name part), applied where it starts.
-  float Trimmed(const char *cue, float volume)
+  // Sun 29 Nov (pdz_snd_level_match_Sun29Nov): the level line of a cue of ours, in dB as heard; false = it has none.
+  bool LevelDb(const char *cue, double &db)
   {
+    struct L
+    {
+      const char *cue;
+      double (*get)();
+    };
+#define PDZ_LEVEL(short_name, cue_name, db_default) {cue_name, [] { return double(REXCVAR_GET(pdz_snd_level_##short_name##_db_Sun29Nov)); }},
+    static const L kLevels[] = {
+#include "sound_levels_Sun29Nov.inc"
+    };
+#undef PDZ_LEVEL
+    const char *name = std::strncmp(cue, "XACT_SOUNDBANK_", 15) == 0 ? cue + 15 : cue;
+    for (const L &l : kLevels)
+    {
+      if (std::strcmp(name, l.cue) == 0)
+      {
+        db = l.get();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  float Trimmed(const char *cue, float volume, bool placed)
+  {
+    // Sun 29 Nov: the level match first. A placed sound's loudness is heard squared (it goes into the send and into
+    // the 3D gain), an unplaced one's once.
+    if (cue && REXCVAR_GET(pdz_snd_level_match_Sun29Nov))
+    {
+      double db = 0.0;
+      if (LevelDb(cue, db))
+      {
+        const float factor = float(std::pow(10.0, db / (placed ? 40.0 : 20.0)));
+        static std::mutex lock;
+        static std::unordered_map<std::string, double> logged;
+        {
+          std::lock_guard<std::mutex> hold(lock);
+          auto it = logged.find(cue);
+          if (it == logged.end() || it->second != db)
+          {
+            logged[cue] = db;
+            REXLOG_INFO("pdz_snd_level_match: {} {:+.1f} dB as heard ({}: its loudness x{:.2f}; pdz_snd_level_match_Sun29Nov)", cue, db,
+                        placed ? "placed in the world, heard squared" : "not placed", factor);
+          }
+        }
+        return (volume < 0.0f ? 1.0f : volume) * factor;
+      }
+    }
     if (!REXCVAR_GET(pdz_snd_trim) || !cue)
     {
       return volume;
@@ -653,7 +714,7 @@ namespace pdz::snd
       }
       return why;
     }
-    Play(ctx, base, sound, Trimmed(cue, volume), delay);
+    Play(ctx, base, sound, Trimmed(cue, volume, at != nullptr), delay);
     // (Fri 20 Nov night: its state right after the play call: 6 / 8 = cut at once, for the callers' log lines.)
     g_last_once_state.store(int(Load32(base, sound + kSoundState)), std::memory_order_relaxed);
     // Rare's fire-and-forget (sub_821FF3C8, 821FF400-821FF408): the manager frees it when it has ended.
@@ -703,7 +764,7 @@ namespace pdz::snd
       return 0;
     }
     slot->store(sound);
-    Play(ctx, base, sound, Trimmed(cue, volume), 0.0f);
+    Play(ctx, base, sound, Trimmed(cue, volume, at != nullptr), 0.0f);
     g_kept_started.fetch_add(1, std::memory_order_relaxed);
     FirstStart(base, cue, sound, true, at);
     return sound;

@@ -236,6 +236,7 @@ namespace
 
     // --- lab_stealth.cpp: who is who --------------------------------------------------------------------------
     g_members.clear();
+    g_objective.clear();
     g_survey_seen.clear();
     g_jo_zone_seen = -2;
     g_jo_inside = -1;

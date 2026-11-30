@@ -8,7 +8,8 @@
 //   +0  pad index (0-3; XInputGetState user)          +4  Controller Style: 0 = CLASSIC PD, 1 = STANDARD
 //   +8  context: 0 on foot (set through player vtable +596, sub_825AC318), 2 hovercraft, 4 jetpack, 6 turret, 3 / 5
 //       (not seen set; sub_82275278 / sub_82275328), 1 (jetpack exit path)
-//   +16 byte: 0 = Look Inversion on (the look y is negated: 82274BB4)   +24 byte: 1 = sticks SWAPPED (82274A64)
+//   +16 byte: 0 = the plain look (Rare negates the stick's look y so stick up = look up: 82274BB4), 1 = the game's
+//       Look Inversion on (corrected Mon 30 Nov: a plain profile reads 0)      +24 byte: 1 = sticks SWAPPED (82274A64)
 //   +28 / +32 move x (strafe) / y (walk)   +36 / +40 look x (turn) / y (pitch): the outputs the player code reads
 //   +60..+72 the two sticks as read (pad vtable +44 / +48: the pad object's +104 / +112), swapped first when +24
 //   +76 the aim trigger (LT) while aiming may swap the sticks (Classic PD, sub_82275BD8), +100 holds it
@@ -115,7 +116,7 @@ namespace
   bool Guest(uint32_t address) { return address >= 0x10000u && address < 0xF0000000u; }
 
   // Controller object fields (participant +1680).
-  constexpr uint32_t kCtrlPad = 0, kCtrlStyle = 4, kCtrlContext = 8, kCtrlNotInverted = 16, kCtrlSwapped = 24;
+  constexpr uint32_t kCtrlPad = 0, kCtrlStyle = 4, kCtrlContext = 8, kCtrlLookNegated = 16, kCtrlSwapped = 24;
   constexpr uint32_t kCtrlMoveX = 28, kCtrlLookX = 36, kCtrlAimTrigger = 76, kCtrlAimHold = 100;
   // XINPUT_STATE: +6 LT, +8 lx, ly, rx, ry (big-endian).
   constexpr uint32_t kStateLeftTrigger = 6, kStateSticks = 8;
@@ -538,7 +539,7 @@ namespace
     }
     StoreBe32(base, ctrl + kCtrlStyle, classic ? 0u : 1u);
     base[ctrl + kCtrlSwapped] = want.find("swapped") != std::string::npos ? 1 : 0;
-    base[ctrl + kCtrlNotInverted] = want.find("inverted") != std::string::npos ? 0 : 1;
+    base[ctrl + kCtrlLookNegated] = want.find("inverted") != std::string::npos ? 1 : 0;
   }
 } // namespace
 
@@ -566,7 +567,7 @@ REX_HOOK_RAW(sub_822748C8)
   l.valid = true;
   l.style = int32_t(LoadBe32(base, ctrl + kCtrlStyle));
   l.context = int32_t(LoadBe32(base, ctrl + kCtrlContext));
-  l.inverted = base[ctrl + kCtrlNotInverted] == 0;
+  l.inverted = base[ctrl + kCtrlLookNegated] != 0; // the game's Look Inversion (Mon 30 Nov: was read backwards)
   l.swapped = base[ctrl + kCtrlSwapped] != 0;
   l.aim_allowed = aim_allowed;
   l.aim_hold = base[ctrl + kCtrlAimHold] != 0;
@@ -605,7 +606,7 @@ REX_HOOK_RAW(sub_822748C8)
                   known ? kAxisName[m[1]] : "?", known ? kAxisName[m[2]] : "?", known ? kAxisName[m[3]] : "?",
                   aim_allowed ? "yes" : "no", follow && known ? kAxisName[m[2]] : kAxisName[2],
                   follow && known ? kAxisName[m[3]] : kAxisName[3],
-                  follow && known && l.inverted ? " (y pre-flipped: the game's Look Inversion doesn't flip the mouse)"
+                  follow && known && !l.inverted ? " (y pre-flipped for Rare's look negation: mouse up = look up)"
                                                 : "");
     }
     LogAfterUpdate(l);
@@ -723,7 +724,7 @@ pdz::mnk_layout::SteerRoute pdz::mnk_layout::RouteForSteering()
   }
   r.x_left = m[2] == 0;
   r.y_left = m[3] == 1;
-  r.undo_game_invert = l.inverted;
+  r.undo_game_invert = !l.inverted; // (the plain look: Rare negates the stick's look y; unchanged behaviour)
   return r;
 }
 

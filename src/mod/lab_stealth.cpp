@@ -2597,6 +2597,13 @@ REXCVAR_DEFINE_BOOL(pdz_stealth_body_line_acts, true, "Gameplay",
                     "body and looks round there, then the witness and body rules apply. Off: the line only, as the "
                     "game raised it")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_stealth_objective_rares_Sun29Nov, true, "Gameplay",
+                    "Stealth layer: the characters a mission objective depends on, and anyone scripted with them, are "
+                    "Rare's alone: outside the layer entirely (no light-scaled sight, no hearing rules, no look round, "
+                    "no walk or run of ours, no handover). Nightclub: the audioscope enforcers rin1-3 and their "
+                    "conversation partners s01b and r2bu. Any level: a character who carries one of Rare's Jo "
+                    "conversation lists (the Laboratory's hub scientist). Off: as in 1.0.3")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_stealth_witness_everyone, true, "Gameplay",
                     "Stealth layer: the witness rule (look first, walk to the body, then call it in) applies to every "
                     "guard. A guard whose own conversation is a mission objective stays in place only while nobody of "
@@ -2807,10 +2814,78 @@ namespace
     }
     return it->second;
   }
+  // Sun 29 Nov (pdz_stealth_objective_rares_Sun29Nov): objective characters are Rare's alone. A report (Nightclub):
+  // the layer's far-gunfire rule sent the audioscope enforcers rin1 and rin2 running 13-24 m to other guards'
+  // fights, and the scope's camera followed an enforcer's partner who had walked off. The characters an objective
+  // depends on, and the ones scripted with them, never come under the layer:
+  //   - by setup id, per level (Rare's scripted conversations have no data mark of their own): the Nightclub's
+  //     ringleader talks rin1 + s01b, rin2 + r2bu and rin3; the Subway's mechanic lor1 and the Mansion's intercom /
+  //     radio / voice-check speakers rdo1, rdo2, end2 and chan were already in their rows' not_ids;
+  //   - on any level, a character who carries one of Rare's Jo conversation lists (character +0x3280, the list the
+  //     Jo-AI conversation task walks): the Laboratory's hub scientist.
+  // The answer is kept per character and setup; the list pointer is read each time (one load) because the game's
+  // loader may fill it after the first question.
+  constexpr uint32_t kObjectiveJoList = 0x3280;
+  std::unordered_map<uint64_t, bool> g_objective; // (character << 32 | setup data) -> an objective character
+  std::string BaseId(const std::string &id);
+  const char *ObjectiveIds(const StealthLevel &l)
+  {
+    switch (l.sw)
+    {
+    case LevelSwitch::kNightclub:
+      return "rin1,rin2,rin3,s01b,r2bu";
+    case LevelSwitch::kSubway:
+      return "lor1";
+    case LevelSwitch::kMansion:
+      return "rdo1,rdo2,end2,chan";
+    default:
+      return "";
+    }
+  }
+  bool ObjectiveCharacter(const uint8_t *base, uint32_t c)
+  {
+    if (!g_level || !Ptr(c) || !REXCVAR_GET(pdz_stealth_objective_rares_Sun29Nov))
+    {
+      return false;
+    }
+    std::lock_guard<std::recursive_mutex> hold(g_lock);
+    const uint64_t key = (uint64_t(c) << 32) | Load32(base, c + kData);
+    auto it = g_objective.find(key);
+    if (it == g_objective.end())
+    {
+      const std::string id = BaseId(Id(base, c));
+      const bool listed = CsvHasText(ObjectiveIds(*g_level), id);
+      it = g_objective.emplace(key, listed).first;
+      if (listed)
+      {
+        REXLOG_INFO("pdz_stealth_objective: {} is an objective character of {} (or scripted with one): Rare's alone, outside the "
+                    "stealth layer (pdz_stealth_objective_rares_Sun29Nov)",
+                    id, g_level->name);
+      }
+    }
+    if (it->second)
+    {
+      return true;
+    }
+    if (Ptr(Load32(base, c + kObjectiveJoList)))
+    {
+      it->second = true;
+      REXLOG_INFO("pdz_stealth_objective: {} carries one of Rare's Jo conversation lists ({:08X}): an objective character of {}: "
+                  "Rare's alone, outside the stealth layer (pdz_stealth_objective_rares_Sun29Nov)",
+                  BaseId(Id(base, c)), Load32(base, c + kObjectiveJoList), g_level->name);
+      return true;
+    }
+    return false;
+  }
   // The zone test for one character: true = the layer may act for him. The Laboratory (whole level) and no level
-  // running: always true (as before). On a zone level: his kept membership.
+  // running: always true (as before). On a zone level: his kept membership. (Sun 29 Nov: never an objective
+  // character.)
   bool InLayer(const uint8_t *base, uint32_t c)
   {
+    if (ObjectiveCharacter(base, c))
+    {
+      return false;
+    }
     if (!g_level || g_level->whole_level)
     {
       return true;
@@ -3048,7 +3123,9 @@ namespace
     {
       const bool guard = GuardVoice(voice), staff = StaffVoice(voice);
       const Member &m = MemberOf(base, c);
-      verdict = !guard && !staff ? fmt::format("Rare's: voice {} is not a guard voice of this level (guard_voices \"{}\")",
+      verdict = ObjectiveCharacter(base, c) ? std::string("Rare's (an objective character or scripted with one: "
+                                                          "pdz_stealth_objective_rares_Sun29Nov)")
+                : !guard && !staff ? fmt::format("Rare's: voice {} is not a guard voice of this level (guard_voices \"{}\")",
                                                VoiceTableName(voice), g_level->guard_voices)
                 : m.in           ? fmt::format("UNDER THE LAYER as a {} ({})", guard ? "guard" : "scientist", m.why)
                                  : fmt::format("Rare's ({})", m.why);
@@ -3176,6 +3253,7 @@ namespace
       {
         std::lock_guard<std::recursive_mutex> hold(g_lock);
         g_members.clear();
+        g_objective.clear();
         g_survey_seen.clear();
         g_jo_zone_seen = -2;
         g_jo_inside = -1;
@@ -10889,6 +10967,20 @@ namespace pdz::restored_sounds
 REX_HOOK_RAW(sub_82580508)
 {
   const uint32_t c = ctx.r3.u32;
+  // Sun 29 Nov: during a reload a character's sight update can run while player 1 is gone ([82E3C3E4] = 0). Rare's
+  // own scan reads player 1's +0x40 without a test (82580FC0), so that frame's sight update is skipped whole (ours
+  // and Rare's): with no player there is nothing to see (a crash seen once, small fixes run f7).
+  if (!Ptr(Load32(base, kPlayerOne)) || !Ptr(c))
+  {
+    static std::atomic<uint32_t> skipped{0};
+    if (skipped.fetch_add(1, std::memory_order_relaxed) < 3)
+    {
+      REXLOG_INFO("pdz_stealth: a sight update with no player 1 (or no character): skipped (Rare's scan would read player "
+                  "1's +0x40); character {:08X}",
+                  c);
+    }
+    return;
+  }
   pdz::guardsteps::Tick(ctx, base, c); // every level: a guard who walks without step events gets Rare's step routine
   pdz::restored_sounds::CharacterTick(base, c); // every level: a dead figure is noted for the body-fall sound
   pdz::aim120::CharacterTick(base, c); // aim120_Wed18Nov.cpp: pdz_jo_hit_log (log only): facing of guards holding Jo
@@ -15147,8 +15239,16 @@ namespace lab_stealth
 } // namespace lab_stealth
 
 // XACT's variation pick: the armed take for a guard line being primed, else XACT's own pick.
+namespace pdz::takes
+{
+  bool Pick(PPCContext &ctx, uint8_t *base); // speech_polish_Sun29Nov.cpp (one line per button)
+}
 REX_HOOK_RAW(sub_82C2BD80)
 {
+  if (pdz::takes::Pick(ctx, base))
+  {
+    return; // Sun 29 Nov night: a boss comeback's take, chosen by the button
+  }
   if (!t_prime_sound || !Ptr(ctx.r3.u32))
   {
     __imp__sub_82C2BD80(ctx, base);
