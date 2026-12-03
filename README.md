@@ -25,6 +25,13 @@ Other projects take the game in different directions, and they're all well worth
 
 Get the latest version from the [Releases page](https://github.com/EddieVanHelgen/PerfectDarkZeroRestored/releases). Unzip it into its own folder and read the `README.md` inside.
 
+## New in 1.0.5
+
+- **Original or Restored: you choose.** The settings window's Gameplay tab asks how you want to play. Original is Rare's Xbox 360 game as it shipped, with only a higher resolution, a higher frame rate, mouse and keyboard, and fixes for crashes and game-breaking problems. Restored (the default) is the game as PDZ Restored intends it. Custom lets you choose for yourself.
+- **Ultrawide and 16:10 screens**, including the Steam Deck's. The game fills 21:9, 32:9 and 16:10 screens while you play, and the HUD keeps its shape. Menus, videos and cutscenes stay 16:9, as they were made.
+- **Your own music in multiplayer**, made easy: put MP3s in the `music` folder and pick them on the match setup screen.
+- A Language choice with the languages on your own disc (the US disc's Spanish too), vibration on / off, Quit in the main menu, and menus at up to 120 fps.
+
 ## New in 1.0
 
 - **Counter-Op.** The fan favourite mode from the N64 game returns! Player 1 plays as Joanna and player 2 plays the enemy guards, including taking on the role of bosses in boss battles.
@@ -149,7 +156,8 @@ Get the latest version from the [Releases page](https://github.com/EddieVanHelge
 - Up to 120 fps in the campaign, if your PC and screen support it. Multiplayer is locked at 60 fps.
 - Built on Title Update 3, with all of Rare's tweaks and bug fixes.
 - Dozens of additional bug fixes (full list above).
-- A music selector for multiplayer matches, and an option to play your own MP3s.
+- A music selector for multiplayer matches, which can also play your own MP3s (put them in the `music` folder).
+- Ultrawide (21:9 and 32:9) and 16:10 screens, the Steam Deck's included.
 - A settings window with display, graphics, gameplay, frame rate, map pack and control options, including a field of view slider.
 - Safe mode - just in case.
 - This release was primarily designed and tested using a controller. Mouse and keyboard are supported and fully remappable.
@@ -175,6 +183,18 @@ No game files are included, and none can be downloaded through PDZ Restored.
 
 To update, just unzip the new version over your old folder. Your settings and saves are kept.
 
+### Original or Restored?
+
+The settings window's Gameplay tab asks how you want to play. You can change your mind at any time.
+
+- **Original** is Rare's Xbox 360 game as it shipped, with only a higher resolution, a higher frame rate, mouse and keyboard, and fixes for crashes and game-breaking problems.
+- **Restored** (the default) is the game as PDZ Restored intends it: Rare's bugs fixed, better guard cover, stealth, help with aiming on a controller, and sounds Rare recorded but never used.
+- **Custom** lets you choose for yourself.
+
+### Language
+
+The game uses your disc's languages, as on an Xbox 360. Pick one in the settings window (Display tab, Language).
+
 ### US Platinum Hits
 
 The US Platinum Hits disc works as it is:
@@ -185,7 +205,7 @@ The US Platinum Hits disc works as it is:
 
 ## Status
 
-Status: 1.0 is the current release (November 2026), out for the game's 21st anniversary. It's playable from start to finish; see the release notes for what's new. So far it has been tested on one PC with an NVIDIA GPU.
+Status: 1.0.5 is the current release (December 2026). It's playable from start to finish; see the release notes for what's new. So far it has been tested on one PC with an NVIDIA GPU.
 
 Reports from other PCs are very welcome, especially with AMD or Intel graphics cards or older processors. Please [open an issue](https://github.com/EddieVanHelgen/PerfectDarkZeroRestored/issues) and attach the newest log from the `logs` folder next to `PDZRestored.exe`. The settings window's Advanced tab has a button that opens it.
 

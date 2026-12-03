@@ -40,7 +40,8 @@ No game files come with it. You need your own copy of the game.
   Cutscenes stay in sync with their sound.
 - A music choice for multiplayer matches, which can also play your own MP3s (see below).
 - A settings window with display, graphics, frame rate, gameplay, map pack and control options, including a field
-  of view slider, a Performance / Quality visual preset and a Restored / Original gameplay choice.
+  of view slider, a Performance / Quality visual preset and an Original / Restored gameplay choice.
+- Ultrawide (21:9 and 32:9) and 16:10 screens, the Steam Deck's included.
 - Safe mode, for when something goes wrong.
 - Designed for a controller. Mouse and keyboard work too, and every key, mouse button and the wheel can be rebound.
 
@@ -96,6 +97,22 @@ gadgets, drive vehicles or hurt Jo's allies. If Jo leaves him behind (a door she
 the level), he is moved to a guard ahead by himself. Restart mission keeps Counter-Op. On Bridge the jetpack riders
 stay the game's own.
 
+## Original or Restored?
+
+The Gameplay tab asks how you want to play. You can change your mind at any time.
+
+- **Original** is Rare's Xbox 360 game as it shipped. You get a higher resolution, a higher frame rate, mouse and
+  keyboard, and fixes for crashes and game-breaking problems. Nothing else.
+- **Restored** (the default) is the game as PDZ Restored intends it: Rare's bugs fixed, better guard cover, stealth,
+  help with aiming on a controller, and sounds Rare recorded but never used.
+- **Custom** lets you choose for yourself, in the window or in `settings\hardware.toml`. Nothing you set is changed.
+
+Original and Restored set all the gameplay switches each time the game starts. Your graphics, controls and display
+settings are never touched. If you update from an older version, you start on Restored and your own settings are kept.
+
+The modes and maps PDZ Restored adds to the menus (Counter-Op, the finished multiplayer modes and the extra maps) have
+their own row, "Restored modes and maps". They stay available in Original unless you switch that row off.
+
 ## Settings worth knowing
 
 - **VSync** (Display tab):
@@ -106,13 +123,16 @@ stay the game's own.
   - **Off** can tear. It no longer speeds up the game's timing.
 - **Visual preset** (Graphics tab): Performance (the default) is Rare's look with distant lights fixed, at up to
   120 fps. Quality adds longer shadows and full streetlight beams at a steady 60 fps. Custom lets you choose.
-- **Restored or Original** (Gameplay tab): Restored is the game as PDZ Restored intends it: guard cover fixes,
-  stealth, aim enhancements and restored sounds. Original turns those four off. Custom lets you mix. Bug fixes
-  with no switch stay on. Changes take effect when a level starts.
+- **Original or Restored** (Gameplay tab): see below.
 - **Stealth** (Gameplay tab, part of Restored): on the Laboratory, the Nightclub docks, the Subway and the Mansion
   grounds, calm guards notice you more slowly in the dark and can be crept up on. Seen or loud, they are Rare's own
   guards. Off: guards as on the Xbox 360.
-- **Guard voices** (Gameplay tab): how loud characters speak. The default is +3 dB; 0 dB is Rare's level.
+- **Guard voices** (Gameplay tab): how loud characters speak. The default, 0 dB, is Rare's level.
+- **Aspect ratio** (Display tab): Auto fills a 16:10, 21:9 or 32:9 screen while you play, and the HUD keeps its shape.
+  Menus, videos and cutscenes stay 16:9, as they were made.
+- **Monitor** (Display tab): the screen the game opens on, by name.
+- **Language** (Display tab): the languages on your own disc.
+- **Vibration** (Controls tab): On or Off.
 - **Resolution** (Display tab): Desktop resolution is your screen's own size. If you updated from an older
   version and Fullscreen looks soft, the row will show 1920 x 1080: pick Desktop resolution once.
 - **Mouse and keyboard:** Esc pauses the game. In menus, Esc goes back and **P** is Start (you need it to start a
@@ -122,24 +142,11 @@ stay the game's own.
 
 ## Your own music in multiplayer
 
-You can add your own MP3 files to the multiplayer Music choice:
+Put your MP3 files in the `music` folder next to `PDZRestored.exe`. They appear in the multiplayer Music choice (the
+MUSIC row on the match setup screen) as `REMIX: <title>`, after the game's own tracks. Random picks from them too.
 
-1. Put the MP3s in a folder of their own.
-2. Open `settings\hardware.toml` (next to `PDZRestored.exe`) in a text editor and add this line with your folder's
-   path. Write each `\` twice:
-
-   ```
-   pdz_mp_music_custom_dir = "C:\\path\\to\\your\\mp3s"
-   ```
-
-   To make them louder or quieter, also add this line. The number is in dB, for example `-3.0` or `2.0`:
-
-   ```
-   pdz_mp_music_custom_volume_db = 0.0
-   ```
-
-3. Start the game. Your tracks appear in the Music row of the multiplayer setup screen as `REMIX: <title>`, after
-   the game's own tracks. Random picks from them too.
+The settings window's Music tab opens that folder, lets you pick another one, shows how many MP3s it found and has a
+volume slider. 0 dB is the level of Rare's own music. The campaign keeps its own music.
 
 ## Performance
 
