@@ -46,19 +46,18 @@ REXCVAR_DEFINE_BOOL(pdz_snd_hit_log, false, "Debug",
 REXCVAR_DEFINE_BOOL(pdz_fix_character_hit_sound, true, "Gameplay",
                     "Restored sound (Thu 26 Nov): a bullet hit on a living character without armour sounds like flesh "
                     "(the game's own flesh hit, as on a corpse) instead of a bullet hitting concrete. Hits on a "
-                    "character still wearing armour keep the game's hard sound. Needs pdz_restored_sounds")
+                    "character still wearing armour keep the game's hard sound")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 // Mon 30 Nov evening: on the 360 a shot guard sounds like flesh (seen in testing: the Nightclub docks guard, armoured), so the
 // hard hit kept for armour above is ours, not Rare's. Where the surface comes from: Rare's hit report 8223F2A0 copies
 // it from word +28 of the model's hit-sphere entry (32 bytes: +8 body part, +12 centre, +24 radius, +28 surface; table
 // [[hit geometry]+0]+32 / +36), and that word was 0 in every character hit logged. Why it is 0 in ours was not found
 // within the hour, so every hit on a living character is flesh only.
-REXCVAR_DEFINE_BOOL(pdz_fix_character_hit_flesh_only_Mon30Nov, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_fix_character_hit_flesh_only_Mon30Nov, false, "Gameplay",
                     "Restored sound (Mon 30 Nov evening): a bullet hit on ANY living character sounds like flesh, armoured "
                     "or not, as on the 360 (the Nightclub docks guard). Off = an armoured character keeps the hard hit "
                     "(pdz_fix_character_hit_sound's armour exception)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DECLARE(bool, pdz_restored_sounds);
 
 namespace pdz::magsec
 {
@@ -219,8 +218,7 @@ namespace pdz::hitsnd
   // unarmoured character whose stone sound is to be left out?
   bool MuteCharacterImpact(PPCContext &ctx, uint8_t *base)
   {
-    if (uint32_t(ctx.lr) != 0x82549C28u || ctx.r6.u32 != 0 || !REXCVAR_GET(pdz_fix_character_hit_sound) ||
-        !REXCVAR_GET(pdz_restored_sounds))
+    if (uint32_t(ctx.lr) != 0x82549C28u || ctx.r6.u32 != 0 || !REXCVAR_GET(pdz_fix_character_hit_sound))
       return false;
     const uint32_t ch = ctx.r4.u32;
     if (!Ok(base, ch, 0x60))

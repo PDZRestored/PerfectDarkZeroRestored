@@ -52,6 +52,7 @@
 // sub_82792100 (builds the XM_TIMER message; called only for a firing timer). The front-end controls use 16 ms timers
 // (id 0xAABBCCDD, e.g. sub_82799010), so their rate is min(frames/s, ~60): the check that the front end at 120
 // (pdz_frontend_120) keeps the XUI animations at real-time speed.
+#include "../../setup/screens_Fri04Dec.h"
 #include "game_pace.h"
 #include "cpu_placement.h"
 
@@ -93,6 +94,10 @@
 #include "../../game_cvars.h"   // pdz_fps60_unlock
 #include "../../game_patches.h" // the presentation interval patch (pdz_fps60_unlock or the pacing)
 
+namespace pdz::gameplay_preset
+{
+  void LogAtLevelStart(const std::string &level); // gameplay_preset_Wed02Dec.cpp
+}
 namespace pdz::fixedsteps
 {
   void LogReleaseSettings(); // fixed_steps_Sat28Nov.cpp
@@ -271,7 +276,7 @@ REXCVAR_DEFINE_STRING(pdz_present_pacing, "fixed", "Render",
                       "(present: also 'present pacing:' lines every 10 s)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
-REXCVAR_DEFINE_BOOL(pdz_display_switch_120, true, "Render",
+REXCVAR_DEFINE_BOOL(pdz_display_switch_120, false, "Render", // (Thu 3 Dec, 1.0.5) off: a display's mode is never changed
                     "pdz_sp_120 on a display above 120 Hz that 120 doesn't divide (144, 165 Hz), pdz_present_pacing "
                     "auto: the display is switched to 120 Hz at its current resolution for the game's run (Windows "
                     "puts it back when the game exits) when it has that mode; else VRR capped at exactly 120 fps on a "
@@ -331,10 +336,11 @@ REXCVAR_DEFINE_BOOL(pdz_pace_state_log, false, "Render",
                     "level id byte changes, read in the present step (front end, loading, level)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
-REXCVAR_DEFINE_BOOL(pdz_frontend_120, false, "Render",
+REXCVAR_DEFINE_BOOL(pdz_frontend_120, true, "Render", // (Thu 3 Dec) on by default in both presets: frame rate, not design; hand-tested
                     "With pdz_fix_frontend_pacing and pdz_null_refresh_hz in effect: the front end runs at the paced "
                     "rate like the levels (one frame per guest vblank, 120 fps at 120 Hz) instead of about 60. The "
-                    "menus' XUI timers fire at most every 16 ms whatever the frame rate (pdz_clock line: xui timers)")
+                    "menus' XUI timers fire at most every 16 ms whatever the frame rate (pdz_clock line: xui timers). On by "
+                    "default since Thu 3 Dec (both the Original and the Restored preset); false = about 60")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace
@@ -1141,6 +1147,7 @@ bool PdzFrontendPace()
           g_auto_prev_valid = false;
           g_auto_prev_cs = g_cs_calls.load(std::memory_order_relaxed);
         }
+        pdz::gameplay_preset::LogAtLevelStart(sp ? std::string(sp->name) : (raw.empty() ? "?" : raw)); // (Wed 2 Dec)
         REXLOG_INFO("pdz_pace: level {} (id {}, Rare's '{}'): {}", sp ? std::string(sp->name) : (raw.empty() ? "?" : raw),
                     id, raw,
                     g_all_levels_60    ? "locked 60 (pdz_sp_120 off, paced: pdz_sp_60_paced)"
@@ -1916,19 +1923,27 @@ namespace pdz::pace
     // (Mon 30 Nov evening) the guest's vblanks are paced: vsync on, or the SDK's guest_vblank_paced_Mon30Nov
     bool GuestPaced() { return FlagTrue("vsync", true) || FlagTrue("guest_vblank_paced_Mon30Nov", true); }
 
-    uint32_t PrimaryDisplayHz()
+    // (Fri 4 Dec) The screen the game opens on (the settings window's Monitor row), else the main one.
+    std::wstring GameDevice()
+    {
+      static const std::wstring device = pdz::screens::Chosen();
+      return device;
+    }
+
+    uint32_t GameDisplayHz()
     {
       DEVMODEW mode{};
       mode.dmSize = sizeof(mode);
-      if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) || mode.dmDisplayFrequency <= 1)
+      const std::wstring device = GameDevice();
+      if (!EnumDisplaySettingsW(device.empty() ? nullptr : device.c_str(), ENUM_CURRENT_SETTINGS, &mode) || mode.dmDisplayFrequency <= 1)
       {
         return 0;
       }
       return uint32_t(mode.dmDisplayFrequency);
     }
 
-    // pdz_present_pacing (log 272): the primary display's exact refresh (its signal's, e.g. 119.88; EnumDisplaySettings
-    // rounds) and whether its EDID advertises variable refresh rate. The window opens there (monitor 0).
+    // pdz_present_pacing (log 272): the game's display's exact refresh (its signal's, e.g. 119.88; EnumDisplaySettings
+    // rounds) and whether its EDID advertises variable refresh rate.
     struct DisplayInfo
     {
       double hz = 0.0; // 0 = unknown
@@ -2059,12 +2074,10 @@ namespace pdz::pace
       return true;
     }
 
-    DisplayInfo PrimaryDisplayInfo()
+    DisplayInfo GameDisplayInfo(const std::wstring &device_name = GameDevice())
     {
       DisplayInfo d;
-      MONITORINFOEXW monitor{};
-      monitor.cbSize = sizeof(monitor);
-      if (!GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor))
+      if (device_name.empty())
       {
         return d;
       }
@@ -2089,7 +2102,7 @@ namespace pdz::pace
         source.header.adapterId = path.sourceInfo.adapterId;
         source.header.id = path.sourceInfo.id;
         if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
-            wcscmp(source.viewGdiDeviceName, monitor.szDevice) != 0)
+            device_name != source.viewGdiDeviceName)
         {
           continue;
         }
@@ -2144,7 +2157,11 @@ namespace pdz::pace
       }
       if (d.hz <= 1.0)
       {
-        d.hz = double(PrimaryDisplayHz());
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        d.hz = EnumDisplaySettingsW(device_name.c_str(), ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1
+                   ? double(mode.dmDisplayFrequency)
+                   : 0.0;
       }
       return d;
     }
@@ -2288,7 +2305,7 @@ namespace pdz::pace
         return double(hz);
       }
       const std::string want = WantedPacing(true);
-      DisplayInfo d = PrimaryDisplayInfo();
+      DisplayInfo d = GameDisplayInfo();
       // Above 120 Hz where 120 isn't a division of the refresh (144, 165): 120 Hz if the display has it, else VRR
       // capped at exactly 120, else the even division (pdz_display_switch_120).
       std::string switch_note;
@@ -2299,7 +2316,7 @@ namespace pdz::pace
         const double before = d.hz;
         if (SwitchPrimaryTo120(switch_note))
         {
-          d = PrimaryDisplayInfo();
+          d = GameDisplayInfo();
           if (d.hz < 118.0 || d.hz > 122.0)
           {
             d.hz = 120.0; // the new mode isn't reported yet
@@ -2455,7 +2472,7 @@ namespace pdz::pace
           at += e->Size;
         }
       }
-      const DisplayInfo d = PrimaryDisplayInfo();
+      const DisplayInfo d = GameDisplayInfo();
       const int32_t workers = rex::cvar::GetFlagByName("pdz_native_record_workers").empty()
                                   ? 0
                                   : std::atoi(rex::cvar::GetFlagByName("pdz_native_record_workers").c_str());
@@ -2515,7 +2532,7 @@ namespace pdz::pace
     {
       const std::string wanted = WantedPacing(false);
       const HostInfo host = DetectHost();
-      const uint32_t reported = PrimaryDisplayHz();
+      const uint32_t reported = GameDisplayHz();
       // pdz_sp_60_paced: pdz_sp_120 off takes the same paced path (every single player level locked to 60).
       const bool sp120 = want == 0 && (REXCVAR_GET(pdz_sp_120) || REXCVAR_GET(pdz_sp_60_paced));
       double guest_hz = want > 0 ? double(want) : 0.0;
@@ -2566,7 +2583,7 @@ namespace pdz::pace
     const bool paced_60 = !REXCVAR_GET(pdz_sp_120) && REXCVAR_GET(pdz_sp_60_paced);
     if (want == 0 && (REXCVAR_GET(pdz_sp_120) || paced_60))
     {
-      const uint32_t display = PrimaryDisplayHz();
+      const uint32_t display = GameDisplayHz();
       // fixed paces any display at its own refresh (or an even division of it); vrr / latch / present assume 120 Hz.
       const uint32_t min_display = !g_present_mode && WantedPacing(false) == "fixed" ? 30u : 119u;
       if (!null_backend || !GuestPaced() || display < min_display)
@@ -2604,7 +2621,7 @@ namespace pdz::pace
       }
       else
       {
-        const uint32_t hz = want < 0 ? PrimaryDisplayHz() : uint32_t(want);
+        const uint32_t hz = want < 0 ? GameDisplayHz() : uint32_t(want);
         if (hz < 30)
         {
           REXLOG_WARN("pdz_pace: pdz_null_refresh_hz {} ignored: {}", want,
@@ -2687,6 +2704,31 @@ namespace pdz::pace
       *raw = name;
     }
     return sp ? std::string(sp->name) : std::string();
+  }
+
+  // (Fri 4 Dec) The window opened on, or was moved to, this screen: what can follow it while the game runs does. The
+  // presenter finds the new screen's vblanks by itself (its exact rate is given here); VRR's cap follows from the next
+  // scene. The guest's own vblank rate is fixed at the start, so a screen with another rate gets an even timer until then.
+  void OnWindowScreen(const std::wstring &device, bool first)
+  {
+    const DisplayInfo d = GameDisplayInfo(device);
+    if (d.hz > 1.0 && g_active && !g_present_mode)
+    {
+      if (g_vrr)
+      {
+        g_vrr_display_hz.store(d.hz, std::memory_order_relaxed);
+        g_vrr_cap_hz = std::clamp(std::floor(d.hz) - double(REXCVAR_GET(pdz_vrr_cap_below)), 30.0, 120.0);
+      }
+      else if (std::strcmp(g_pacing_name, "fixed") == 0)
+      {
+        rex::graphics::null_gpu::SetDisplayRefreshHz(d.hz);
+      }
+    }
+    const double n = d.hz > 1.0 && g_hz ? d.hz / double(g_hz) : 0.0;
+    const bool even = n > 0.9 && std::fabs(n - std::round(n)) * double(g_hz) < 1.6;
+    REXLOG_INFO("pdz_pace: the game's window {} the screen '{}' at {:.3f} Hz (pacing {}, {} Hz guest vblanks{})",
+                first ? "is on" : "was moved to", d.name, d.hz, g_pacing_name, g_hz,
+                even || g_vrr || d.hz <= 1.0 ? "" : ": not a match for this screen, an even timer until the next start");
   }
 
   double VrrDisplayHz() { return g_vrr ? g_vrr_display_hz.load(std::memory_order_relaxed) : 0.0; }

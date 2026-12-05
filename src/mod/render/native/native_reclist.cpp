@@ -196,6 +196,12 @@ namespace pdz::native
       case Op::kSetPipelineState:
         l->SetPipelineState(*reinterpret_cast<ID3D12PipelineState *const *>(d));
         break;
+      case Op::kCall:
+      {
+        const auto &a = *reinterpret_cast<const reclist::Call *>(d);
+        a.fn(l, a.data);
+        break;
+      }
       case Op::kResourceBarrier:
       {
         const auto &h = *reinterpret_cast<const reclist::ItemsHead *>(d);

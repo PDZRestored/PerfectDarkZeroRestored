@@ -434,10 +434,10 @@ namespace pdz::native::pipeline_seed
       };
       {
         std::lock_guard lock(s.mutex);
-        s.line2 = L"First start only: the game's pipelines are built now, so play doesn't stutter.";
+        s.line2 = L"First start only: getting the graphics ready now, so the game doesn't stutter later.";
       }
       // 1. The shaders.
-      say(L"Preparing graphics: loading the shaders", 0.02);
+      say(L"Preparing graphics: step 1 of 4", 0.02);
       auto t = std::chrono::steady_clock::now();
       for (const uint64_t vs : vs_set)
       {
@@ -446,7 +446,7 @@ namespace pdz::native::pipeline_seed
       }
       load_ms = MsSince(t);
       // 2a. Collect: the patch and variant sources, on copies (nothing kept, nothing logged).
-      say(L"Preparing graphics: the shader patches", 0.08);
+      say(L"Preparing graphics: step 2 of 4", 0.08);
       t = std::chrono::steady_clock::now();
       if (depth20e4::batch::BeginCollect())
       {
@@ -479,11 +479,11 @@ namespace pdz::native::pipeline_seed
         blend7e3::ResetForSeed();
         collect_ms = MsSince(t);
         // 2b. Every source at once, on all cores.
-        say(L"Preparing graphics: compiling the shader patches", 0.15);
+        say(L"Preparing graphics: step 3 of 4", 0.15);
         batch = depth20e4::batch::CompileCollected(threads);
       }
       // 2c. For real: the cached shaders patched (the compiles above taken), the variants built and kept.
-      say(L"Preparing graphics: the pipelines", 0.85);
+      say(L"Preparing graphics: step 4 of 4", 0.85);
       t = std::chrono::steady_clock::now();
       for (const auto &[ps, w] : ps_work)
       {

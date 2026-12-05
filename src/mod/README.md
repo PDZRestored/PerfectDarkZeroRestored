@@ -566,7 +566,7 @@ active fixes.
 | Setting | Default | What it does |
 |---|---|---|
 | `pdz_game_fixes` | `true` | Master switch |
-| `pdz_fix_tu_cover_cooldown` | `true` | Title Update 3: after leaving cover (exit finished, exit started from cover, forced exit) the cover scan / prompt (`sub_824F4AB8` from the cover update) is skipped for 1.0 s of cover-update time (TU3 player +7520); a spawn clears it. Most likely Rare's fix for the cover wall clip |
+| `pdz_fix_tu_cover_cooldown` | `true` | **Retired (no effect):** the cooldown below is built into the TU3 exe and always on; the switch is kept only so old `hardware.toml` files load. Title Update 3: after leaving cover (exit finished, exit started from cover, forced exit) the cover scan / prompt (`sub_824F4AB8` from the cover update) is skipped for 1.0 s of cover-update time (TU3 player +7520); a spawn clears it. Most likely Rare's fix for the cover wall clip |
 | `pdz_fix_derez_snapshot` | `true` | Emulation fix, not a game bug: the death "de-rez" effect's 256 x 256 body snapshot (resolved into [82DA3958] by `sub_825E6AD8`, read on the CPU by the DeResThread `sub_825E6CD0`) is registered with the SDK's resolve readback ranges, so it reaches guest memory and the cubes appear. Off clears the snapshot memory (original: no cubes). BUG_AUDIT VR8-VR10 |
 | `pdz_fix_tu_datacore_null` | `true` | TU3 (U7): the Datacore level script (`sub_822F8000`) skips its two tracked-character blocks when +2592 is 0 (mid-function hooks before `822F89A0` / `822F8D64`, jumping to `822F8CDC` / `822F8F98` like TU3) |
 | `pdz_fix_tu_bot_task_null` | `true` | TU3 (U8): the four multiplayer bot task functions leave when the task's mode object (+76) is 0 (before `821BC518`, `821BC7F8`, `821C08E8`, `821BF590`). Never 0 in launch; a guard |

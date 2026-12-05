@@ -734,10 +734,41 @@ REX_HOOK_RAW(sub_821B5DF8)
   }
 }
 
+namespace pdz::magsec
+{
+  bool PathOn(); // magsec_path_log_Mon30Nov.cpp (pdz_magsec_path_log_Mon30Nov)
+  void PathStretch(PPCContext &ctx, uint8_t *base, const float start[3], const float aim[3], uint32_t flags, uint32_t record);
+}
+// (overnight Tue 1 Dec, cover4_Tue01Dec.cpp) a shot during a lean out of cover: how far it passes the captured point (log)
+void PdzCoverKeepAimShot_Tue01Dec(uint8_t *base, uint32_t shooter, uint32_t origin_p, uint32_t aim_p);
+
 // sub_8223FC00 [82238938](shooter, weapon, &origin, &aim point, ...): one
 // hitscan shot; counted per tracked enemy.
 REX_HOOK_RAW(sub_8223FC00)
 {
+  PdzCoverKeepAimShot_Tue01Dec(base, ctx.r3.u32, ctx.r5.u32, ctx.r6.u32);
+  if (pdz::magsec::PathOn())
+  {
+    // Mon 30 Nov: one stretch of a logged Magsec shot (r5 &start, r6 &aim, r7 flags, r9 the hit record)
+    float start[3], aim[3];
+    for (int i = 0; i < 3; ++i)
+    {
+      uint32_t a, b;
+      std::memcpy(&a, base + ctx.r5.u32 + 4 * i, 4);
+      std::memcpy(&b, base + ctx.r6.u32 + 4 * i, 4);
+      a = _byteswap_ulong(a);
+      b = _byteswap_ulong(b);
+      std::memcpy(&start[i], &a, 4);
+      std::memcpy(&aim[i], &b, 4);
+    }
+    const uint32_t flags = ctx.r7.u32, record = ctx.r9.u32;
+    PPCContext saved = ctx;
+    aim_assist::OnShotTU3(base, ctx.r3.u32, ctx.r5.u32, ctx.r6.u32);
+    __imp__sub_8223FC00(ctx, base);
+    PPCContext c2 = saved;
+    pdz::magsec::PathStretch(c2, base, start, aim, flags, record);
+    return;
+  }
   const uint32_t shooter = ctx.r3.u32;
   aim_assist::OnShotTU3(base, shooter, ctx.r5.u32, ctx.r6.u32); // pdz_autoaim_log (cheap when off)
   if (REXCVAR_GET(pdz_ai_behaviour_log) || REXCVAR_GET(pdz_ai_shoot_from_here))

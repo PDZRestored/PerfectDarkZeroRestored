@@ -22,6 +22,8 @@ namespace pdz::settings_ui
     // The game files are the US Platinum Hits disc's (first_run::PlatinumDisc): both map packs are on the disc, so
     // the Map packs tab shows them as included and no pack package is installed on top.
     bool packs_on_disc = false;
+    // (Wed 2 Dec) the game files' folder: the Language row lists the languages on the disc
+    std::filesystem::path game_data_root;
   };
 
   enum class Choice

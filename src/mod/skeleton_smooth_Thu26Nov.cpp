@@ -66,6 +66,20 @@ REXCVAR_DEFINE_BOOL(pdz_fix_scripted_smooth_root, true, "Gameplay",
                     "ends in the same place. Off = only her pose is smoothed")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+// Mon 30 Nov (catch-up job): other characters' scripted clips. Jack's mount on River stepped at 30 Hz like Jo's turret
+// mount did: the same held-key mode 0. The Thu 26 Nov census saw mode 0 outside cutscenes only on the mount clips (Jo's,
+// Counter-Op player 2's); inside cutscenes the 8-key blocks (render/cutscene_smooth.cpp has those). So for any other
+// character (class 33 NPC or 2 player at +12), outside a cutscene, every slot in mode 0 with a real clip of more than 8
+// keys (10-70 keys a second) gets Rare's linear mode for the bones call and (with pdz_fix_scripted_smooth_root) the
+// time / root call, written back after each, exactly as for Jo.
+REXCVAR_DEFINE_BOOL(pdz_fix_scripted_smooth_others_Mon30Nov, true, "Gameplay",
+                    "With pdz_fix_scripted_smooth: other characters' scripted moves (Jack getting on the hovercraft on "
+                    "River, Counter-Op player 2's turret mount) are smooth at 60 / 120 too. Rare plays these clips "
+                    "without interpolation (each 1/30 s key held); they are now sampled with Rare's own linear mode "
+                    "between the same keys, outside cutscenes. Timing, events and end positions stay Rare's. Off = "
+                    "only Jo's moves are smoothed")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 // Thu 26 Nov evening: the ladder. While Jo climbs (player 1's camera top mode is the ladder mode 82095F70), her climb clip
 // (main slot: 26 keys / 0.833 s, rate 1.8, cubic, play mode 1 = stop at the end) is restarted at t = 0 by Rare's ladder
 // code each time it ends. Rare's step (rate x step) does not divide the clip: at 60 the 34th frame only has 0.008 of t
@@ -290,12 +304,19 @@ namespace pdz::skel
 {
   int Linearize(uint8_t *base, uint32_t obj, uint32_t *held, int max);
 
+  int LinearizeOther(uint8_t *base, uint32_t obj, uint32_t *held, int max);
+
   void TimeBefore(uint8_t *base, uint32_t obj, double step)
   {
     t_root_n = 0;
     t_rate_n = 0;
     if (obj != PlayerOne(base))
+    {
+      if (REXCVAR_GET(pdz_fix_scripted_smooth) && REXCVAR_GET(pdz_fix_scripted_smooth_root) &&
+          REXCVAR_GET(pdz_fix_scripted_smooth_others_Mon30Nov))
+        t_root_n = LinearizeOther(base, obj, t_root_held, 8);
       return;
+    }
     if (REXCVAR_GET(pdz_fix_scripted_smooth) && REXCVAR_GET(pdz_fix_scripted_smooth_root))
       t_root_n = Linearize(base, obj, t_root_held, 8);
     LadderBefore(base, obj, step);
@@ -350,6 +371,68 @@ namespace pdz::skel
         continue;
       base[smp + 167] = 1;
       held[n++] = smp;
+    }
+    return n;
+  }
+
+  // pdz_fix_scripted_smooth_others_Mon30Nov: another character (class 33 NPC / 2 player), outside a cutscene: each slot
+  // in mode 0 with a real clip of more than 8 keys (the cutscene blocks have 8) at 10-70 keys a second is put in linear
+  // mode 1; *held gets them (the caller writes 0 back). One log line per character and clip (up to 200).
+  int LinearizeOther(uint8_t *base, uint32_t obj, uint32_t *held, int max)
+  {
+    int n = 0;
+    if (!pdz::guestmem::Ok(base, obj, 76))
+      return 0;
+    const uint32_t cls = L32(base, obj + 12);
+    if (cls != 33 && cls != 2)
+      return 0;
+    const uint32_t cs = L32(base, 0x82D6BFD8u + 68);
+    if (pdz::guestmem::Ok(base, cs, 16) && L32(base, cs + 12) == 3)
+      return 0; // (a cutscene plays: render/cutscene_smooth.cpp's)
+    const uint32_t A = L32(base, obj + 72);
+    if (!pdz::guestmem::Ok(base, A, 8))
+      return 0;
+    const uint32_t S = L32(base, A + 4);
+    if (!pdz::guestmem::Ok(base, S, 64))
+      return 0;
+    const uint32_t nodes = L32(base, S + 12), head = L32(base, S + 20);
+    if (!head || !pdz::guestmem::Ok(base, nodes, 8))
+      return 0;
+    int32_t i = int16_t(int32_t(head - nodes) >> 3);
+    for (int g = 0; i != -1 && g < 24 && n < max; ++g)
+    {
+      const uint32_t node = nodes + uint32_t(i) * 8;
+      if (!pdz::guestmem::Ok(base, node, 8))
+        break;
+      const uint32_t slot = L32(base, node + 4);
+      i = int16_t(L16(base, node + 2));
+      if (!pdz::guestmem::Ok(base, slot, 340))
+        continue;
+      const uint32_t smp = slot + 16, clip = L32(base, smp);
+      if (L32(base, smp + 164) != 0 || !pdz::guestmem::Ok(base, clip, 68))
+        continue;
+      const float len = LF(base, clip + 28);
+      const uint32_t keys = L16(base, clip + 34);
+      if (!(len > 0.05f && len < 60.0f) || keys <= 8 || keys > 1000 || keys / len < 10.0f || keys / len > 70.0f)
+        continue;
+      base[smp + 167] = 1;
+      held[n++] = smp;
+      static std::mutex mu;
+      static std::vector<uint64_t> seen;
+      static std::atomic<uint32_t> lines{0};
+      if (lines.load(std::memory_order_relaxed) < 200)
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        const uint64_t k = (uint64_t(obj) << 32) | clip;
+        if (lines < 200 && std::find(seen.begin(), seen.end(), k) == seen.end())
+        {
+          seen.push_back(k);
+          ++lines;
+          REXLOG_INFO("pdz_skel: {} {:08X} (class {}) plays a scripted clip in Rare's held-key mode: {} keys / {:.3f} s, slot id {}: "
+                      "sampled in Rare's linear mode (pdz_fix_scripted_smooth_others_Mon30Nov)",
+                      cls == 33 ? "character" : "player", obj, cls, keys, len, base[slot]);
+        }
+      }
     }
     return n;
   }
@@ -413,7 +496,11 @@ namespace pdz::skel
     if (!fix && !log)
       return;
     if (obj != PlayerOne(base))
+    {
+      if (fix && REXCVAR_GET(pdz_fix_scripted_smooth_others_Mon30Nov))
+        t_nheld = LinearizeOther(base, obj, t_held, 8);
       return;
+    }
     if (log)
     {
       t_in = true;

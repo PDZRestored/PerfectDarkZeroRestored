@@ -146,6 +146,7 @@ REX_EXTERN(__imp__sub_82140500);
 namespace pdz::fixedsteps
 {
   void AfterFrameClock(PPCContext &ctx, uint8_t *base); // fixed_steps_Sat28Nov.cpp
+  void FreezeStep(PPCContext &ctx, uint8_t *base);      // fixed_steps_Sat28Nov.cpp (pdz_test_freeze_Tue01Dec)
 }
 
 namespace
@@ -346,6 +347,7 @@ REX_HOOK_RAW(sub_82140500)
   // Sat 28 Nov: pdz_fixed_even_steps_Sat28Nov (fixed pacing: the step = the refreshes the frame is shown), before
   // anything below reads the step
   pdz::fixedsteps::AfterFrameClock(ctx, base);
+  pdz::fixedsteps::FreezeStep(ctx, base);
   g_clock_prev_ns.store(g_clock_ns.load(std::memory_order_relaxed), std::memory_order_relaxed);
   g_clock_ns.store(NowNs(), std::memory_order_relaxed);
   rex::graphics::null_gpu::SetPresentOnFrameClock(REXCVAR_GET(pdz_vrr_even_steps_Fri27Nov));

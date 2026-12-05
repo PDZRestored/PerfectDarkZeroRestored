@@ -6,6 +6,7 @@
 #include "frame_timing.h"
 #include "native/native_view.h" // pdz_native_record_thread: the hook's copies of shader object fields
 #include "../guest_readable_Sat21Nov.h" // Sun 22 Nov night (audit): pdz::guestmem::Ok
+#include "native/native_manga_tag_Tue01Dec.h" // Tue 1 Dec: the manga look's object tag
 
 #include <unordered_map>
 
@@ -135,6 +136,7 @@ namespace pdz::shadow
     r.a[7] = 0;
     r.f0_bits = f0_bits;
     r.device = device;
+    r.reserved = pdz::native::manga::g_mesh_tag; // Tue 1 Dec: the manga look's object tag (0 unless it is on)
 
     if (!IsGuestPointer(device))
     {

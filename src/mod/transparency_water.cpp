@@ -39,6 +39,7 @@
 #include <fmt/format.h>
 
 #include "../game_cvars.h"
+#include "render/native/native_manga_tag_Tue01Dec.h"
 
 REX_EXTERN(__imp__sub_82710CC0);
 REX_EXTERN(__imp__sub_826216D0);
@@ -574,7 +575,17 @@ REX_HOOK_RAW(sub_82710CC0)
     REXLOG_INFO("pdz_transwater: #{} mesh sub_82710CC0 r3 {:08X} r4 {:08X} r5 {:08X} r6 {:08X} | {}", seq, ctx.r3.u32,
                 ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, Callers(ctx, base));
   }
+  // Tue 1 Dec: the manga look round 2 tags the draws of this call with Rare's drawable instance (off: one test)
+  const bool manga_tag = pdz::native::manga::TagsOn();
+  if (manga_tag)
+  {
+    pdz::native::manga::MeshCallBegin(ctx, base);
+  }
   __imp__sub_82710CC0(ctx, base);
+  if (manga_tag)
+  {
+    pdz::native::manga::MeshCallEnd();
+  }
   if (t)
   {
     REXLOG_INFO("pdz_transwater: #{} mesh ends", seq);

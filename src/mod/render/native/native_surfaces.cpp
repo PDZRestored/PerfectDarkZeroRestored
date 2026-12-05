@@ -25,6 +25,8 @@
 #include "native_blend7e3.h"
 #include "native_passes.h"
 #include "native_draw.h"
+#include "native_manga_Tue01Dec.h"
+#include "native_fx_Tue01Dec.h"
 #include "native_passdump.h"
 #include "native_recthread.h"
 #include "native_textures.h"
@@ -1151,6 +1153,12 @@ namespace pdz::native
           }
         }
       }
+    }
+
+    // The optional manga look (native_manga_Tue01Dec.h, off by default): its own copy of the scene depth of each view.
+    if (depth && manga::On())
+    {
+      manga::OnDepthResolve(*dev, *src, *dst, dst_fetch, sx, sy, dx, dy, w, h);
     }
 
     im.last_resolve.valid = true;

@@ -1413,6 +1413,22 @@ namespace pdz::native
       tmp.is_vertex = s.is_vertex;
       const std::string hlsl_path = json_path.substr(0, json_path.size() - 5) + ".hlsl";
       LoadLiteralValues(doc, hlsl_path, tmp);
+      // (styles, Tue 1 Dec) the container's declaration names the inputs: BLENDWEIGHT / BLENDINDICES = a mesh on bones
+      if (const json::Value *inputs = doc.Get("vertex_inputs"); inputs && inputs->IsArray())
+      {
+        for (size_t i = 0; i < inputs->size(); ++i)
+        {
+          const std::string_view u = (*inputs)[i].GetString("decl_usage");
+          if (u.substr(0, 11) == "BLENDWEIGHT" || u.substr(0, 12) == "BLENDINDICES") // skinned or bone-attached
+          {
+            s.skinned = true;
+          }
+          if (u.substr(0, 11) == "BLENDWEIGHT")
+          {
+            s.multi_bone = true; // (Wed 2 Dec)
+          }
+        }
+      }
       // Own records win over the parent's.
       for (const FloatLiteral &pl : tmp.float_literals)
       {

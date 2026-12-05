@@ -612,4 +612,45 @@ namespace pdz::setup_ui
     }
     return picked;
   }
+
+  bool PickFolder(const std::wstring &title, std::filesystem::path &out)
+  {
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool picked = false;
+    IFileOpenDialog *dialog = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+    {
+      dialog->SetTitle(title.c_str());
+      IShellItem *at = nullptr;
+      if (!out.empty() && SUCCEEDED(SHCreateItemFromParsingName(out.c_str(), nullptr, IID_PPV_ARGS(&at))))
+      {
+        dialog->SetFolder(at);
+        at->Release();
+      }
+      DWORD options = 0;
+      dialog->GetOptions(&options);
+      dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+      if (SUCCEEDED(dialog->Show(nullptr)))
+      {
+        IShellItem *item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)))
+        {
+          PWSTR path = nullptr;
+          if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+          {
+            out = path;
+            picked = true;
+            CoTaskMemFree(path);
+          }
+          item->Release();
+        }
+      }
+      dialog->Release();
+    }
+    if (SUCCEEDED(init))
+    {
+      CoUninitialize();
+    }
+    return picked;
+  }
 } // namespace pdz::setup_ui

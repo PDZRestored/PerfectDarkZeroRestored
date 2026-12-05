@@ -343,10 +343,12 @@ REXCVAR_DEFINE_BOOL(pdz_game_fixes, true, "Gameplay",
                     "bind_game_fixes_ab (F11) flips it in game")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
-REXCVAR_DEFINE_BOOL(pdz_fix_tu_cover_cooldown, true, "Gameplay",
-                    "Rare's fix from the title update: after leaving cover, the game waits 1 s "
-                    "before looking for cover again (the cover prompt). Official fix, on by "
-                    "default. Needs pdz_game_fixes")
+// Retired (Tue 1 Dec 2026): the 1 s cover cooldown is built into the Title Update 3 exe (824FE6C0, 825006F4,
+// 824FEAE8, countdown 824FE89C), so nothing reads this switch. Kept, in its own category, so hardware.toml files
+// that still have the line load without an unknown-key message.
+REXCVAR_DEFINE_BOOL(pdz_fix_tu_cover_cooldown, true, "Retired",
+                    "No effect (retired): the 1 s wait after leaving cover is part of the game itself (Title "
+                    "Update 3) and always on. Kept only so old hardware.toml files load")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(pdz_fix_tu_datacore_null, true, "Gameplay",
@@ -796,7 +798,7 @@ REXCVAR_DEFINE_STRING(pdz_mp_music_custom_dir, "", "Gameplay",
                       "its file name) and to Random; played by the host (FFmpeg) over the map's ambience, its "
                       "loudness matched to the game's tracks (measured once on a worker thread, kept in "
                       "mp_music_custom.txt in the user data folder), fading in over 2 s and out over 3 s. Empty = "
-                      "off (default). Restart after changing it")
+                      "the \"music\" folder next to PDZRestored.exe (default). Restart after changing it")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_DOUBLE(pdz_mp_music_custom_volume_db, 0.0, "Gameplay",
                       "Multiplayer match music: your own MP3s (pdz_mp_music_custom_dir), extra volume in dB on top "

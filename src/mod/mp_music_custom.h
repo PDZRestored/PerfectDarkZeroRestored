@@ -2,10 +2,15 @@
 // (rex/audio/host_stream.h). Used by mp_music.cpp; see mp_music_custom.cpp.
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 namespace mp_music_custom
 {
+  // The folder in use: pdz_mp_music_custom_dir, else DefaultFolder ("music" next to the exe).
+  std::filesystem::path Folder();
+  std::filesystem::path DefaultFolder();
+  int CountIn(const std::filesystem::path &dir); // the MP3s in it now
   // The files found (scanned once, at the first call; 0 with the cvar empty or the folder missing).
   int Count();
   // "REMIX: <TITLE>", cut to fit the Music row.

@@ -83,6 +83,12 @@ namespace pdz::native
     uint64_t input_layout_hash = 0;
     bool writes_point_size = false;
     bool vertex_texture_fetch = false;
+    // (styles, Tue 1 Dec) The parent container's declaration has BLENDWEIGHT: a multi-bone skinned mesh (Rare's
+    // characters; also the first-person hands, told apart by depth). The manga look's "character" tag comes from this.
+    bool skinned = false;
+    // (Wed 2 Dec) BLENDWEIGHT: a mesh skinned over several bones (a character). A rigid prop on one bone (the docks'
+    // crates, lamp flames) has BLENDINDICES alone: it counts as skinned above, not here.
+    bool multi_bone = false;
 
     // Pixel shaders.
     uint32_t color_outputs = 1;    // bit n = writes SV_Target<n>
@@ -97,6 +103,17 @@ namespace pdz::native
     // Texture2DArray t<n> when it holds a view (BindSrvTable puts the array view of a 2D / stacked / mirror texture
     // there), else its Texture3D t<n> space1. 0 = not patched.
     uint32_t array_slots = 0;
+    // The manga look's cel-lighting clone (native_manga_cel_Tue01Dec.h): same `hash`, other DXIL; non-zero salt here.
+    // The PSO key takes hash ^ salt, the PSO store never records it, and the 7e3 / 20e4 variant maps key it apart.
+    // 0 in every shader of the cache (the normal game's keys are unchanged).
+    uint64_t variant_salt = 0;
+    // The manga look round 2 (Tue 1 Dec): what the clone's patch added. 1 = the view model keeps Rare's lighting (the
+    // cel sites test the pixel's depth against g_Reserved.z's high half), 2 = it writes the draw's object id
+    // (g_Reserved.z's low half) to SV_Target7. 0 in every shader of the cache.
+    uint8_t manga_flags = 0;
+    // The effects lab (native_fx_Tue01Dec.h): the sun / ambient clone's sites (1 ambient occlusion, 2 contact shadows);
+    // its draw puts the lab's texture at table slot 31. 0 in every shader of the cache.
+    uint8_t fx_flags = 0;
 
     // Both.
     // Sidecar "loop_constants_used": bit i = a loop reads loop constant i, the microcode's absolute index

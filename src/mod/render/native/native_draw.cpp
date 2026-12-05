@@ -33,6 +33,9 @@
 #include "native_device.h"
 #include "native_drawdump.h"
 #include "native_labdark.h"
+#include "native_manga_Tue01Dec.h"
+#include "native_manga_cel_Tue01Dec.h"
+#include "native_fx_Tue01Dec.h"
 #include "native_pipeline.h"
 #include "native_shaders.h"
 #include "native_surfaces.h"
@@ -2272,7 +2275,10 @@ namespace pdz::native
       }
       // Never 0 / 1 (the empty and null-table markers). Salted with the table epoch (pdz_native_split_tables): constant
       // through a single-pass frame, so a table of another pass segment is never found.
-      const uint64_t key = (TableKey(r, vs, ps) ^ (g_split.table_epoch * 0x9E3779B97F4A7C15ull)) | 2u;
+      // The optional manga look's material switches (Part B, native_manga_Tue01Dec.h): 0 when none is active.
+      const uint64_t manga_salt = manga::MaterialSalt();
+      const uint64_t fx_salt = ps->fx_flags ? 0xF0F1F2F3F4F5F6F7ull : 0; // the effects lab's slot 31 (its clone only)
+      const uint64_t key = (TableKey(r, vs, ps) ^ (g_split.table_epoch * 0x9E3779B97F4A7C15ull) ^ manga_salt ^ fx_salt) | 2u;
       if (g_frame.srv_tables.Find(key, out))
       {
         bool reuse = true;
@@ -2328,6 +2334,10 @@ namespace pdz::native
           count = std::max(count, kSrvArraySpace * 32 + 32u - uint32_t(__builtin_clz(s->array_slots)));
         }
       }
+      if (ps->fx_flags)
+      {
+        count = std::max(count, fx::kLightPassSlot + 1); // the effects lab's texture (space 0)
+      }
       Descriptor d = dev.AllocSrv(count);
       if (!d.cpu.ptr)
       {
@@ -2341,6 +2351,21 @@ namespace pdz::native
         for (const ShaderTexture &t : s->textures)
         {
           const FetchDecoded fetch = DecodeFetch(r.fetch_be + t.slot * shadow::dev::kFetchConstantBytes);
+          // Manga look, Part B (only while it is on): a flat normal for a DXN normal map, 0 for a known gloss slot. The
+          // slot kind decides the view: Texture2D, the Texture2DArray of a patched tfetch3D, or a Texture3D.
+          if (manga_salt && s == ps && t.dim != TexDim::kCube)
+          {
+            const bool array_path = t.dim == TexDim::k3D && ((s->array_slots >> t.slot) & 1u) && fetch.dimension < 2;
+            const uint32_t kind = t.dim == TexDim::k2D ? 0u : array_path ? 2u : 1u;
+            if (const D3D12_CPU_DESCRIPTOR_HANDLE sub = manga::MaterialSubstitute(dev, ps->hash, t.slot, fetch, kind, vs && vs->skinned);
+                sub.ptr)
+            {
+              D3D12_CPU_DESCRIPTOR_HANDLE dst = d.cpu;
+              dst.ptr += SIZE_T((kind == 2 ? kSrvArraySpace : uint32_t(t.dim)) * 32 + t.slot) * size;
+              dev.CopySrv(dst, sub);
+              continue;
+            }
+          }
           // pdz_native_stacked_array (native_hlslfix.h): a patched tfetch3D slot bound to a 1D / 2D / stacked texture or
           // a resolve mirror reads its Texture2DArray view at space3 t<slot>, as the SDK samples it; its Texture3D slot
           // stays null. A true 3D texture (fetch dimension 2) keeps the Texture3D path, space3 null.
@@ -2418,6 +2443,15 @@ namespace pdz::native
             }
           }
           dev.CopySrv(dst, src);
+        }
+      }
+      if (ps->fx_flags)
+      {
+        if (const D3D12_CPU_DESCRIPTOR_HANDLE lp = fx::SlotSrv(ps->fx_flags); lp.ptr)
+        {
+          D3D12_CPU_DESCRIPTOR_HANDLE dst = d.cpu;
+          dst.ptr += SIZE_T(fx::kLightPassSlot) * size;
+          dev.CopySrv(dst, lp);
         }
       }
       g_frame.srv_tables.Insert(key, d.gpu);
@@ -3282,6 +3316,15 @@ namespace pdz::native
         g_frame.shader_miss = true;
         return false;
       }
+      // The effects lab (off = one test): right before Rare's sun / ambient draw, the AO / contact pass and the copies
+      // of its depth and normals (native_fx_Tue01Dec.h).
+      if (fx::On() && ps->hash == fx::kAmbientShader)
+      {
+        if (const uint8_t *dp = view::Ptr(base, r.device, shadow::dev::kDeviceSize))
+        {
+          fx::BeforeAmbientDraw(dev, r, dp + shadow::dev::kPsAluConstants);
+        }
+      }
       Lap(kStageShaders);
 
       // Pass dump (one chosen frame): the previous targets are read back when the bound set changes. Before
@@ -3391,6 +3434,25 @@ namespace pdz::native
       }
       const IndexReset reset = ResolveIndexReset(base, r, args); // the strip cut value is part of the PSO
       Lap(kStageDecode);
+      // The manga look (off = this one test): Part C's cel-lit clone of the pixel shader, and round 2's (Tue 1 Dec) view
+      // model bypass and object-id output (an opaque scene draw), chosen here where the targets and states are known.
+      if (manga::On() || fx::On())
+      {
+        const bool id_draw = manga::IdDraw(tf.rt_count ? bound.rt[0] : nullptr, tf.rt_count, rs.blendcontrol[0], rs.depthcontrol);
+        // (overnight C4) Comic's inked effects: Rare's particle draws also write the effect mask
+        const bool fx_draw = !id_draw && manga::EffectDraw(r.caller, tf.rt_count ? bound.rt[0] : nullptr, tf.rt_count, rs.blendcontrol[0]);
+        manga::BeforeDraw(tf.rt_count ? bound.rt[0] : nullptr, fx_draw);
+        const uint8_t fxf = ps->hash == fx::kAmbientShader && fx::LightPassSrv().ptr ? fx::LightPassFlags() : uint8_t(0);
+        // (Wed 2 Dec) Comic's character bands for real characters only (several bones), not props on one bone
+        // (Wed 2 Dec fix) Comic's flash steps only for blended draws from Rare's two flash call sites: the same shaders
+        // and callers also draw opaque surfaces (the docks' crates, Datacore's door), which came out flat orange
+        const bool flash_site = (r.caller == 0x825F1260u || r.caller == 0x82710E30u) && rs.blendcontrol[0] != 0x00010001u;
+        ps = manga::DrawVariant(ps, id_draw, fxf, fx_draw, vs && vs->multi_bone, flash_site);
+        if (manga::CelProbeOn())
+        {
+          manga::CelProbe(ps);
+        }
+      }
       const Pipeline *pipe = pipelines.Lookup(vs, ps, args.prim, rs, tf, reset.cut);
       if (!pipe)
       {
@@ -3852,39 +3914,69 @@ namespace pdz::native
       // the screen's middle: ComputeHostViewport, clip disabled). Only the VS position constants change (below);
       // the draw memo keeps the unsqueezed viewport. A shape that spans the whole screen (a fade, a flash) is left
       // alone: the x range of the draw's own vertices (the first big-endian float of each) says so.
-      if (pdz::ultrawide::Factor() > 1.0f || pdz::ultrawide::CensusOn())
+      if (pdz::ultrawide::Factor() != 1.0f || pdz::ultrawide::CensusOn()) // (Thu 3 Dec) narrower (16:10) too
       {
         float lo = 1.0f, hi = 0.0f; // the x range of the draw's own vertices, in their own units (lo > hi: not known)
+        float ylo = 1.0f, yhi = 0.0f; // (Wed 2 Dec) and the y range (a thin rule across the screen is not a fade)
         if (args.user_data && args.stride >= 8 && args.vertex_count != 0 && args.vertex_count <= 4096 && host_width &&
             hv.viewport.Width > 0.0f && shadow::IsGuestPointer(args.data))
         {
           const uint8_t *v = view::Ptr(base, args.data, args.vertex_count * args.stride);
-          float x0 = 0.0f, x1 = 0.0f;
+          float x0 = 0.0f, x1 = 0.0f, y0 = 0.0f, y1 = 0.0f;
           for (uint32_t k = 0; v && k < args.vertex_count; ++k)
           {
-            uint32_t bits;
+            uint32_t bits, ybits;
             std::memcpy(&bits, v + k * args.stride, 4);
+            std::memcpy(&ybits, v + k * args.stride + 4, 4);
             bits = _byteswap_ulong(bits);
-            float x;
+            ybits = _byteswap_ulong(ybits);
+            float x, y;
             std::memcpy(&x, &bits, 4);
+            std::memcpy(&y, &ybits, 4);
             x0 = k ? std::min(x0, x) : x;
             x1 = k ? std::max(x1, x) : x;
+            y0 = k ? std::min(y0, y) : y;
+            y1 = k ? std::max(y1, y) : y;
           }
           if (v && std::isfinite(x0) && std::isfinite(x1))
           {
             lo = x0;
             hi = x1;
           }
+          if (v && std::isfinite(y0) && std::isfinite(y1))
+          {
+            ylo = y0;
+            yhi = y1;
+          }
         }
-        if (pdz::ultrawide::SqueezeDraw(r.caller, uint32_t(r.kind), r.vs_hash, hv.vte_flags, r.render_targets[0], r.frame, lo, hi,
-                                        r.textures[0] != 0))
+        // (Wed 2 Dec) the anchor: 1 = the middle 16:9, 2 = the left edge, 3 = the right edge (the pieces of a HUD
+        // group are anchored together; ultrawide_Mon30Nov.cpp)
+        if (const int anchor = pdz::ultrawide::SqueezeDraw(r.caller, uint32_t(r.kind), r.vs_hash, hv.vte_flags, r.render_targets[0], r.frame,
+                                                           lo, hi, r.textures[0] != 0, ylo, yhi, r.ps_hash);
+            anchor != 0)
         {
+          if (pdz::ultrawide::Factor() < 1.0f)
+          {
+            // (Thu 3 Dec) 16:10: the 2D layer the factor as TALL about the screen's middle (its shape kept, in the
+            // middle 16:9 band of the taller picture)
+            const float fy = pdz::ultrawide::Factor();
+            const float to_ndc_y = host_height && hv.viewport.Height > 0.0f ? 2.0f / hv.viewport.Height : 0.0f;
+            const float middle_y = to_ndc_y != 0.0f ? 1.0f - (float(host_height) * 0.5f - hv.viewport.TopLeftY) * to_ndc_y : 0.0f;
+            hv.ndc_scale[1] *= fy;
+            hv.ndc_offset[1] = middle_y + (hv.ndc_offset[1] - middle_y) * fy;
+          }
+          else
+          {
           const float squeeze = 1.0f / pdz::ultrawide::Factor();
-          const float middle = host_width && hv.viewport.Width > 0.0f
-                                   ? (float(host_width) * 0.5f - hv.viewport.TopLeftX) / hv.viewport.Width * 2.0f - 1.0f
-                                   : 0.0f;
+          // the screen's middle, left and right in the host viewport's NDC
+          const float to_ndc = host_width && hv.viewport.Width > 0.0f ? 2.0f / hv.viewport.Width : 0.0f;
+          const float middle = to_ndc != 0.0f ? (float(host_width) * 0.5f - hv.viewport.TopLeftX) * to_ndc - 1.0f : 0.0f;
+          const float left = to_ndc != 0.0f ? (0.0f - hv.viewport.TopLeftX) * to_ndc - 1.0f : -1.0f;
+          const float right = to_ndc != 0.0f ? (float(host_width) - hv.viewport.TopLeftX) * to_ndc - 1.0f : 1.0f;
+          const float pivot = anchor == 2 ? left : anchor == 3 ? right : middle;
           hv.ndc_scale[0] *= squeeze;
-          hv.ndc_offset[0] = middle + (hv.ndc_offset[0] - middle) * squeeze;
+          hv.ndc_offset[0] = pivot + (hv.ndc_offset[0] - pivot) * squeeze;
+          }
         }
       }
 
@@ -3942,6 +4034,11 @@ namespace pdz::native
             sc->pad[0] = tf.resolution_scale;
           }
           sc->pad[1] = WaterLoopMask(r, ps, vs, dev_ptr); // g_Reserved.y: stacked slots whose layers wrap (pdz_fix_water_loop)
+          if (ps->manga_flags) // g_Reserved.z: the manga look round 2's object id and view-model depth (its clones only)
+          {
+            sc->pad[2] = manga::SystemWord(r, ps->manga_flags, hv.ndc_scale[2], hv.ndc_offset[2], alpha_test.func != 0,
+                                           vs && vs->skinned);
+          }
           for (uint32_t i = 0; i < 3; ++i)
           {
             sc->ndc_scale[i] = hv.ndc_scale[i];
@@ -4182,6 +4279,14 @@ namespace pdz::native
           list->BeginQuery(g_tq.occlusion, D3D12_QUERY_TYPE_OCCLUSION, UINT(trace_query));
         }
       }
+      if (pipe->manga_id) // the manga look round 2: the object-id target as render target 7 (its clones only)
+      {
+        manga::BindIdTarget(dev, bound, tf.rt_count);
+      }
+      if (pipe->manga_fx) // (overnight C4) Comic's effect mask as render target 6 (its effect clones only)
+      {
+        manga::BindFxTarget(dev, bound, tf.rt_count);
+      }
       if (use_index)
       {
         if (!filter || !ls.ib_valid || std::memcmp(&ls.ibv, &ibv, sizeof(ibv)) != 0)
@@ -4347,7 +4452,32 @@ namespace pdz::native
         {
           labdark::AfterAmbientDraw(dev, r, dev_ptr + shadow::dev::kPsAluConstants, bound.rt[0], vp, scissor,
                                     s_rt0_draws - 1);
+          if (manga::On()) // the optional manga look: this view's rect and depth constant
+          {
+            manga::OnAmbientDraw(r, dev_ptr + shadow::dev::kPsAluConstants, bound.rt[0], vp, scissor);
+          }
         }
+        // (Wed 2 Dec, C1) River and Trinity 2 light their scene with Rare's other ambient pass (EF56EE41A2906E05, the
+        // same depth constant c[0]): without it the look had no views there and drew tone only (no lines)
+        else if (ps->hash == 0xEF56EE41A2906E05ull && rt0 != 0 && manga::On())
+        {
+          manga::OnAmbientDraw(r, dev_ptr + shadow::dev::kPsAluConstants, bound.rt[0], vp, scissor);
+        }
+      }
+      // The optional manga look (native_manga_Tue01Dec.h, off by default): right after Rare's scene-to-back-buffer
+      // copy, before the first HUD / text draw. Off: one compare a draw (and the release of what "on" made).
+      if (r.caller == manga::kSceneCopyCaller)
+      {
+        manga::AfterSceneCopy(dev, base, r, tf.rt_count != 0 ? bound.rt[0] : nullptr, vp, scissor);
+        fx::AfterSceneCopy(dev, tf.rt_count != 0 ? bound.rt[0] : nullptr); // the effects lab: SSR, debug views
+      }
+      if (manga::LogOn())
+      {
+        manga::NoteDraw(r, (tf.rt_count != 0 && bound.rt[0]) ? bound.rt[0]->guest : 0);
+      }
+      if (manga::SplitLogOn())
+      {
+        manga::SplitLogDraw(r, tf.rt_count != 0 ? bound.rt[0] : nullptr);
       }
       return true;
     }

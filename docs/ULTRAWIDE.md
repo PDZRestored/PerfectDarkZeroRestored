@@ -53,3 +53,17 @@ rings, a menu's panel) keeps its shape.
 
 Code: `src/mod/render/ultrawide_Mon30Nov.cpp`, the two display-aspect lines in `src/mod/render/native/native_present.cpp`
 and the 2D block in `src/mod/render/native/native_draw.cpp`.
+
+## 16:10 (Thu 3 Dec)
+
+The same setting covers screens narrower than 16:9 (a Steam Deck's 1280x800, a 1920x1200 monitor):
+
+- `"auto"`: on a window narrower than 16:9 the view keeps the game's horizontal extent and gains height (a little more
+  above and below; nothing is stretched and nothing is cut from the sides). 16:10 is as far as it goes: a narrower
+  window shows the 16:10 picture with bars.
+- `"16:10"`: always that shape (on a 16:9 screen: a preview with bars at the sides).
+- The HUD, text and prompts keep their shape and sit in the middle 16:9 band of the taller picture.
+- Menus, loading screens, videos, cutscenes and split screen stay 16:9, with bars above and below.
+- How: the projection is rebuilt with the aspect x 0.9 and a taller vertical angle (its tangent over 0.9), so the
+  horizontal angle is exactly the game's; the aim, the HUD's pins and the weapon spread keep the game's own values.
+- The settings window's Display tab row is now "Screen shape": Off / Auto / 16:10 / 21:9 / 32:9.

@@ -609,10 +609,10 @@ pdz_snd_magsec_ricochet_max_Mon30Nov = 0
 # At least this many milliseconds between one bounce sound of a shot and the next (0 = the shot's own timing only).
 pdz_snd_magsec_ricochet_gap_ms_Mon30Nov = 0.0
 pdz_snd_magsec_ricochet_speed_mps_Mon30Nov = 0.0
-# Ultrawide: "auto" = in play the view is widened to fill a window wider than 16:9, "off" = always 16:9 with bars at the
-# sides, or an aspect to force ("21:9", "32:9", "2.39"; on a 16:9 screen this shows the wide picture with bars above and
-# below). Menus, loading screens and cutscenes stay 16:9. The display mode is never changed.
-pdz_ultrawide_Mon30Nov = "off"
+# Aspect ratio: "auto" = in play the view fills the window's own shape (wider than 16:9: more to the sides; 16:10: a
+# little more up and down), "off" = always 16:9 with bars, or a shape to force ("16:10", "21:9", "32:9", "2.39"). Menus,
+# loading screens, videos and cutscenes stay 16:9. The display mode is never changed.
+pdz_ultrawide_Mon30Nov = "auto"
 # Ultrawide: the HUD keeps its shape in the middle ("centre") or is stretched over the whole width ("stretch").
 pdz_ultrawide_hud_Mon30Nov = "centre"
 # Ultrawide: cutscenes wide too (false = 16:9, as they were composed).
@@ -629,7 +629,7 @@ pdz_mouse_direct_hovercraft_Mon30Nov = true
 # The Magsec secondary's homing turn after a bounce never picks the shooter (plain bounces still can).
 pdz_fix_magsec_homing_shooter_Mon30Nov = true
 # Every bullet hit on a living character sounds like flesh, armoured or not, as on the 360.
-pdz_fix_character_hit_flesh_only_Mon30Nov = true
+pdz_fix_character_hit_flesh_only_Mon30Nov = false
 
 # --- Sound levels matched to Rare's (Sun 29 Nov) ---
 # The sounds we add, played at the level of Rare's own sounds of the same family. Off until listened to.
@@ -721,3 +721,11 @@ pdz_vrr_log = false
 # VSync / VRR: "fixed" = On (locked to the screen's refresh, the default), "vrr" = VRR (G-Sync / FreeSync: only if
 # it is switched on in your graphics driver for this display). VSync Off is vsync = false.
 pdz_present_pacing = "fixed"
+
+# --- 1.0.5 ---
+# The Gameplay tab's choice: "" or "custom" = every switch as this file says (PDZ Restored's values where it says nothing),
+# "original" = Rare's Xbox 360 game as it shipped, "restored" = PDZ Restored's own values. Original and Restored set every
+# gameplay switch, whatever the other lines here say; those lines count again with "custom".
+pdz_gameplay_preset_Wed02Dec = ""
+# Which release made this file (leave it alone).
+pdz_settings_version_Fri04Dec = 105

@@ -131,6 +131,14 @@ namespace
   }
 } // namespace
 
+namespace pdz::magsec
+{
+  void PathBegin(uint8_t *base, uint32_t shooter, uint32_t start, uint32_t aim, uint32_t flags); // magsec_path_log_Mon30Nov.cpp
+  void PathEnd(uint8_t *base);
+  void PathHomingBefore(uint8_t *base, uint32_t start, uint32_t dir, uint32_t bounces); // (catch-up: the path log rides on
+  void PathHomingAfter(uint8_t *base, uint32_t target);                                // the release's homing hooks)
+  void PathLeaveOut(uint32_t shooter, uint32_t was);
+}
 // Fix (Mon 30 Nov): the Magsec secondary's homing turn after a bounce (8224E8C8, only called from the bouncing routine)
 // asks Rare's target query 8224E9A8 for the nearest character in its cone. The query has its own leave-out slot
 // (query +0x18, compared with every candidate at 8224E1B0) but the homing turn leaves it empty, so it could bend the next
@@ -150,15 +158,18 @@ namespace
 } // namespace
 REX_HOOK_RAW(sub_8224E8C8)
 {
+  pdz::magsec::PathHomingBefore(base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
   t_homing = true;
   __imp__sub_8224E8C8(ctx, base);
   t_homing = false;
+  pdz::magsec::PathHomingAfter(base, ctx.r3.u32);
 }
 REX_HOOK_RAW(sub_8224E9A8)
 {
   const uint32_t query = ctx.r4.u32;
   if (t_homing && t_shooter && REXCVAR_GET(pdz_fix_magsec_homing_shooter_Mon30Nov) && Ok(base, query, 0x1C) && L32(base, query + 0x18) == 0)
   {
+    pdz::magsec::PathLeaveOut(t_shooter, 0);
     uint8_t *p = base + query + 0x18;
     p[0] = uint8_t(t_shooter >> 24), p[1] = uint8_t(t_shooter >> 16), p[2] = uint8_t(t_shooter >> 8), p[3] = uint8_t(t_shooter);
   }
@@ -203,7 +214,9 @@ REX_HOOK_RAW(sub_8224E270)
   t_shot = 1;
   t_impacts = 0;
   t_laser = 0;
+  pdz::magsec::PathBegin(base, ctx.r3.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32); // Mon 30 Nov: pdz_magsec_path_log_Mon30Nov
   __imp__sub_8224E270(ctx, base);
+  pdz::magsec::PathEnd(base);
   if (REXCVAR_GET(pdz_snd_hit_log))
   {
     REXLOG_INFO("pdz_snd_magsec: a Magsec secondary shot ended: {} impact call(s) of Rare's impact routine, {} laser ricochet(s) played "

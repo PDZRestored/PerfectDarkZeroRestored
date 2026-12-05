@@ -406,6 +406,8 @@ REX_HOOK_RAW(sub_825AC080)
   }
 }
 
+bool PdzCoverKeepAimAfterAim_Tue01Dec(uint8_t *base, uint32_t player, uint32_t autoaim); // cover4_Tue01Dec.cpp
+
 // sub_824EF078 [824E2028](autoaim, f1 = dt, f2 = range, &aim_reticle, &aim_origin).
 REX_HOOK_RAW(sub_824EF078)
 {
@@ -425,6 +427,15 @@ REX_HOOK_RAW(sub_824EF078)
 
   const uint32_t target = LoadBe32(base, autoaim + kTarget);
   const float zoom = LoadBeFloat(base, owner + kPlayerZoom);
+
+  // (overnight Tue 1 Dec, cover4_Tue01Dec.cpp) leaning out of cover with the aim point kept: the captured point wins,
+  // no bend until the lean is over (and the crosshair is measured against the point)
+  if (PdzCoverKeepAimAfterAim_Tue01Dec(base, owner, autoaim))
+  {
+    StoreBeFloat(base, autoaim + kReticle, LoadBeFloat(base, autoaim + kAimReticle));
+    StoreBeFloat(base, autoaim + kReticle + 4, LoadBeFloat(base, autoaim + kAimReticle + 4));
+    return;
+  }
 
   // pdz_mouse_aim_assist_off (mouse_look.cpp): with the mouse the shot goes where the player aims, unbent.
   if (REXCVAR_GET(pdz_mouse_aim_assist_off) && pdz::mouse::MouseIsLastDevice())

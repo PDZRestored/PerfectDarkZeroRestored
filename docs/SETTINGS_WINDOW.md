@@ -145,6 +145,8 @@ The Frame rate tab's Split screen choice. 3-player split screen drops frames at 
 
 ## Frame rate on the display (`game_pace.cpp`, `pdz_display_switch_120`)
 
+**Off by default since 1.0.5:** the game never changes a display's mode or refresh rate.
+
 **VSync / VRR (2026-11-06): no Auto.** Auto chose VRR whenever the display's EDID advertised it (HDMI VRR,
 FreeSync, Adaptive-Sync), but the EDID can't tell whether VRR is switched on in the graphics driver: in the
 new-player test a FreeSync EDID with VRR off in the NVIDIA driver gave 117 fps Present(0) on a fixed 120 Hz display,

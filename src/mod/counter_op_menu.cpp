@@ -910,9 +910,15 @@ void PdzCounterOpSceneCreated(PPCContext &caller, uint8_t *base, const std::stri
 
 // DarkXuiValueNavButton press: CounterOp arms the mode, any other game-type press disarms it; a network connection
 // press (SYSTEM LINK / XBOX LIVE) disarms it too (counter-op is local split screen only).
+bool PdzMenuQuitPress(PPCContext &ctx, uint8_t *base, uint32_t self); // menu_quit_Tue01Dec.cpp: the main menu's Quit
+
 REX_HOOK_RAW(sub_823FF4C8)
 {
   const uint32_t self = ctx.r3.u32;
+  if (PdzMenuQuitPress(ctx, base, self))
+  {
+    return; // the main menu's Quit entry: Rare's OK / CANCEL box is up
+  }
   const uint32_t value_id = Ptr(self) ? Load32(base, self + 8) : 0;
   if (Menu() && Ptr(self) && (value_id == kGameTypeValue || value_id == kConnectionValue))
   {

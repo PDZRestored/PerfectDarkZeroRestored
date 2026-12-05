@@ -39,6 +39,10 @@
 #include "mod/mouse_look.h" // pdz_mouse_look
 #include "mod/mnk_layout.h" // pdz_mnk_follow_layout
 namespace sound_census { void Shutdown(); } // mod/sound_census_Tue17Nov.cpp (pdz_sound_census: the last write)
+#include "setup/screens_Fri04Dec.h"
+#include "setup/disc_languages_Wed02Dec.h"
+#include "mod/gameplay_preset_Fri04Dec.h"
+#include "mod/render/frame_rate_Fri04Dec.h"
 #include "setup/settings_window.h" // the settings launch window
 #endif
 #include "utils.h"
@@ -62,6 +66,10 @@ namespace pdz::native
 namespace pdz::transwater
 {
   void Init(rex::ui::ImGuiDrawer *drawer); // mod/transparency_water.cpp: F1 and its label
+}
+namespace pdz::rumble
+{
+  void Apply(); // mod/rumble_Mon30Nov.cpp: pdz_rumble drives the SDK's vibration
 }
 namespace pdz::light_reach
 {
@@ -249,6 +257,7 @@ public:
     {
       window()->SetTitle(std::string("PDZRestored ") + PDZ_RESTORED_VERSION);
     }
+    SetGuestFrameStats(pdz::framerate::Read); // (Fri 4 Dec) F3: the game's own frame rate
     pdz::light_reach::Init(window()); // F6: the light draw distance steps (title, label, log)
     pdz::sunshadow::Init(window());   // F7: the long shadows preset on / off
   }
@@ -256,6 +265,7 @@ public:
   void OnPostSetup() override
   {
     utils::LoadSettingsFiles();
+    pdz::rumble::Apply(); // pdz_rumble -> the SDK's vibration, after the settings reload (src/mod/rumble_Mon30Nov.cpp)
     if (test_log_level_raised_)
     {
       // The reload above hands the settings file's log_level to the SDK's change callback again.
@@ -395,13 +405,14 @@ public:
     // only auto-loads the single path above).
     utils::LoadSettingsFiles();
 
+    pdz::gameplay_preset::Migrate(); // (Fri 4 Dec) a settings file from 1.0.4 or older
     // The settings window (src/setup/settings_window.h): after the first setup, every start until "Don't show this
     // again", Shift held, or --pdz_settings_open; never in a developer's build or a quiet test run.
     {
       const pdz::settings_ui::Choice choice = pdz::settings_ui::MaybeShow(
           {utils::SettingsDir() / "hardware.toml", utils::SettingsDir() / "mapping.toml",
            rex::filesystem::GetExecutableFolder() / "logs", paths.user_data_root, paths.cache_root,
-           pdz::first_run::PlatinumDisc(paths.game_data_root)},
+           pdz::first_run::PlatinumDisc(paths.game_data_root), paths.game_data_root},
           pdz::first_run::SetupRanThisStart());
       if (choice == pdz::settings_ui::Choice::kQuit)
       {
@@ -412,6 +423,9 @@ public:
         rex::cvar::SetFlagByName("pdz_safe_mode", "true");
       }
     }
+    // (Wed 2 Dec) the Gameplay tab's Original / Restored as a whole column of switches (gameplay_preset_Wed02Dec.cpp)
+    pdz::gameplay_preset::Apply();
+    pdz::screens::FitWindow(); // (Thu 3 Dec) never a window bigger than its screen
 
     // Each local profile keeps its saves in its own folder. The cache root
     // was derived before this point, so the shader cache stays shared.
@@ -541,6 +555,22 @@ public:
     }
     pdz::first_run::LogSummary();
     pdz::settings_ui::LogSummary();
+    pdz::screens::LogFit();
+    pdz::gameplay_preset::LogStart();
+    // (Wed 2 Dec) the disc's languages and the one in use
+    REXLOG_INFO("pdz_language: user_language {} ({}); {}", rex::cvar::GetFlagByName("user_language"),
+                [] {
+                  const int id = std::atoi(rex::cvar::GetFlagByName("user_language").c_str());
+                  for (const auto &l : pdz::languages::All())
+                  {
+                    if (l.id == id)
+                    {
+                      return std::string(l.folder);
+                    }
+                  }
+                  return std::string("not a console language: Rare's fallback");
+                }(),
+                pdz::languages::Describe(game_root_));
     if (!legacy_config_.empty())
     {
       REXLOG_INFO("pdz: no PDZRestored.toml beside the exe: read the old name's {} instead (rename it to "

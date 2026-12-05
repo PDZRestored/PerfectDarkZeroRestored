@@ -74,6 +74,12 @@ REXCVAR_DEFINE_BOOL(pdz_snd_valve_turn, true, "Gameplay",
                     "Restored sound (Wed 25 Nov): a valve or wheel plays Rare's STOCK_VALVE_TURN while it turns (River's "
                     "gate valve, the Laboratory gas valve, the Trinity Escape water valve)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_snd_mechanic_typing_Mon30Nov, true, "Gameplay",
+                    "Restored sound (Mon 30 Nov): the Subway mechanic typing at the robot lifter's keyboard plays Rare's "
+                    "STOCK_TYPING_LP from his position, at the Laboratory scientist's range (12 m), only while his typing "
+                    "animation (autoloader_typeatconsole) plays: the Laboratory typing code, with his animation slots "
+                    "watched each frame (his animation does not pass the slot start the scientists' does)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_snd_typing, true, "Gameplay",
                     "Restored sound (Wed 25 Nov): a character typing at a keyboard (Rare's typing animations) plays "
                     "Rare's STOCK_TYPING_LP while he types, and stops when he stops")
@@ -172,7 +178,9 @@ namespace
   bool On() { return REXCVAR_GET(pdz_restored_sounds); }
   bool Log() { return REXCVAR_GET(pdz_snd_wed25_log); }
 
-  thread_local bool t_any_alignment = false; // (Mon 30 Nov: the valve rules read a name at any alignment)
+  // Mon 30 Nov: true while WatchSlots (the Subway mechanic's typing) or the valve rules read a name: the text may be at any
+  // alignment (as the 26 Nov model names). Elsewhere the old 4-byte rule stays as it was.
+  thread_local bool t_any_alignment = false;
   std::string EntryName(const uint8_t *base, uint32_t entry)
   {
     const uint32_t text = R32(base, entry);
@@ -382,14 +390,15 @@ namespace
   // The hearing range each new cue gets (Rare's range picker has no rule of its own for them: its 50 m default),
   // from Rare's own figures (restored_voice_Wed18Nov.cpp): a lid or a valve wheel as Rare's "_DOOR_" rule (10 m);
   // typing and rolling as Rare's footsteps (12 m: a body's own movement); the hardpoint motor as the camera motor (5 m).
-  float RangeM(int family) { return family == 2 ? 12.0f : 10.0f; }
+  float RangeM(int family) { return family == 2 || family == 5 ? 12.0f : 10.0f; }
   constexpr Rule kRules[] = {
       {"prop_container_WeaponsCaseLockbotAnim", "XACT_SOUNDBANK_STOCK_WEAPON_CHEST_OPEN", false, 0, "a weapon case opens"},
       {"prop_container_WeaponsCaseLockbotClose", "XACT_SOUNDBANK_STOCK_WEAPON_CHEST_CLOSE", false, 0, "a weapon case closes"},
       {"prop_electrical_Air_Pressure_Control_OpenValve", "XACT_SOUNDBANK_STOCK_VALVE_TURN", true, 1, "a valve turns"},
       {"prop_electrical_Waterwheel_Open", "XACT_SOUNDBANK_STOCK_VALVE_TURN", true, 1, "a wheel valve turns"},
       {"chars_interactions_Typing_", "XACT_SOUNDBANK_STOCK_TYPING_LP", true, 2, "a character types"},
-      {"interactions_autoloader_typeatconsole", "XACT_SOUNDBANK_STOCK_TYPING_LP", true, 2, "a character types"},
+      // Mon 30 Nov: the Subway mechanic at the lifter's keyboard: its own switch (family 5); his slot is found by WatchSlots
+      {"interactions_autoloader_typeatconsole", "XACT_SOUNDBANK_STOCK_TYPING_LP", true, 5, "the Subway mechanic types"},
       {"prop_doors_LabDoor", nullptr, false, 3, "a lab door moves"},
   };
   bool FamilyOn(int f)
@@ -400,6 +409,7 @@ namespace
     case 1: return REXCVAR_GET(pdz_snd_valve_turn);
     case 2: return REXCVAR_GET(pdz_snd_typing);
     case 3: return REXCVAR_GET(pdz_snd_door_log);
+    case 5: return REXCVAR_GET(pdz_snd_mechanic_typing_Mon30Nov);
     default: return false;
     }
   }
@@ -586,6 +596,57 @@ namespace pdz::animsnd
                         std::chrono::steady_clock::now() + std::chrono::milliseconds(500), sound != 0});
   }
 
+  // Mon 30 Nov: a character whose animation slots are watched each frame (convos_Sun29Nov.cpp's Subway level script
+  // update: the mechanic). A slot whose animation one of the held rules names, not fading out, is handed to SlotStart
+  // as if its start had been seen; from then on Tick keeps and ends the sound exactly as for the scientists.
+  void WatchSlots(PPCContext &ctx, uint8_t *base, uint32_t owner)
+  {
+    if (!On() || !REXCVAR_GET(pdz_snd_mechanic_typing_Mon30Nov) || !Rd(base, owner, 0x60))
+      return;
+    const uint32_t set = R32(base, R32(base, owner + 72) + 4);
+    if (!Rd(base, set, 48))
+      return;
+    const uint32_t arr = Load32(base, set + 12), head = Load32(base, set + 20);
+    int32_t idx = head >= arr ? int32_t((head - arr) >> 3) : -1;
+    static std::string s_seen;
+    std::string names;
+    for (int n = 0; idx >= 0 && idx < 256 && n < 24; ++n)
+    {
+      const uint32_t node = arr + uint32_t(idx) * 8;
+      if (!Rd(base, node, 8))
+        break;
+      const uint32_t slot = Load32(base, node + 4);
+      idx = int16_t((uint16_t(base[node + 2]) << 8) | base[node + 3]);
+      if (!Rd(base, slot, 0x140))
+        continue;
+      const uint32_t entry = Load32(base, slot + 244);
+      t_any_alignment = true;
+      const std::string name = EntryName(base, entry);
+      t_any_alignment = false;
+      if (REXCVAR_GET(pdz_snd_anim_probe))
+        names += " " + name;
+      if (Load32(base, slot + 284) == 3 || !Has(name, "autoloader_typeatconsole"))
+        continue;
+      bool held = false;
+      for (const Held &h : g_held)
+        held = held || (h.owner == owner && h.entry == entry);
+      if (!held)
+      {
+        REXLOG_INFO("pdz_snd_wed25: the Subway mechanic {:08X}: his typing animation ({}) is playing (seen in his slots): "
+                    "STOCK_TYPING_LP asked (pdz_snd_mechanic_typing_Mon30Nov)",
+                    owner, name);
+        t_any_alignment = true;
+        SlotStart(ctx, base, owner, entry, 0);
+        t_any_alignment = false;
+      }
+    }
+    if (REXCVAR_GET(pdz_snd_anim_probe) && names != s_seen)
+    {
+      s_seen = names;
+      REXLOG_INFO("pdz_snd_probe: the Subway mechanic {:08X}: slots now:{}", owner, names);
+    }
+  }
+
   // The hardpoint turret's update (bot_turrets.cpp's hook of 8258CEA0, after Rare's).
   void Hardpoint(PPCContext &ctx, uint8_t *base, uint32_t turret)
   {
@@ -757,7 +818,10 @@ namespace pdz::animsnd
     {
       Held &h = g_held[i];
       const uint32_t slot = SlotOf(base, h.a, h.entry, h.name);
-      const bool off = (h.cue && Has(h.cue, "TYPING") ? !REXCVAR_GET(pdz_snd_typing) : !REXCVAR_GET(pdz_snd_valve_turn)) || !On();
+      const bool off = (Has(h.name, "autoloader_typeatconsole") ? !REXCVAR_GET(pdz_snd_mechanic_typing_Mon30Nov)
+                        : h.cue && Has(h.cue, "TYPING")             ? !REXCVAR_GET(pdz_snd_typing)
+                                                                    : !REXCVAR_GET(pdz_snd_valve_turn)) ||
+                       !On();
       if (slot && !off && Load32(base, slot + 284) != 3 && (!h.sound || !pdz::snd::Alive(base, h.sound)))
       {
         // Not playing (refused for range, or a take that ended): asked again while the moment lasts.

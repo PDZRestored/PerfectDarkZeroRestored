@@ -108,6 +108,7 @@
 REXCVAR_DECLARE(bool, pdz_scenario_log);
 #include "test_harness.h"
 #include "../zoom_steps.h"
+#include "../squad_cross_Mon30Nov.h"
 #include "latency_log.h"
 
 REXCVAR_DEFINE_STRING(pdz_input_script, "", "Render",
@@ -922,6 +923,10 @@ REX_HOOK_RAW(sub_82AD4A18)
   if (ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
   {
     pdz::zoom::OnPadButtons(user, pdz::test::Load16BE(base, state + 4)); // zoom_steps.cpp: R3 for step zoom
+  }
+  if (ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
+  {
+    pdz::squadcross::OnPadState(base, user, state); // squad_cross_Mon30Nov.h: a D-pad hold is a squad order
   }
   if (user == 0 && ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
   {

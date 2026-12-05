@@ -155,7 +155,15 @@ namespace pdz::native::depth20e4
       buffer.Ptr = source.data();
       buffer.Size = source.size();
       buffer.Encoding = 0;
-      const wchar_t *args[] = {L"-T", L"ps_6_0", L"-E", L"main", L"-HV", L"2021", L"-all-resources-bound",
+      // (Tue 1 Dec, effects lab) "// pdz_dxc_profile vs_6_0 / cs_6_0 / ps_6_5" on the first line picks another profile;
+      // a source with ray queries needs ps_6_5. Every other source compiles as before (ps_6_0).
+      const wchar_t *profile = L"ps_6_0";
+      if (source.rfind("// pdz_dxc_profile ", 0) == 0)
+      {
+        const std::string p = source.substr(19, 6);
+        profile = p == "vs_6_0" ? L"vs_6_0" : p == "cs_6_0" ? L"cs_6_0" : p == "cs_6_5" ? L"cs_6_5" : p == "ps_6_5" ? L"ps_6_5" : L"ps_6_0";
+      }
+      const wchar_t *args[] = {L"-T", profile, L"-E", L"main", L"-HV", L"2021", L"-all-resources-bound",
                                L"-Wno-ignored-attributes", L"-Qstrip_reflect", L"-Qstrip_debug"};
       IDxcResult *result = nullptr;
       HRESULT hr = compiler->Compile(&buffer, args, UINT32(sizeof(args) / sizeof(args[0])), nullptr,
@@ -590,7 +598,7 @@ namespace pdz::native::depth20e4
       return nullptr;
     }
     const bool depth_only = ps->dxil.empty();
-    const uint64_t key = depth_only ? 0 : ps->hash;
+    const uint64_t key = depth_only ? 0 : ps->hash ^ ps->variant_salt; // salt: a manga cel clone (0 otherwise)
     if (g_ahead_collecting)
     {
       // pdz_native_shader_prepare: only the source goes to the workers (unless the cache file is there already);
@@ -757,7 +765,7 @@ namespace pdz::native::depth20e4
     {
       return;
     }
-    const uint64_t key = ps->dxil.empty() ? 0 : ps->hash;
+    const uint64_t key = ps->dxil.empty() ? 0 : ps->hash ^ ps->variant_salt;
     Entry &e = g_variants[edge][key];
     if (e.failed)
     {

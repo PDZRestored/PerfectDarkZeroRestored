@@ -69,26 +69,26 @@
 #include "ally_talk_Sun29Nov.h" // Sun 29 Nov: the prompt, labels, list and conversation parts shared with the Jungle pilot
 #include "guest_readable_Sat21Nov.h"
 
-REXCVAR_DEFINE_BOOL(pdz_carroll_orders_prompt_Sat28Nov, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_carroll_orders_prompt_Sat28Nov, false, "Gameplay",
                     "Dr Carroll's orders (Trinity Infiltration, Sat 28 Nov): once he has met Jo, Rare's 3-way prompt "
                     "shows while he is close and in view (D-pad LEFT = WAIT, UP = FOLLOW, RIGHT = LEAD ON); a pick plays "
                     "Jo's recorded order and his recorded reply through Rare's conversation task. Off = no prompt, as "
                     "before")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_carroll_orders_ai_Sat28Nov, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_carroll_orders_ai_Sat28Nov, false, "Gameplay",
                     "Dr Carroll's orders: what he does with an order. WAIT: he stays and looks at Jo. FOLLOW: he walks "
                     "after her (Rare's go-to-pad walk, to her pad) and stops at the companion distance. LEAD ON: Rare's "
                     "own leading to his lab again. Shooting near him, his lab and Rare's own task always win. Off = the "
                     "lines play, he carries on as before")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_carroll_orders_resume_Sun29Nov, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_carroll_orders_resume_Sun29Nov, false, "Gameplay",
                     "Dr Carroll's orders (round 1b, Sun 29 Nov): orders stick. Shooting near him still makes him cower "
                     "exactly as Rare made him (his SEES_SHOOTING line, 8 s down, his COWER_IDLE line), but when the cower "
                     "is over he goes back to the last order (WAIT or FOLLOW) instead of Rare's leading. He leads again "
                     "only after LEAD ON, or when his script takes him (his lab, a cutscene). Off = the order ends at the "
                     "cower, as in round 1")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_carroll_orders_crosshair_Sun29Nov, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_carroll_orders_crosshair_Sun29Nov, false, "Gameplay",
                     "Dr Carroll's orders (round 1b, Sun 29 Nov): the prompt shows only while Jo's crosshair is green on "
                     "him (Rare's own friend colour: the object under her crosshair is him and Rare's colour test says "
                     "friend), he is within pdz_carroll_orders_range_m_Sat28Nov and in sight; it goes the moment the "

@@ -147,10 +147,19 @@ namespace
   }
 } // namespace
 
+namespace pdz::animsnd
+{
+  void WatchSlots(PPCContext &ctx, uint8_t *base, uint32_t owner); // sounds_Wed25Nov.cpp (pdz_snd_mechanic_typing_Mon30Nov)
+}
 REX_HOOK_RAW(sub_82362808)
 {
   const uint32_t script = ctx.r3.u32;
   __imp__sub_82362808(ctx, base);
+  if (Guest(script) && Guest(L32(base, script + 0x38)))
+  {
+    PPCContext c2 = ctx;
+    pdz::animsnd::WatchSlots(c2, base, L32(base, script + 0x38)); // Mon 30 Nov: the mechanic's typing sound
+  }
   if (!Log() || !Guest(script))
   {
     return;

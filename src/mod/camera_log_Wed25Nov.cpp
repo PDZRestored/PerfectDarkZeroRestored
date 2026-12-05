@@ -64,12 +64,16 @@ namespace pdz::camlog
     }
     const uint32_t c = Ok(base, kPlayerOne, 4) ? Load32(base, kPlayerOne) : 0;
     const uint32_t view = Ok(base, kViews, 4) ? Load32(base, kViews) : 0;
-    if (!Ok(base, c, 0x1680) || !Ok(base, view, 960))
+    if (!Ok(base, c, 0x1D80) || !Ok(base, view, 960))
       return;
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
-    REXLOG_INFO("pdz_camframe: frame {} qpc {} yaw {:.4f} pitch {:.4f} pos {:.1f} {:.1f} {:.1f} eye {:.1f} {:.1f} {:.1f}",
+    // (overnight Tue 1 Dec, the roll-out camera): the cover state +0x1CA4, the stance height +0x1684 (< 0 crouched),
+    // the roll timer +0xF14 (> 0 rolling) and the cover camera blend +0x1CA0
+    REXLOG_INFO("pdz_camframe: frame {} qpc {} yaw {:.4f} pitch {:.4f} pos {:.1f} {:.1f} {:.1f} eye {:.1f} {:.1f} {:.1f} cover {} "
+                "stance {:.2f} roll {:.3f} blend {:.3f}",
                 Load32(base, kGame + 136), q.QuadPart, LoadF(base, c + 0x1670), LoadF(base, c + 0x1674), LoadF(base, c + 48),
-                LoadF(base, c + 52), LoadF(base, c + 56), LoadF(base, view + 948), LoadF(base, view + 952), LoadF(base, view + 956));
+                LoadF(base, c + 52), LoadF(base, c + 56), LoadF(base, view + 948), LoadF(base, view + 952), LoadF(base, view + 956),
+                Load32(base, c + 0x1CA4), LoadF(base, c + 0x1684), LoadF(base, c + 0xF14), LoadF(base, c + 0x1CA0));
   }
 } // namespace pdz::camlog

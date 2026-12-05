@@ -1,4 +1,8 @@
 // PDZ Restored: the settings launch window (see settings_window.h).
+#include "../mod/gameplay_preset_Fri04Dec.h"
+#include "../mod/mp_music_custom.h"
+#include "screens_Fri04Dec.h"
+#include "disc_languages_Wed02Dec.h"
 #include "settings_window.h"
 #include "../pdz_version.h"
 
@@ -79,7 +83,7 @@ REXCVAR_DEFINE_STRING(pdz_settings_test_answer, "swap", "Testing",
                       "TESTING TOOL: the answer pdz_settings_test_rebind gives when an input is already used: swap, "
                       "both or cancel");
 REXCVAR_DEFINE_STRING(pdz_settings_test_dial, "", "Testing",
-                      "TESTING TOOL: the settings window plays the Controls tab's practice Locktopus dial by itself, "
+                      "TESTING TOOL: the settings window plays the Locktopus tab's practice dial by itself, "
                       "';'-separated runs of keys, mouse, ignore (the inputs the Mouse / Keys choice leaves out must "
                       "not move the pick) or click (Click to test: the dial's own click, Esc, Space and focus "
                       "messages; mouse counts must move the pick only while it is active), each on a new lock from a "
@@ -279,6 +283,35 @@ namespace pdz::settings_ui
 
     std::wstring W(const std::string &s) { return std::wstring(s.begin(), s.end()); }
 
+    // A text value as TOML writes it, and back (a folder's backslashes).
+    std::string TomlText(const std::string &s)
+    {
+      std::string out = "\"";
+      for (char c : s)
+      {
+        if (c == '\\' || c == '"')
+        {
+          out += '\\';
+        }
+        out += c;
+      }
+      return out + "\"";
+    }
+    std::string FromTomlText(const std::string &v)
+    {
+      if (v.size() < 2 || v.front() != '"' || v.back() != '"')
+      {
+        return v;
+      }
+      std::string out;
+      for (size_t i = 1; i + 1 < v.size(); ++i)
+      {
+        i += v[i] == '\\' && i + 2 < v.size() ? 1 : 0;
+        out += v[i];
+      }
+      return out;
+    }
+
     // ---- the PC ----
 
     struct Monitor
@@ -291,28 +324,16 @@ namespace pdz::settings_ui
     std::vector<Monitor> Monitors()
     {
       std::vector<Monitor> out;
-      DISPLAY_DEVICEW dd{};
-      dd.cb = sizeof(dd);
-      for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i, dd = DISPLAY_DEVICEW{}, dd.cb = sizeof(dd))
+      for (const pdz::screens::Screen &s : pdz::screens::All())
       {
-        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
-        {
-          continue;
-        }
-        DEVMODEW m{};
-        m.dmSize = sizeof(m);
-        if (!EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &m))
-        {
-          continue;
-        }
         Monitor mon;
-        mon.device = dd.DeviceName;
-        mon.width = m.dmPelsWidth;
-        mon.height = m.dmPelsHeight;
-        mon.hz = m.dmDisplayFrequency;
-        mon.primary = (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
-        mon.label = fmt::format(L"Display {}{} - {} x {}, {} Hz", out.size() + 1, mon.primary ? L" (main)" : L"",
-                                mon.width, mon.height, mon.hz);
+        mon.device = s.device;
+        mon.width = s.width;
+        mon.height = s.height;
+        mon.hz = s.hz;
+        mon.primary = s.primary;
+        mon.label = fmt::format(L"{}{}: {} x {}, {} Hz", s.name.empty() ? fmt::format(L"Screen {}", out.size() + 1) : s.name,
+                                mon.primary ? L" (main)" : L"", mon.width, mon.height, mon.hz);
         out.push_back(mon);
       }
       return out;
@@ -369,11 +390,14 @@ namespace pdz::settings_ui
     }
 
     // Guard voices: pdz_guard_voice_db (voice_volume.cpp: every character's speech, XACT speech_characters), whole dB.
-    constexpr int kVoiceMinDb = -12, kVoiceMaxDb = 9, kVoiceDefaultDb = 3;
+    constexpr int kVoiceMinDb = -12, kVoiceMaxDb = 9, kVoiceDefaultDb = 0;
     std::wstring VoiceText(int db)
     {
       return db == 0 ? std::wstring(L"0 dB (Rare's)") : fmt::format(L"{:+d} dB", db);
     }
+
+    // Music: the player's own MP3s (pdz_mp_music_custom_volume_db), whole dB over the game's own music level.
+    constexpr int kMusicMinDb = -30, kMusicMaxDb = 12;
 
     std::wstring AutoNote(DWORD hz)
     {
@@ -403,7 +427,7 @@ namespace pdz::settings_ui
       {
         hz = DWORD(REXCVAR_GET(pdz_settings_test_refresh_hz));
       }
-      return AutoNote(hz) + L"\nCo-op shares the screen, so it uses the Split screen setting below.";
+      return AutoNote(hz) + L"\nCo-op shares the screen, so it uses the Split screen setting.";
     }
 
     // ---- the window ----
@@ -423,8 +447,10 @@ namespace pdz::settings_ui
       kTabGraphics, // 0.9.5: what changes the look
       kTabFrameRate,
       kTabGameplay, // 0.9.5: what changes play
+      kTabMusic,    // (Fri 4 Dec) the player's own music in multiplayer
       kTabPacks,
       kTabControls,
+      kTabLocktopus, // (Mon 30 Nov night) the Locktopus group, moved off the Controls tab to a tab of its own
       kTabAdvanced,
       kTabCount,
     };
@@ -432,7 +458,7 @@ namespace pdz::settings_ui
     enum Id
     {
       kTabs = 100,
-      kTabButton0 = 180, // ..186: the side bar's tabs (clear of every other id)
+      kTabButton0 = 180, // ..188: the side bar's tabs (clear of every other id)
       kMonitor = 101,
       kMode,
       kResolution,
@@ -458,6 +484,7 @@ namespace pdz::settings_ui
       kSensitivityLabel,
       kInvert,
       kZoomSteps,
+    kVibration, // (Mon 30 Nov) pdz_rumble
       kWheelZoom, // (1.0.3.1: Mouse wheel zoom, pdz_mouse_wheel_zoom)
       kBindList,
       kBindChange1,
@@ -465,7 +492,7 @@ namespace pdz::settings_ui
       kBindClear,
       kBindReset,
       kBindWarning, // Controls: the Start-has-no-menu-key warning line (empty when there is nothing to say)
-      kLockHeading, // Controls: the Locktopus group
+      kLockHeading, // the Locktopus group's heading: no control since it has its own tab (Mon 30 Nov night); the id stays reserved
       kLockInputsLabel,
       kLockInputs,  // Mouse / Keys / Both (pdz_minigame_inputs)
       kLockSensLabel,
@@ -502,6 +529,7 @@ namespace pdz::settings_ui
       kGfxPreset,        // Visual preset: Performance / Quality / Custom (the four rows below show for Custom only)
       kGfxBeamsFull,     // switch (pdz_far_lighting_beams_no_fade)
       kGfxSpRate,        // Auto / 120 fps / 60 fps (pdz_sp_auto, pdz_sp_120: the same choices as the Frame rate tab's Campaign row; each follows the other)
+      kGfxLookUnused,    // was the Look row (not ready: no row since Fri 4 Dec); the id stays reserved
       // Gameplay (0.9.5).
       kPlayPreset = 660, // Restored / Original / Custom (Thu 19 Nov): the gameplay switches at once; Custom shows them
       kPlayNote,
@@ -509,11 +537,18 @@ namespace pdz::settings_ui
       kPlayStealth,      // switch (pdz_lab_guard_stealth)
       kPlayAim,          // switch (pdz_aim_still_lock, pdz_aim_respect_headshots, pdz_aim_assist_zoomed)
       kPlaySounds,       // switch (pdz_restored_sounds) (Thu 19 Nov)
+      kPlayModes,        // switch (pdz_restored_modes_maps_Thu03Dec) (Thu 3 Dec): always shown, not part of Restored / Original
+      // Display (Wed 2 Dec).
+      kUltrawide = 690,  // Aspect ratio: Auto / 16:9 / 16:10 / 21:9 / 32:9 (pdz_ultrawide_Mon30Nov)
+      kLanguage = 691,   // (Wed 2 Dec) the languages on the disc (user_language)
+      // Music (Fri 4 Dec).
+      kMusicFolder = 700, kMusicBrowse, kMusicOpen, kMusicDefault, kMusicCount, kMusicVol, kMusicVolValue, kMusicVolDefault, kMusicNote,
     };
 
     struct Ui
     {
       Context ctx;
+      std::vector<int> languages; // (Wed 2 Dec) the Language row's user_language per item
       HWND window = nullptr, tabs = nullptr, help = nullptr;
       HFONT font = nullptr, bold = nullptr;
       int dpi = 96;
@@ -554,7 +589,10 @@ namespace pdz::settings_ui
       bool gfx_earlier_quality = false; // the saved values are the earlier Quality preset (Auto): opened as Quality (60)
       // Gameplay (Thu 19 Nov): the rows shown for Custom only, and Custom picked by hand (kept while it is open).
       std::vector<HWND> play_custom;
-      bool play_custom_pick = false;
+      bool play_picked = false; // (Fri 4 Dec) the Game row was clicked: only then is the choice written
+      bool play_reset = false;  // Reset to defaults was pressed: the Custom switches are written too
+      int play_own = 0;         // gameplay settings of the player's own in the settings file (not used by Original / Restored)
+      std::string music_dir;    // (Fri 4 Dec) pdz_mp_music_custom_dir as shown (UTF-8; "" = the "music" folder)
       struct Drop
       {
         std::vector<std::wstring> items;
@@ -567,7 +605,7 @@ namespace pdz::settings_ui
       // The Frame rate tab's rows under the Campaign note, each with its gap (px) below the note (FitCampaignNote).
       std::vector<std::pair<HWND, int>> rate_below;
       HWND tab_buttons[kTabCount] = {};
-      // The Controls tab's Locktopus practice dial: the game's pick (minigame_input.h's shared step) on a lock of 2-3
+      // The Locktopus tab's practice dial: the game's pick (minigame_input.h's shared step) on a lock of 2-3
       // pins with Rare's rules (the Secret Agent radius, a 1 s hold).
       struct Dial
       {
@@ -606,18 +644,30 @@ namespace pdz::settings_ui
       {
         int upscale = 0, aa = 0, aniso = 0;
         bool far_lighting = true, far_beams = true, cover = true, stealth = true, aim = true, sounds = true;
+        bool modes = true; // (Thu 3 Dec) Restored modes and maps
         int long_shadows = 0; // 0 off, 1 / 2 / 3 = 40 / 60 / 80 m
+        int ultrawide = 0;    // Aspect ratio: 0 Auto, 1 16:9, 2 16:10, 3 21:9, 4 32:9, -1 another value set by hand (kept)
+        int music_db = 0;     // (Fri 4 Dec) the Music volume as loaded
+        int language = 1;     // (Wed 2 Dec) user_language as loaded
         bool beams_full = false, skip_none = false;
         bool custom = false; // pdz_visual_custom: the saved values say the Visual preset row is on Custom
       } loaded;
       int px(int v) const { return MulDiv(v, dpi, 96); }
     };
     // The layout (logical pixels at 96 dpi): side bar, content, help strip, footer. Page controls end above the help
-    // strip: their y (from kContentDy) + height <= kWindowH - kFooterH - kHelpH - kContentDy = 460.
-    constexpr int kWindowW = 880, kWindowH = 640, kSideW = 200, kFooterH = 72, kHelpH = 68;
+    // strip: their y (from kContentDy) + height <= kWindowH - kFooterH - kHelpH - kContentDy = 500 (444 with
+    // the taller strip).
+    constexpr int kWindowW = 880, kWindowH = 680, kSideW = 200, kFooterH = 72, kHelpH = 68;
     constexpr int kHelpTallH = 124; // the Graphics and Gameplay tabs' strip: up to six lines
     // Page controls are laid out from (28, 48) as before; they sit right of the side bar and under the heading.
     constexpr int kContentDx = kSideW + 4, kContentDy = 40;
+    // Every tab (Fri 4 Dec): rows on one pitch, labels at x = 28, controls at 240; a row's choices fill one width.
+    constexpr int kRow0 = 48, kRowPitch = 44, kChoiceW = 380;
+    constexpr int RowY(int row) { return kRow0 + row * kRowPitch; }
+    // The Controls tab: the key list starts under the five rows and its buttons (and the Start warning) end at the
+    // page's foot, above the help strip.
+    constexpr int kKeyListTop = RowY(5) - 4;
+    constexpr int kKeyListFoot = kWindowH - kFooterH - kHelpH - kContentDy - 8;
     constexpr COLORREF kPanelAlt = RGB(0x12, 0x22, 0x4F); // every other row of the key list
     Ui *g_ui = nullptr;
     std::string g_summary; // logged once logging is up (LogSummary): the window runs before it
@@ -964,7 +1014,7 @@ namespace pdz::settings_ui
     }
 
     // A choice of a few options as side-by-side buttons (replaces a drop-down list; same id for Sel / SetSel).
-    void Segments(Ui &ui, int tab, int x, int y, int w_each, int id, const std::vector<std::wstring> &items, int sel,
+    void Segments(Ui &ui, int tab, int x, int y, int id, const std::vector<std::wstring> &items, int sel,
                   const std::wstring &help, bool disabled = false, const std::vector<int> &widths = {})
     {
       Ui::Segmented &g = ui.segs[id];
@@ -974,7 +1024,9 @@ namespace pdz::settings_ui
       for (size_t i = 0; i < items.size(); ++i)
       {
         const int part = 2000 + id * 8 + int(i);
-        const int w = i < widths.size() ? widths[i] : w_each; // widths: one per segment (a long label), else w_each
+        // an equal share of the row's width, or the segment's own (a long label)
+        const int n = int(items.size()), k = int(i);
+        const int w = i < widths.size() ? widths[i] : kChoiceW * (k + 1) / n - kChoiceW * k / n;
         HWND b = Add(ui, tab, L"BUTTON", items[i], BS_OWNERDRAW | WS_TABSTOP, left, y - 4, w + 1, 34, part, help);
         left += w;
         theme::EnableHover(b);
@@ -1050,15 +1102,17 @@ namespace pdz::settings_ui
       SetChecked(ui, id, on);
     }
 
-    // Gameplay (Thu 19 Nov): Restored (0) when every gameplay switch is on, Original (1) when all are off, Custom (2)
-    // when they are mixed or Custom was picked; the switches show for Custom only. No graphics setting is read or
-    // changed by it.
+    // Gameplay (Fri 4 Dec): the Game row. Original and Restored set every gameplay switch when the game starts
+    // (gameplay_preset_Wed02Dec.cpp); Custom = each switch as set, here and in the settings file. The switches below show
+    // for Custom only. The row's choice is written only when it was clicked. No graphics setting is changed by it.
     constexpr int kPlaySwitches[] = {kPlayCover, kPlayStealth, kPlayAim, kPlaySounds};
+    // The choices as shown, left to right: Original, Restored, Custom.
     constexpr const wchar_t *kPlayPresetHelp[3] = {
-        L"Restored: the game as PDZ Restored intends it. Rare's bugs fixed, guard cover fixed, the stealth layer, aim "
-        L"enhancements and restored sounds, all on.",
-        L"Original: Rare's Xbox 360 game as it shipped. Everything on this tab off.",
-        L"Custom: choose each option below yourself."};
+        L"Rare's Xbox 360 game exactly as it shipped, with only higher resolution, higher frame rate, mouse and "
+        L"keyboard, and fixes for crashes and game-breaking problems.",
+        L"Rare's game with its bugs fixed, better guard cover, quiet play that works, help with "
+        L"aiming on a controller, and sounds Rare recorded but never used.",
+        L"You choose. The options below and any gameplay lines in the settings file are used exactly as you set them."};
     void ShowPlayRows(Ui &ui)
     {
       const bool show = ui.tab == kTabGameplay && Sel(ui, kPlayPreset) == 2;
@@ -1067,18 +1121,42 @@ namespace pdz::settings_ui
         ShowWindow(c, show ? SW_SHOW : SW_HIDE);
       }
     }
-    void RefreshPreset(Ui &ui)
+    // The line under the row: what is active, and that Original / Restored set the switches.
+    void SetPlayNote(Ui &ui)
     {
-      int on = 0;
-      for (int sw : kPlaySwitches)
+      const int sel = Sel(ui, kPlayPreset);
+      std::wstring text = sel == 2 ? L"Active: Custom. Every gameplay setting counts as you set it."
+                                   : (sel == 0 ? L"Active: Original. The game plays as it did on the Xbox 360. To change gameplay settings yourself, pick Custom."
+                                              : L"Active: Restored. The game plays with bug fixes and enhancements. To change gameplay settings yourself, pick Custom.");
+      if (sel != 2 && ui.play_own > 0)
       {
-        on += int(Checked(ui, sw));
+        text += L" Your custom settings are saved and will be active any time you select Custom mode.";
       }
-      const int all = int(std::size(kPlaySwitches));
-      const int preset = ui.play_custom_pick ? 2 : on == all ? 0 : on == 0 ? 1 : 2;
-      ui.play_custom_pick = preset == 2;
-      SetSel(ui, kPlayPreset, preset);
+      SetWindowTextW(GetDlgItem(ui.window, kPlayNote), text.c_str());
+    }
+    void SetPlayPreset(Ui &ui, int sel)
+    {
+      SetSel(ui, kPlayPreset, sel);
+      SetPlayNote(ui);
       ShowPlayRows(ui);
+    }
+
+    // ---- Music (Fri 4 Dec): the player's own MP3s
+
+    fs::path MusicFolder(const Ui &ui)
+    {
+      return ui.music_dir.empty() ? mp_music_custom::DefaultFolder() : fs::u8path(ui.music_dir);
+    }
+    void RefreshMusic(Ui &ui)
+    {
+      const fs::path dir = MusicFolder(ui);
+      SetWindowTextW(GetDlgItem(ui.window, kMusicFolder), dir.wstring().c_str());
+      std::error_code ec;
+      const bool there = fs::is_directory(dir, ec);
+      const int n = there ? mp_music_custom::CountIn(dir) : 0;
+      SetWindowTextW(GetDlgItem(ui.window, kMusicCount), !there ? L"This folder doesn't exist"
+                                                         : n == 0 ? L"No MP3 files yet"
+                                                                  : fmt::format(L"{} MP3 file{} found", n, n == 1 ? L"" : L"s").c_str());
     }
 
     // Graphics, the Visual preset row (Mon 16 Nov). Performance: far lighting with the hidden-room beams, Rare's
@@ -1295,7 +1373,7 @@ namespace pdz::settings_ui
          L"For looking around with the keyboard instead of the mouse. The mouse still works too."},
         {"keybind_rstick_right", L"Turn right with keys (right stick right)", "Numpad6",
          L"For looking around with the keyboard instead of the mouse. The mouse still works too."},
-        {"keybind_rstick_press", L"Right stick click (R3)", "Z", L"Same as clicking in the controller's right stick."},
+        {"keybind_rstick_press", L"Right stick click (R3)", "Z", L"Same as pressing in the right stick."},
     };
     constexpr int kBindRowCount = int(sizeof(kBindRows) / sizeof(kBindRows[0]));
     const wchar_t *const kWaiting = L"Press a key or mouse button, or Esc to cancel";
@@ -1425,18 +1503,20 @@ namespace pdz::settings_ui
 
     // The Controls tab's warning line: shown while Start (keybind_start) has no key the menus leave alone (or no key
     // at all); empty otherwise. Called with every change of the rows (RefreshBinds).
-    // The key list and its buttons (logical units, tab coordinates): with the Start warning the list is 112 tall and
-    // the warning sits under the buttons; without it the list takes the warning's room (152). (1.0.3.1: the list
-    // starts at 118, under the row of the two zoom check boxes; it was 84, 146 / 186.) The list's own scroll
-    // bar is clipped off by a window region (ours sits over its place), and the columns fill its client width, so
-    // there is never a horizontal scroll bar.
+    // The key list and its buttons (logical units, tab coordinates): with the Start warning the warning sits at the
+    // page's foot under the buttons; without it the list takes the warning's room. (Mon 30 Nov night: the list starts
+    // under the Controls grid, kKeyListTop, and takes the height the Locktopus group left; it was 118, 112 / 152
+    // tall.) The list's own scroll bar is clipped off by a window region (ours sits over its place), and the columns
+    // fill its client width, so there is never a horizontal scroll bar.
     void PlaceKeyList(Ui &ui, bool warning)
     {
       if (!ui.list)
       {
         return;
       }
-      const int x = 28, y = 118, w = 604, h = warning ? 112 : 152, by = y + h + 8;
+      const int warning_h = 40, warning_y = kKeyListFoot - warning_h;
+      const int x = 28, y = kKeyListTop, w = 604;
+      const int by = (warning ? warning_y - 4 : kKeyListFoot) - 30, h = by - 8 - y; // the buttons: by - 2 .. by + 30
       auto at = [&](HWND c, int cx, int cy, int cw, int ch)
       {
         MoveWindow(c, ui.px(cx + kContentDx), ui.px(cy + kContentDy), ui.px(cw), ui.px(ch), TRUE);
@@ -1449,7 +1529,7 @@ namespace pdz::settings_ui
       // The warning's own place, or nothing (an empty static over the buttons would paint over them).
       if (HWND w_line = GetDlgItem(ui.window, kBindWarning))
       {
-        at(w_line, x, 274, 604, warning ? 40 : 0);
+        at(w_line, x, warning_y, 604, warning ? warning_h : 0);
       }
       RECT wr, cr;
       GetWindowRect(ui.list, &wr);
@@ -1850,6 +1930,29 @@ namespace pdz::settings_ui
       keys.push_back({"vsync", vs == 2 ? "false" : "true"});
       const int fov_pos = int(SendMessageW(GetDlgItem(ui.window, kFov), TBM_GETPOS, 0, 0));
       keys.push_back({"pdz_fov_scale", fmt::format("{:.3f}", FovScaleOfPosition(fov_pos))});
+      // (Wed 2 Dec) Language: the user_language of the row's pick, written only when it was changed
+      if (const int ls = Sel(ui, kLanguage); ls >= 0 && size_t(ls) < ui.languages.size() && ui.languages[size_t(ls)] != ui.loaded.language)
+      {
+        keys.push_back({"user_language", fmt::format("{}", ui.languages[size_t(ls)])});
+        ui.loaded.language = ui.languages[size_t(ls)];
+      }
+      // Aspect ratio: written only when the row was changed (a hand-set aspect such as "2.39" is kept)
+      if (const int uw = Sel(ui, kUltrawide); uw >= 0 && uw != ui.loaded.ultrawide)
+      {
+        static const char *const kUw[] = {"\"auto\"", "\"16:9\"", "\"16:10\"", "\"21:9\"", "\"32:9\""};
+        keys.push_back({"pdz_ultrawide_Mon30Nov", kUw[std::clamp(uw, 0, 4)]});
+        ui.loaded.ultrawide = uw;
+      }
+      // Music (Fri 4 Dec): written only when changed; the "music" folder next to the game = no line
+      if (ui.music_dir != rex::cvar::GetFlagByName("pdz_mp_music_custom_dir"))
+      {
+        keys.push_back({"pdz_mp_music_custom_dir", ui.music_dir.empty() ? std::string("\"\"") : TomlText(ui.music_dir)});
+      }
+      if (const int db = int(SendMessageW(GetDlgItem(ui.window, kMusicVol), TBM_GETPOS, 0, 0)); db != ui.loaded.music_db)
+      {
+        keys.push_back({"pdz_mp_music_custom_volume_db", fmt::format("{}.0", db)});
+        ui.loaded.music_db = db;
+      }
       const int voice_db = int(SendMessageW(GetDlgItem(ui.window, kVoiceVol), TBM_GETPOS, 0, 0));
       keys.push_back({"pdz_guard_voice_db", fmt::format("{}.0", voice_db)});
       const int fps = Sel(ui, kCampaign); // auto (120, the paced 60 on a level that cannot keep it), 120, 60
@@ -1920,24 +2023,44 @@ namespace pdz::settings_ui
           set("pdz_visual_custom", flag(ui.gfx_custom_pick));
           ui.loaded.custom = ui.gfx_custom_pick;
         }
-        if (Checked(ui, kPlayCover) != ui.loaded.cover)
+        // (Fri 4 Dec) the four switches are Custom's: Original and Restored leave the file's own lines alone
+        if (Sel(ui, kPlayPreset) == 2 || ui.play_reset)
         {
-          set("pdz_ai_cover_fixes", flag(Checked(ui, kPlayCover)));
-        }
-        if (Checked(ui, kPlayStealth) != ui.loaded.stealth)
-        {
-          set("pdz_lab_guard_stealth", flag(Checked(ui, kPlayStealth)));
-        }
-        if (Checked(ui, kPlayAim) != ui.loaded.aim)
-        {
-          for (const char *key : {"pdz_aim_still_lock", "pdz_aim_respect_headshots", "pdz_aim_assist_zoomed"})
+          if (Checked(ui, kPlayCover) != ui.loaded.cover)
           {
-            set(key, flag(Checked(ui, kPlayAim)));
+            set("pdz_ai_cover_fixes", flag(Checked(ui, kPlayCover)));
+          }
+          if (Checked(ui, kPlayStealth) != ui.loaded.stealth)
+          {
+            set("pdz_lab_guard_stealth", flag(Checked(ui, kPlayStealth)));
+          }
+          if (Checked(ui, kPlayAim) != ui.loaded.aim)
+          {
+            for (const char *key : {"pdz_aim_still_lock", "pdz_aim_respect_headshots", "pdz_aim_assist_zoomed"})
+            {
+              set(key, flag(Checked(ui, kPlayAim)));
+            }
+          }
+          if (Checked(ui, kPlaySounds) != ui.loaded.sounds)
+          {
+            set("pdz_restored_sounds", flag(Checked(ui, kPlaySounds))); // (Thu 19 Nov)
           }
         }
-        if (Checked(ui, kPlaySounds) != ui.loaded.sounds)
+        if (Checked(ui, kPlayModes) != ui.loaded.modes)
         {
-          set("pdz_restored_sounds", flag(Checked(ui, kPlaySounds))); // (Thu 19 Nov)
+          set("pdz_restored_modes_maps_Thu03Dec", flag(Checked(ui, kPlayModes))); // (Thu 3 Dec)
+        }
+        // The Game row (gameplay_preset_Wed02Dec.cpp, applied when the game starts): written only when it was clicked
+        // (Fri 4 Dec: it was written at every start and overrode a line set by hand).
+        if (ui.play_picked)
+        {
+          const int pp = std::clamp(Sel(ui, kPlayPreset), 0, 2);
+          const char *want = pp == 0 ? "original" : pp == 1 ? "restored" : "custom";
+          if (rex::cvar::GetFlagByName("pdz_gameplay_preset_Wed02Dec") != want)
+          {
+            set("pdz_gameplay_preset_Wed02Dec", fmt::format("\"{}\"", want));
+          }
+          ui.play_picked = false;
         }
         Note(fmt::format("pdz_settings: graphics / gameplay rows changed: {}", changed.empty() ? "none" : changed));
         ui.loaded.upscale = Sel(ui, kGfxUpscale) >= 0 ? Sel(ui, kGfxUpscale) : ui.loaded.upscale;
@@ -1951,6 +2074,7 @@ namespace pdz::settings_ui
         ui.loaded.stealth = Checked(ui, kPlayStealth);
         ui.loaded.aim = Checked(ui, kPlayAim);
         ui.loaded.sounds = Checked(ui, kPlaySounds);
+        ui.loaded.modes = Checked(ui, kPlayModes);
       }
       WriteKeys(ui.ctx.settings_file, keys);
       wchar_t sens[32] = {};
@@ -1968,6 +2092,13 @@ namespace pdz::settings_ui
       {
         mapping.push_back({"pdz_zoom_steps", zoom_steps});
         rex::cvar::SetFlagByName("pdz_zoom_steps", zoom_steps);
+      }
+      // Vibration (Mon 30 Nov, pdz_rumble): the same rule; the change callback stops the pads at once.
+      const std::string rumble = Checked(ui, kVibration) ? "true" : "false";
+      if (rumble != rex::cvar::GetFlagByName("pdz_rumble"))
+      {
+        mapping.push_back({"pdz_rumble", rumble});
+        rex::cvar::SetFlagByName("pdz_rumble", rumble);
       }
       // Mouse wheel zoom (1.0.3.1): the same rule.
       const std::string wheel_zoom = Checked(ui, kWheelZoom) ? "true" : "false";
@@ -2017,12 +2148,7 @@ namespace pdz::settings_ui
         }
         else
         {
-          std::string v = kv.second;
-          if (v.size() >= 2 && v.front() == '"')
-          {
-            v = v.substr(1, v.size() - 2);
-          }
-          rex::cvar::SetFlagByName(kv.first, v);
+          rex::cvar::SetFlagByName(kv.first, FromTomlText(kv.second));
         }
       }
       for (const auto &kv : mouse)
@@ -2064,6 +2190,11 @@ namespace pdz::settings_ui
       SetSel(ui, kResolution, 0);
       SetSel(ui, kScale, kScaleSeg100);
       SetSel(ui, kVsync, 0);
+      SetSel(ui, kUltrawide, 0); // Aspect ratio: Auto (written with Play, like a change by hand)
+      ui.music_dir.clear();      // the "music" folder next to the game, at the game's own music level
+      SendMessageW(GetDlgItem(ui.window, kMusicVol), TBM_SETPOS, TRUE, 0);
+      SetWindowTextW(GetDlgItem(ui.window, kMusicVolValue), VoiceText(0).c_str());
+      RefreshMusic(ui);
       SendMessageW(GetDlgItem(ui.window, kFov), TBM_SETPOS, TRUE, kFovMinDegrees);
       SetWindowTextW(GetDlgItem(ui.window, kFovValue), FovText(kFovMinDegrees).c_str());
       WriteKeys(ui.ctx.settings_file, {{"pdz_fov_scale", "1.000"}});
@@ -2076,9 +2207,9 @@ namespace pdz::settings_ui
       SetSel(ui, kSplitCap, 0);
       rex::cvar::SetFlagByName("pdz_splitscreen_cap", "0");
       SetWindowTextW(GetDlgItem(ui.window, kSensitivity), L"2.00");
-      SetChecked(ui, kInvert, false);
-      SetChecked(ui, kZoomSteps, false);
-      SetChecked(ui, kWheelZoom, true);
+      SetSwitch(ui, kInvert, false);
+      SetSwitch(ui, kZoomSteps, false); SetSwitch(ui, kVibration, true);
+      SetSwitch(ui, kWheelZoom, true);
       SetSel(ui, kLockInputs, 2);
       SendMessageW(GetDlgItem(ui.window, kLockSens), TBM_SETPOS, TRUE, LockPosOfCounts(400.0));
       WriteKeys(ui.ctx.mapping_file, {{"pdz_minigame_inputs", ""}, {"pdz_minigame_mouse_counts", ""}});
@@ -2095,9 +2226,10 @@ namespace pdz::settings_ui
       {
         SetSwitch(ui, sw, true);
       }
-      ui.play_custom_pick = false; // (Thu 19 Nov: Restored)
+      SetSwitch(ui, kPlayModes, true); // (Thu 3 Dec) its default: on
+      ui.play_picked = ui.play_reset = true; // Restored, and the Custom switches on
       ApplyVisualPreset(ui, 0, false); // Performance: far lighting, Rare's shadows and beams (Campaign is 120 fps above)
-      RefreshPreset(ui);
+      SetPlayPreset(ui, 1);
       if (rex::cvar::GetFlagByName("pdz_zoom_steps") == "true")
       {
         WriteKeys(ui.ctx.mapping_file, {{"pdz_zoom_steps", "false"}});
@@ -2112,7 +2244,7 @@ namespace pdz::settings_ui
                   MB_OK | MB_ICONINFORMATION);
     }
 
-    // ---- Controls: the Locktopus group and its practice dial ----
+    // ---- the Locktopus tab and its practice dial ----
 
     // The mouse sensitivity trackbar: 0..20, Low (800 counts to full deflection) .. High (80); the default 400 is the
     // middle (two halves, each even on a log scale).
@@ -2200,7 +2332,8 @@ namespace pdz::settings_ui
         InvalidateRect(keys, nullptr, TRUE);
       }
       const std::wstring line = LockLine(ui);
-      for (int id : {kLockHeading, kLockKeys, kLockInputsLabel})
+      ui.tab_help[kTabLocktopus] = line; // the tab's own help line, with the live keys (Mon 30 Nov night)
+      for (int id : {kLockKeys, kLockInputsLabel})
       {
         if (HWND c = GetDlgItem(ui.window, id))
         {
@@ -2852,6 +2985,37 @@ namespace pdz::settings_ui
       SetSel(ui, kLockDifficulty, 1);
     }
 
+    // The Resolution list for a screen; `want` ({} = Desktop) is selected, and added when the screen doesn't list it.
+    void FillResolutions(Ui &ui, size_t monitor, std::pair<DWORD, DWORD> want)
+    {
+      const bool known = monitor < ui.monitors.size();
+      ui.modes = Modes(known ? ui.monitors[monitor].device : std::wstring());
+      ui.res_extra = false;
+      int sel = 0;
+      if (want.first && want.second)
+      {
+        auto at = std::find(ui.modes.begin(), ui.modes.end(), want);
+        if (at == ui.modes.end())
+        {
+          ui.modes.push_back(want);
+          at = ui.modes.end() - 1;
+          ui.res_extra = true;
+        }
+        sel = int(at - ui.modes.begin()) + 1;
+      }
+      std::vector<std::wstring> res = {
+          known ? fmt::format(L"Desktop resolution ({} x {})", ui.monitors[monitor].width, ui.monitors[monitor].height)
+                : std::wstring(L"Desktop resolution")};
+      for (const auto &[w, h] : ui.modes)
+      {
+        res.push_back(ui.res_extra && std::make_pair(w, h) == ui.modes.back()
+                          ? fmt::format(L"{} x {} (from your settings file)", w, h)
+                          : fmt::format(L"{} x {}", w, h));
+      }
+      ui.drops[kResolution].items = res;
+      SetSel(ui, kResolution, sel);
+    }
+
     void OnCommand(Ui &ui, int id, int code)
     {
       if (id >= kTabButton0 && id < kTabButton0 + kTabCount)
@@ -2888,12 +3052,14 @@ namespace pdz::settings_ui
       if (auto t = ui.toggles.find(id); t != ui.toggles.end() && code == BN_CLICKED)
       {
         SetChecked(ui, id, !t->second);
-        if ((id >= kGfxUpscale && id <= kGfxSpRate) || (id >= kPlayPreset && id <= kPlaySounds))
+        if (id == kInvert || id == kVibration || id == kWheelZoom || id == kZoomSteps)
         {
-          // The Graphics and Gameplay switches read On / Off; Restored / Original follows the three it covers, the
-          // Visual preset the Graphics rows.
+          SetSwitch(ui, id, Checked(ui, id)); // the Controls grid's switches read On / Off too (Mon 30 Nov night)
+        }
+        if ((id >= kGfxUpscale && id <= kGfxSpRate) || (id >= kPlayPreset && id <= kPlayModes))
+        {
+          // The Graphics and Gameplay switches read On / Off; the Visual preset follows the Graphics rows.
           SetSwitch(ui, id, Checked(ui, id));
-          RefreshPreset(ui);
           if (id <= kGfxSpRate)
           {
             RefreshVisualPreset(ui);
@@ -2923,21 +3089,39 @@ namespace pdz::settings_ui
       }
       if (id == kPlayPreset && code == CBN_SELCHANGE)
       {
-        // Restored: every gameplay switch on. Original: all off. Custom: the switches as they are, shown. Graphics
-        // settings are not touched.
         const int preset = std::clamp(Sel(ui, kPlayPreset), 0, 2);
-        ui.play_custom_pick = preset == 2;
-        Note(fmt::format("pdz_settings: Gameplay preset picked: {}", preset == 0 ? "Restored" : preset == 1 ? "Original" : "Custom"));
-        if (preset != 2)
-        {
-          for (int sw : kPlaySwitches)
-          {
-            SetSwitch(ui, sw, preset == 0);
-          }
-        }
-        SetSel(ui, kPlayPreset, preset);
-        ShowPlayRows(ui);
+        ui.play_picked = true;
+        Note(fmt::format("pdz_settings: Gameplay preset picked: {}", preset == 0 ? "Original" : preset == 1 ? "Restored" : "Custom"));
+        SetPlayPreset(ui, preset);
         SetHelp(ui, kPlayPresetHelp[preset]);
+        return;
+      }
+      if (id == kMusicBrowse || id == kMusicDefault)
+      {
+        if (id == kMusicDefault)
+        {
+          ui.music_dir.clear();
+        }
+        else if (fs::path dir = MusicFolder(ui); setup_ui::PickFolder(L"Choose the folder with your MP3 files", dir))
+        {
+          std::error_code ec;
+          const auto u = dir.u8string();
+          ui.music_dir = fs::equivalent(dir, mp_music_custom::DefaultFolder(), ec) && !ec ? std::string() : std::string(u.begin(), u.end());
+        }
+        SetForegroundWindow(ui.window);
+        RefreshMusic(ui);
+        return;
+      }
+      if (id == kMusicOpen)
+      {
+        std::error_code ec;
+        const fs::path dir = MusicFolder(ui);
+        if (ui.music_dir.empty())
+        {
+          fs::create_directories(dir, ec);
+        }
+        ShellExecuteW(ui.window, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        RefreshMusic(ui);
         return;
       }
       if (id == kGfxPreset && code == CBN_SELCHANGE)
@@ -2971,6 +3155,11 @@ namespace pdz::settings_ui
         {
           SetWindowTextW(GetDlgItem(ui.window, kCampaignNote), CampaignNote(ui.monitors[size_t(mon)].hz).c_str());
           FitCampaignNote(ui);
+          // (Fri 4 Dec) that screen's resolutions; a size picked before stays if it has it
+          const int had = Sel(ui, kResolution);
+          const std::pair<DWORD, DWORD> size = had > 0 && size_t(had - 1) < ui.modes.size() ? ui.modes[size_t(had - 1)]
+                                                                                             : std::pair<DWORD, DWORD>{};
+          FillResolutions(ui, size_t(mon), size);
         }
         return;
       }
@@ -3014,6 +3203,10 @@ namespace pdz::settings_ui
         SendMessageW(GetDlgItem(ui.window, kVoiceVol), TBM_SETPOS, TRUE, kVoiceDefaultDb);
         SetWindowTextW(GetDlgItem(ui.window, kVoiceVolValue), VoiceText(kVoiceDefaultDb).c_str());
         break;
+      case kMusicVolDefault:
+        SendMessageW(GetDlgItem(ui.window, kMusicVol), TBM_SETPOS, TRUE, 0);
+        SetWindowTextW(GetDlgItem(ui.window, kMusicVolValue), VoiceText(0).c_str());
+        break;
       case kBindChange1:
       case kBindChange2:
         StartCapture(ui, std::max(0, SelectedRow(ui)), id == kBindChange2 ? 1 : 0);
@@ -3031,9 +3224,9 @@ namespace pdz::settings_ui
       case kBindReset:
         ResetBinds(ui);
         SetWindowTextW(GetDlgItem(ui.window, kSensitivity), L"2.00");
-        SetChecked(ui, kInvert, false);
-        SetChecked(ui, kZoomSteps, false);
-        SetChecked(ui, kWheelZoom, true);
+        SetSwitch(ui, kInvert, false);
+        SetSwitch(ui, kZoomSteps, false); SetSwitch(ui, kVibration, true);
+        SetSwitch(ui, kWheelZoom, true);
         SetSel(ui, kLockInputs, 2);
         SendMessageW(GetDlgItem(ui.window, kLockSens), TBM_SETPOS, TRUE, LockPosOfCounts(400.0));
         break;
@@ -3294,12 +3487,13 @@ namespace pdz::settings_ui
                       ui->px(74)}, ui->tf.note, theme::kTextDim, DT_LEFT | DT_SINGLELINE);
           if (!ui->update_version.empty())
           {
+            // (under the ninth tab)
             theme::Text(dc, W("Version " + ui->update_version + " is available"),
-                        RECT{ui->px(14), ui->px(456), side - ui->px(8), ui->px(490)}, ui->tf.note, theme::kCyan,
+                        RECT{ui->px(14), ui->px(530), side - ui->px(8), ui->px(564)}, ui->tf.note, theme::kCyan,
                         DT_LEFT | DT_WORDBREAK);
           }
-          const wchar_t *headings[kTabCount] = {L"DISPLAY",   L"GRAPHICS", L"FRAME RATE", L"GAMEPLAY",
-                                                L"MAP PACKS", L"CONTROLS", L"ADVANCED"};
+          const wchar_t *headings[kTabCount] = {L"DISPLAY",   L"GRAPHICS", L"FRAME RATE", L"GAMEPLAY", L"MUSIC",
+                                                L"MAP PACKS", L"CONTROLS", L"LOCKTOPUS",  L"ADVANCED"};
           theme::Text(dc, headings[ui->tab], RECT{side + ui->px(32), ui->px(22), rc.right, ui->px(60)}, ui->tf.display,
                       theme::kText, DT_LEFT | DT_SINGLELINE, ui->px(2));
           theme::FillRect(dc, RECT{side, help, rc.right, footer}, theme::kSideBar);
@@ -3417,7 +3611,7 @@ namespace pdz::settings_ui
       case WM_NOTIFY:
       {
         const NMHDR *nm = reinterpret_cast<NMHDR *>(lp);
-        if (ui && nm->code == NM_CUSTOMDRAW && (nm->idFrom == kFov || nm->idFrom == kVoiceVol || nm->idFrom == kLockSens))
+        if (ui && nm->code == NM_CUSTOMDRAW && (nm->idFrom == kFov || nm->idFrom == kVoiceVol || nm->idFrom == kMusicVol || nm->idFrom == kLockSens))
         {
           // The field of view and guard voices sliders in the theme: a panel channel, a blue thumb with a cyan edge, no ticks.
           NMCUSTOMDRAW *cd = reinterpret_cast<NMCUSTOMDRAW *>(lp);
@@ -3655,6 +3849,11 @@ namespace pdz::settings_ui
           const int pos = int(SendMessageW(reinterpret_cast<HWND>(lp), TBM_GETPOS, 0, 0));
           SetWindowTextW(GetDlgItem(hwnd, kVoiceVolValue), VoiceText(pos).c_str());
         }
+        if (ui && reinterpret_cast<HWND>(lp) == GetDlgItem(hwnd, kMusicVol))
+        {
+          const int pos = int(SendMessageW(reinterpret_cast<HWND>(lp), TBM_GETPOS, 0, 0));
+          SetWindowTextW(GetDlgItem(hwnd, kMusicVolValue), VoiceText(pos).c_str());
+        }
         return 0;
       case WM_CTLCOLORBTN:
       {
@@ -3684,12 +3883,12 @@ namespace pdz::settings_ui
                  : wcsncmp(status, L"Didn't", 6) == 0  ? theme::kOrange
                                                        : theme::kTextDim;
         }
-        else if (id == kCampaignNote)
+        else if (id == kCampaignNote || id == kMusicCount)
         {
           text = theme::kCyan;
         }
         else if (id == kMultiplayerNote || id == kSplitCapNote || (id >= kPackMaps0 && id < kPackMaps0 + 10) ||
-                 id == kWindowedNote || id == kPlayNote)
+                 id == kWindowedNote || id == kPlayNote || id == kMusicNote)
         {
           text = theme::kTextDim;
         }
@@ -4048,6 +4247,14 @@ namespace pdz::settings_ui
       g_ui = &ui;
       HDC screen = GetDC(nullptr);
       ui.dpi = GetDeviceCaps(screen, LOGPIXELSY);
+      {
+        // (Fri 4 Dec) A small screen at a large scaling: the window is laid out smaller so it fits.
+        RECT work{};
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) && work.bottom - work.top > 400)
+        {
+          ui.dpi = std::min(ui.dpi, MulDiv(work.bottom - work.top, 96, kWindowH + 40));
+        }
+      }
       if (REXCVAR_GET(pdz_settings_test_dpi) > 0)
       {
         ui.dpi = REXCVAR_GET(pdz_settings_test_dpi); // test aid: lay the window out as at another scaling
@@ -4092,8 +4299,8 @@ namespace pdz::settings_ui
 
       theme::ThemeTitleBar(ui.window);
       // The side bar: the title (painted), then the tabs.
-      const wchar_t *names[kTabCount] = {L"Display",   L"Graphics", L"Frame rate", L"Gameplay",
-                                         L"Map packs", L"Controls", L"Advanced"};
+      const wchar_t *names[kTabCount] = {L"Display",   L"Graphics", L"Frame rate", L"Gameplay", L"Music",
+                                         L"Map packs", L"Controls", L"Locktopus",  L"Advanced"};
       ui.help_h[kTabGraphics] = ui.help_h[kTabGameplay] = kHelpTallH;
       for (int t = 0; t < kTabCount; ++t)
       {
@@ -4101,76 +4308,53 @@ namespace pdz::settings_ui
                                 44, kTabButton0 + t);
         theme::EnableHover(ui.tab_buttons[t]);
       }
-      const int x = 28, lw = 200, cx = 240, cw = 380;
+      const int x = 28, lw = 200, cx = 240, cw = kChoiceW;
 
       // Display.
       ui.monitors = Monitors();
       std::vector<std::wstring> mons;
-      size_t primary = 0;
       for (size_t i = 0; i < ui.monitors.size(); ++i)
       {
         mons.push_back(ui.monitors[i].label);
-        primary = ui.monitors[i].primary ? i : primary;
       }
       if (mons.empty())
       {
-        mons.push_back(L"Display 1 (main)");
+        mons.push_back(L"Main screen");
       }
-      const int cur_mon = std::max(0, std::atoi(rex::cvar::GetFlagByName("monitor").c_str()) - 1);
-      Label(ui, kTabDisplay, L"Monitor", x, 52, lw, true);
-      Combo(ui, kTabDisplay, cx, 48, cw, kMonitor, mons, cur_mon < int(mons.size()) ? cur_mon : int(primary),
-            L"The screen the game opens on.");
-      Label(ui, kTabDisplay, L"Screen mode", x, 92, lw, true);
+      // "monitor": 0 = the main screen, else counted from 1 in this list's order (the game's own)
+      const int cur_mon = std::clamp(std::atoi(rex::cvar::GetFlagByName("monitor").c_str()) - 1, 0, int(mons.size()) - 1);
+      Label(ui, kTabDisplay, L"Monitor", x, RowY(0) + 4, lw, true);
+      Combo(ui, kTabDisplay, cx, RowY(0), cw, kMonitor, mons, cur_mon,
+            L"The screen the game opens on. The game times itself to this screen's refresh rate. Your screens' own settings "
+            L"are never changed.");
+      Label(ui, kTabDisplay, L"Screen mode", x, RowY(1) + 4, lw, true);
       const bool exclusive = rex::cvar::GetFlagByName("fullscreen_exclusive") == "true";
       const bool windowed = rex::cvar::GetFlagByName("fullscreen") == "false";
-      Segments(ui, kTabDisplay, cx, 88, 126, kMode, {L"Borderless", L"Fullscreen", L"Windowed"},
+      Segments(ui, kTabDisplay, cx, RowY(1), kMode, {L"Borderless", L"Fullscreen", L"Windowed"},
                windowed ? 2 : exclusive ? 1 : 0,
                L"Borderless fills the screen and lets you Alt+Tab instantly. Fullscreen takes over the screen "
                L"completely. Windowed runs the game in a window.");
-      Label(ui, kTabDisplay, L"Resolution", x, 158, lw, true);
-      ui.modes = Modes(ui.monitors.empty() ? std::wstring() : ui.monitors[primary].device);
-      std::vector<std::wstring> res = {ui.monitors.empty() ? L"Desktop resolution"
-                                                           : fmt::format(L"Desktop resolution ({} x {})",
-                                                                         ui.monitors[primary].width,
-                                                                         ui.monitors[primary].height)};
       // Sun 22 Nov: the saved size is shown (it always showed Desktop). A size this display does not list is added
       // at the end, so it is shown and kept as it is; a value that is no size shows Desktop (the game ignores it).
-      int res_sel = 0;
+      Label(ui, kTabDisplay, L"Resolution", x, RowY(2) + 4, lw, true);
+      Combo(ui, kTabDisplay, cx, RowY(2), cw, kResolution, {L"Desktop resolution"}, 0,
+            L"Leave this on your desktop resolution unless you have a reason. Other sizes only apply in Fullscreen.");
       {
         const std::string saved = SavedValue(ui.ctx.settings_file, "resolution");
         int32_t sw = 0, sh = 0;
-        if (!saved.empty() && rex::graphics::video_mode_util::TryParseResolutionPreset(saved, sw, sh) && sw > 0 &&
-            sh > 0)
-        {
-          const std::pair<DWORD, DWORD> want{DWORD(sw), DWORD(sh)};
-          auto at = std::find(ui.modes.begin(), ui.modes.end(), want);
-          if (at == ui.modes.end())
-          {
-            ui.modes.push_back(want);
-            at = ui.modes.end() - 1;
-            ui.res_extra = true;
-          }
-          res_sel = int(at - ui.modes.begin()) + 1;
-        }
+        const bool size = !saved.empty() && rex::graphics::video_mode_util::TryParseResolutionPreset(saved, sw, sh) && sw > 0 && sh > 0;
+        FillResolutions(ui, size_t(cur_mon), size ? std::make_pair(DWORD(sw), DWORD(sh)) : std::pair<DWORD, DWORD>{});
         Note(fmt::format("pdz_settings: Resolution: the settings file has {}: shown as {}", saved.empty() ? std::string("none") : "\"" + saved + "\"",
-                         res_sel == 0 ? std::string(saved.empty() ? "Desktop resolution" : "Desktop resolution (not a size)")
-                                      : fmt::format("{} x {}{}", sw, sh, ui.res_extra ? " (added: not a mode this display lists)" : "")));
+                         !size ? std::string(saved.empty() ? "Desktop resolution" : "Desktop resolution (not a size)")
+                               : fmt::format("{} x {}{}", sw, sh, ui.res_extra ? " (added: not a mode this display lists)" : "")));
       }
-      for (const auto &[w, h] : ui.modes)
-      {
-        res.push_back(ui.res_extra && std::make_pair(w, h) == ui.modes.back()
-                          ? fmt::format(L"{} x {} (from your settings file)", w, h)
-                          : fmt::format(L"{} x {}", w, h));
-      }
-      Combo(ui, kTabDisplay, cx, 154, cw, kResolution, res, res_sel,
-            L"Leave this on your desktop resolution unless you have a reason. Other sizes only apply in Fullscreen.");
       // Render scale: on the Graphics tab since 0.9.5 (it changes the look).
-      Label(ui, kTabGraphics, L"Render scale", x, 52, lw, true);
+      Label(ui, kTabGraphics, L"Render scale", x, RowY(0) + 4, lw, true);
       // The saved choice (no line = 100%), matched against the choices for the screen Play saves for.
       int scale_sel = 0;
       {
         const std::string saved = SavedValue(ui.ctx.settings_file, "pdz_native_scale");
-        const int mon_index = cur_mon < int(ui.monitors.size()) ? cur_mon : int(primary);
+        const int mon_index = cur_mon;
         const int height = ui.monitors.empty() ? 0 : int(ui.monitors[size_t(mon_index)].height);
         const int value = saved.empty() ? 0 : std::atoi(saved.c_str());
         scale_sel = value <= 0 ? 0 : value == ScaleForChoice(1, height) ? 1 : value == ScaleForChoice(2, height) ? 2 : 0;
@@ -4188,7 +4372,7 @@ namespace pdz::settings_ui
           scale_sel = super_percent >= 175 ? -2 : -1;
         }
       }
-      Segments(ui, kTabGraphics, cx, 48, 70, kScale, {L"200%", L"150%", L"100%", L"75%", L"50%"},
+      Segments(ui, kTabGraphics, cx, RowY(0), kScale, {L"200%", L"150%", L"100%", L"75%", L"50%"},
                scale_sel + kScaleSeg100,
                L"Draws the game at a lower resolution and scales it up. Lower is faster on weaker graphics cards, but a "
                L"bit softer.");
@@ -4199,24 +4383,24 @@ namespace pdz::settings_ui
             L"Draws the game at a higher resolution and shrinks it to fit your screen: sharper and smoother edges, at "
             L"a large performance cost.";
       }
-      Label(ui, kTabDisplay, L"VSync / VRR", x, 198, lw, true);
+      Label(ui, kTabDisplay, L"VSync / VRR", x, RowY(3) + 4, lw, true);
       const std::string pacing = rex::cvar::GetFlagByName("pdz_present_pacing");
       // vsync is the GPU plugin's: not registered yet when the window opens, so it is read from the settings file.
       const bool vsync = SavedValue(ui.ctx.settings_file, "vsync") != "false";
       // On = fixed (the default; an old "auto" reads as fixed), VRR = vrr, Off = vsync off. No Auto (2026-11-06): the
       // EDID says whether a display can do VRR, not whether the driver has it on (a FreeSync EDID with VRR off in the
       // driver juddered at 117 fps Present(0) on a fixed 120 Hz display).
-      Segments(ui, kTabDisplay, cx, 194, 70, kVsync, {L"On", L"VRR (G-Sync / FreeSync)", L"Off"},
-               !vsync ? 2 : pacing == "vrr" ? 1 : 0, kVsyncHelp[0], false, {70, 200, 70});
+      Segments(ui, kTabDisplay, cx, RowY(3), kVsync, {L"On", L"VRR (G-Sync / FreeSync)", L"Off"},
+               !vsync ? 2 : pacing == "vrr" ? 1 : 0, kVsyncHelp[0], false, {80, 220, 80});
       for (size_t i = 0; i < ui.segs[kVsync].parts.size(); ++i)
       {
         ui.help_of[ui.segs[kVsync].parts[i]] = kVsyncHelp[i]; // each choice explains itself
       }
-      Label(ui, kTabDisplay, L"Field of view", x, 238, lw, true);
+      Label(ui, kTabDisplay, L"Field of view", x, RowY(4) + 4, lw, true);
       {
         const std::wstring help = L"How much you can see around you. Rare's default is 73\u00B0. Scopes keep the same "
                                   L"zoom. Vehicles, turrets and cutscenes always use Rare's view.";
-        HWND fov = Add(ui, kTabDisplay, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, cx, 232, 200, 30,
+        HWND fov = Add(ui, kTabDisplay, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, cx, RowY(4) + 2, 176, 30,
                        kFov, help);
         SendMessageW(fov, TBM_SETRANGE, FALSE, MAKELPARAM(kFovMinDegrees, kFovMaxDegrees));
         SendMessageW(fov, TBM_SETTICFREQ, 5, 0);
@@ -4228,9 +4412,57 @@ namespace pdz::settings_ui
                             ? kFovMinDegrees
                             : FovPositionOfScale(std::atof(rex::cvar::GetFlagByName("pdz_fov_scale").c_str()));
         SendMessageW(fov, TBM_SETPOS, TRUE, pos);
-        Add(ui, kTabDisplay, L"STATIC", FovText(pos), SS_LEFT, cx + 206, 238, 130, 22, kFovValue, help);
-        Button(ui, kTabDisplay, L"Default (Rare's)", cx + 240, 262, 140, kFovDefault,
+        Add(ui, kTabDisplay, L"STATIC", FovText(pos), SS_LEFT, cx + 182, RowY(4) + 4, 102, 22, kFovValue, help);
+        Button(ui, kTabDisplay, L"Default", cx + 290, RowY(4), 90, kFovDefault,
                L"Back to Rare's 73\u00B0.");
+      }
+      // Aspect ratio: what the view does on a window that isn't 16:9. Never changes the display mode.
+      {
+        const std::string uw = rex::cvar::GetFlagByName("pdz_ultrawide_Mon30Nov");
+        ui.loaded.ultrawide = uw == "auto" || uw == "true" || uw == "on" ? 0
+                              : uw == "16:9" || uw == "off" || uw == "false" || uw.empty() ? 1
+                              : uw == "16:10" ? 2 : uw == "21:9" ? 3 : uw == "32:9" ? 4 : -1;
+        Label(ui, kTabDisplay, L"Aspect ratio", x, RowY(5) + 4, lw, true);
+        Segments(ui, kTabDisplay, cx, RowY(5), kUltrawide, {L"Auto", L"16:9", L"16:10", L"21:9", L"32:9"}, std::max(0, ui.loaded.ultrawide),
+                 L"Auto: the view fills your screen, whatever its shape (wider screens see more to the sides). The others "
+                 L"are always that shape. Menus, videos and cutscenes stay 16:9, as Rare made them.");
+        if (ui.loaded.ultrawide < 0)
+        {
+          SetSel(ui, kUltrawide, -1);
+        }
+      }
+      // (Wed 2 Dec) Language: only the languages on the player's disc (all twelve when that can't be read)
+      {
+        std::string had = SavedValue(ui.ctx.settings_file, "user_language");
+        if (had.empty())
+        {
+          had = rex::cvar::GetFlagByName("user_language");
+        }
+        ui.loaded.language = had.empty() ? 1 : std::atoi(had.c_str());
+        auto list = pdz::languages::OnDisc(ui.ctx.game_data_root);
+        const bool known = !list.empty();
+        if (!known)
+        {
+          list = pdz::languages::All();
+        }
+        std::vector<std::wstring> names;
+        int sel = 0;
+        ui.languages.clear();
+        for (const auto &l : list)
+        {
+          if (l.id == ui.loaded.language)
+          {
+            sel = int(names.size());
+          }
+          names.push_back(l.name);
+          ui.languages.push_back(l.id);
+        }
+        Label(ui, kTabDisplay, L"Language", x, RowY(6) + 4, lw, true);
+        Combo(ui, kTabDisplay, cx, RowY(6), cw, kLanguage, names, sel,
+              known ? L"The game's language (menus, text, subtitles, speech). Only your disc's languages are listed. "
+                      L"Applies when the game starts."
+                    : L"The game's language (menus, text, subtitles, speech); English if your disc lacks it. Applies "
+                      L"when the game starts.");
       }
       ui.tab_help[kTabDisplay] = L"Point at a setting to see what it does.";
 
@@ -4241,15 +4473,15 @@ namespace pdz::settings_ui
       {
         const std::string effect = SavedValue(ui.ctx.settings_file, "present_effect");
         ui.loaded.upscale = effect.empty() || effect == "bilinear" ? 0 : effect == "cas" ? 1 : effect == "fsr" ? 2 : -1;
-        Label(ui, kTabGraphics, L"Upscaling", x, 92, lw, true);
-        Segments(ui, kTabGraphics, cx, 88, 100, kGfxUpscale, {L"Smooth", L"Sharpen", L"FSR"}, ui.loaded.upscale,
+        Label(ui, kTabGraphics, L"Upscaling", x, RowY(1) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, RowY(1), kGfxUpscale, {L"Smooth", L"Sharpen", L"FSR"}, ui.loaded.upscale,
                  L"How the picture is fitted to your screen. FSR gives the sharpest picture, most of all with Render "
                  L"scale at 75% or 50%. Sharpen is a lighter sharpening pass. Smooth: plain scaling, as on the Xbox "
                  L"360.");
         const std::string aa = SavedValue(ui.ctx.settings_file, "swap_post_effect");
         ui.loaded.aa = aa.empty() || aa == "none" ? 0 : aa == "fxaa" ? 1 : aa == "smaa" ? 2 : -1;
-        Label(ui, kTabGraphics, L"Anti-aliasing", x, 132, lw, true);
-        Segments(ui, kTabGraphics, cx, 128, 100, kGfxAA, {L"None", L"FXAA", L"SMAA"}, ui.loaded.aa,
+        Label(ui, kTabGraphics, L"Anti-aliasing", x, RowY(2) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, RowY(2), kGfxAA, {L"None", L"FXAA", L"SMAA"}, ui.loaded.aa,
                  L"Smooths jagged edges. SMAA is the cleanest. FXAA is cheaper and a little softer. None: no "
                  L"smoothing, as on the Xbox 360.");
         // No 2x MSAA row: native_2x_msaa does nothing in this game (it draws no multisampled surfaces). The line stays
@@ -4257,8 +4489,8 @@ namespace pdz::settings_ui
         const std::string aniso = SavedValue(ui.ctx.settings_file, "anisotropic_override");
         const int aniso_value = aniso.empty() ? 3 : std::atoi(aniso.c_str());
         ui.loaded.aniso = aniso_value == -1 ? 0 : aniso_value >= 2 && aniso_value <= 5 ? aniso_value - 1 : -1;
-        Label(ui, kTabGraphics, L"Anisotropic filtering", x, 172, lw, true);
-        Segments(ui, kTabGraphics, cx, 168, 64, kGfxAniso, {L"Rare's", L"2x", L"4x", L"8x", L"16x"}, ui.loaded.aniso,
+        Label(ui, kTabGraphics, L"Anisotropic filtering", x, RowY(3) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, RowY(3), kGfxAniso, {L"Rare's", L"2x", L"4x", L"8x", L"16x"}, ui.loaded.aniso,
                  L"Keeps floors, walls and roads sharp when you see them at a shallow angle. 16x is the sharpest and "
                  L"costs little on a recent graphics card. Rare's: the game's own texture filtering, as on the Xbox "
                  L"360.");
@@ -4287,27 +4519,27 @@ namespace pdz::settings_ui
         {
           sp_rate = 2;
         }
-        Label(ui, kTabGraphics, L"Visual preset", x, 212, lw, true);
-        Segments(ui, kTabGraphics, cx, 208, 120, kGfxPreset, {L"Performance", L"Quality", L"Custom"}, 0,
+        Label(ui, kTabGraphics, L"Visual preset", x, RowY(4) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, RowY(4), kGfxPreset, {L"Performance", L"Quality", L"Custom"}, 0,
                  kVisualPresetHelp[0]);
         for (int i = 0; i < 3; ++i)
         {
           ui.help_of[ui.segs[kGfxPreset].parts[size_t(i)]] = kVisualPresetHelp[i]; // each choice explains itself
         }
         const size_t custom_from = ui.page[kTabGraphics].size();
-        Switch(ui, kTabGraphics, L"Far lighting", x, 246, lw, cx, kGfxFar, ui.loaded.far_lighting,
+        Switch(ui, kTabGraphics, L"Far lighting", x, RowY(5), lw, cx, kGfxFar, ui.loaded.far_lighting,
                L"Keeps distant lights and windows lit. Off: as on the Xbox 360, where far lights only switch on as you "
                L"get close.");
-        Label(ui, kTabGraphics, L"Long shadows", x, 286, lw, true);
-        Segments(ui, kTabGraphics, cx, 282, 80, kGfxLongShadows, {L"Off", L"40 m", L"60 m", L"80 m"},
+        Label(ui, kTabGraphics, L"Long shadows", x, RowY(6) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, RowY(6), kGfxLongShadows, {L"Off", L"40 m", L"60 m", L"80 m"},
                  std::max(0, ui.loaded.long_shadows),
                  L"Shadows reach further, so trees and buildings don't suddenly turn dark as you walk up to them. "
                  L"Longer costs more performance. Off: as on the Xbox 360. Applies the next time you start the game.");
-        Switch(ui, kTabGraphics, L"Full streetlight beams", x, 318, lw, cx, kGfxBeamsFull, ui.loaded.beams_full,
+        Switch(ui, kTabGraphics, L"Full streetlight beams", x, RowY(7), lw, cx, kGfxBeamsFull, ui.loaded.beams_full,
                L"Draws every light beam at full size instead of shrinking the distant ones. Costs some performance. "
                L"Off: as on the Xbox 360.");
-        Label(ui, kTabGraphics, L"Single-player frame rate", x, 358, lw + 8, true);
-        Segments(ui, kTabGraphics, cx, 354, 90, kGfxSpRate, {L"Auto", L"120 fps", L"60 fps"}, sp_rate,
+        Label(ui, kTabGraphics, L"Single-player frame rate", x, RowY(8) + 4, lw + 8, true);
+        Segments(ui, kTabGraphics, cx, RowY(8), kGfxSpRate, {L"Auto", L"120 fps", L"60 fps"}, sp_rate,
                  L"120 fps is smoother. 60 fps leaves more room for extra detail.");
         // Auto explains itself (the other two keep the row's line).
         ui.help_of[ui.segs[kGfxSpRate].parts[0]] =
@@ -4351,23 +4583,22 @@ namespace pdz::settings_ui
         ui.loaded.stealth = on("pdz_lab_guard_stealth");
         ui.loaded.aim = on("pdz_aim_still_lock") && on("pdz_aim_respect_headshots") && on("pdz_aim_assist_zoomed");
         ui.loaded.sounds = on("pdz_restored_sounds");
-        // Thu 19 Nov: three choices, like the Visual preset. The switches show for Custom only (ShowPlayRows); saved
-        // values that match neither Restored nor Original open as Custom (RefreshPreset).
-        Label(ui, kTabGameplay, L"Game", x, 52, lw, true);
-        Segments(ui, kTabGameplay, cx, 48, 120, kPlayPreset, {L"Restored", L"Original", L"Custom"}, 0, kPlayPresetHelp[0]);
+        // Three choices; the switches show for Custom only (ShowPlayRows).
+        Label(ui, kTabGameplay, L"Game", x, RowY(0) + 4, lw, true);
+        Segments(ui, kTabGameplay, cx, RowY(0), kPlayPreset, {L"Original", L"Restored", L"Custom"}, 1, kPlayPresetHelp[0]);
         for (int i = 0; i < 3; ++i)
         {
           ui.help_of[ui.segs[kPlayPreset].parts[size_t(i)]] = kPlayPresetHelp[i]; // each choice explains itself
         }
-        Add(ui, kTabGameplay, L"STATIC", L"Changes on this tab take effect when a level starts.", SS_LEFT, cx, 84, cw,
-            22, kPlayNote);
+        // (Sat 5 Dec) Room for four lines: the Active line and the saved-custom line (the rows below are one row lower).
+        Add(ui, kTabGameplay, L"STATIC", L"", SS_LEFT, cx, RowY(1) - 6, cw, 88, kPlayNote);
         // Guard voices (0.9.5 rc: moved here from the Display tab; the same control ids, setting, default and help).
         // Always shown: it is a volume, not part of Restored / Original.
-        Label(ui, kTabGameplay, L"Guard voices", x, 126, lw, true);
+        Label(ui, kTabGameplay, L"Guard voices", x, RowY(3) + 4, lw, true);
         {
           const std::wstring help = L"How loud guards and other characters speak, on top of the game's sound volume. "
-                                    L"0 dB is Rare's level; the default +3 dB makes guards easier to hear over the music.";
-          HWND vol = Add(ui, kTabGameplay, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, cx, 120, 200, 30,
+                                    L"0 dB, the default, is Rare's level.";
+          HWND vol = Add(ui, kTabGameplay, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, cx, RowY(3) + 2, 176, 30,
                          kVoiceVol, help);
           SendMessageW(vol, TBM_SETRANGE, FALSE, MAKELPARAM(kVoiceMinDb, kVoiceMaxDb));
           SendMessageW(vol, TBM_SETTICFREQ, 3, 0);
@@ -4376,64 +4607,103 @@ namespace pdz::settings_ui
           const int pos = saved.empty() ? kVoiceDefaultDb
                                         : std::clamp(int(std::lround(std::atof(saved.c_str()))), kVoiceMinDb, kVoiceMaxDb);
           SendMessageW(vol, TBM_SETPOS, TRUE, pos);
-          Add(ui, kTabGameplay, L"STATIC", VoiceText(pos), SS_LEFT, cx + 206, 126, 130, 22, kVoiceVolValue, help);
-          Button(ui, kTabGameplay, L"Default (+3 dB)", cx + 240, 150, 140, kVoiceVolDefault, L"Back to +3 dB.");
+          Add(ui, kTabGameplay, L"STATIC", VoiceText(pos), SS_LEFT, cx + 182, RowY(3) + 4, 102, 22, kVoiceVolValue, help);
+          Button(ui, kTabGameplay, L"Default", cx + 290, RowY(3), 90, kVoiceVolDefault, L"Back to 0 dB, Rare's level.");
         }
+        // (Thu 3 Dec) Restored modes and maps: always shown, on by default, NOT changed by Restored / Original / Custom. gameplay_preset_Wed02Dec.cpp applies it at start.
+        ui.loaded.modes = on("pdz_restored_modes_maps_Thu03Dec");
+        Switch(ui, kTabGameplay, L"Restored modes and maps", x, RowY(4), lw, cx, kPlayModes, ui.loaded.modes,
+               L"The modes and maps PDZ Restored adds to the menus: Counter Operative, Rare's cut multiplayer scenarios "
+               L"and their bots, bots in DarkOps Sabotage, 32-player Infection, and Rare's map packs if you have "
+               L"installed them. This row is separate from Restored / Original above: Original keeps them unless you "
+               L"turn this off. Off: only the modes and maps of the Xbox 360 disc.");
         const size_t custom_from = ui.page[kTabGameplay].size();
-        Switch(ui, kTabGameplay, L"Guard cover fixes", x, 206, lw, cx, kPlayCover, ui.loaded.cover,
+        Switch(ui, kTabGameplay, L"Guard cover fixes", x, RowY(5), lw, cx, kPlayCover, ui.loaded.cover,
                L"Fixes bugs in how enemies use cover in Rare's original code: guards no longer snap out of cover, get "
                L"stuck peeking, or leave cover too soon. Off: guards use cover exactly as on the Xbox 360.");
-        Switch(ui, kTabGameplay, L"Stealth", x, 246, lw, cx, kPlayStealth, ui.loaded.stealth,
-               L"An optional layer for the quiet part of Nightclub, Subway, Mansion and the Laboratory. While guards "
+        Switch(ui, kTabGameplay, L"Stealth", x, RowY(6), lw, cx, kPlayStealth, ui.loaded.stealth,
+               L"Stealth for the quiet parts of Nightclub, Subway, Mansion and the Laboratory. While guards "
                L"are calm they notice you more slowly in the dark at a distance, investigate noises, lamps and "
                L"bodies, and can be crept up on from behind. The moment a guard sees you in plain view or you go "
-               L"loud (an unsilenced shot, an explosion, an alarm, a fight near him) he is Rare's own guard again "
+               L"loud (an unsilenced shot, an explosion, an alarm, a fight near him) he goes back to Rare's normal behaviour "
                L"and fights exactly as on the Xbox 360. Off: guards behave as on the Xbox 360 all the time.");
-        Switch(ui, kTabGameplay, L"Aim enhancements", x, 286, lw, cx, kPlayAim, ui.loaded.aim,
+        Switch(ui, kTabGameplay, L"Aim enhancements", x, RowY(7), lw, cx, kPlayAim, ui.loaded.aim,
                L"Aim assist keeps working while zoomed in, auto-aim holds while you stand still, and headshots stay at "
                L"head height. Designed for controller play. Off: aiming as on the Xbox 360.");
-        Switch(ui, kTabGameplay, L"Restored sounds", x, 326, lw, cx, kPlaySounds, ui.loaded.sounds,
+        Switch(ui, kTabGameplay, L"Restored sounds", x, RowY(8), lw, cx, kPlaySounds, ui.loaded.sounds,
                L"Sounds Rare recorded for things in the game that the Xbox 360 game never plays. Off: only the sounds "
                L"the Xbox 360 game plays.");
         ui.play_custom.assign(ui.page[kTabGameplay].begin() + std::ptrdiff_t(custom_from), ui.page[kTabGameplay].end());
-        ui.play_custom_pick = false;
-        RefreshPreset(ui);
+        {
+          const int shown = pdz::gameplay_preset::Shown(); // 0 Restored, 1 Original, 2 Custom
+          ui.play_own = pdz::gameplay_preset::OwnSwitches(nullptr);
+          SetPlayPreset(ui, shown == 1 ? 0 : shown == 0 ? 1 : 2);
+        }
         // Diagnostic (Fri 20 Nov): what the saved file made of the tab when it opened; a later change is logged by the preset click.
-        Note(fmt::format("pdz_settings: Gameplay tab opened: preset {} (cover {}, stealth {}, aim {}, sounds {})",
-                         Sel(ui, kPlayPreset) == 0 ? "Restored" : Sel(ui, kPlayPreset) == 1 ? "Original" : "Custom",
-                         ui.loaded.cover, ui.loaded.stealth, ui.loaded.aim, ui.loaded.sounds));
+        Note(fmt::format("pdz_settings: Gameplay tab opened: preset {} (cover {}, stealth {}, aim {}, sounds {}); Restored modes "
+                         "and maps {}",
+                         pdz::gameplay_preset::ShownName(),
+                         ui.loaded.cover, ui.loaded.stealth, ui.loaded.aim, ui.loaded.sounds, ui.loaded.modes ? "On" : "Off"));
       }
       ui.tab_help[kTabGameplay] = L"Point at a setting to see what it does.";
+
+      // Music (Fri 4 Dec): the player's own MP3s in multiplayer matches (mp_music_custom.cpp).
+      {
+        const std::wstring help = L"Put your MP3 files here. They appear in the multiplayer Music choice (the MUSIC row on the "
+                                  L"match setup screen).";
+        ui.music_dir = rex::cvar::GetFlagByName("pdz_mp_music_custom_dir");
+        Label(ui, kTabMusic, L"Your music folder", x, RowY(0) + 4, lw, true);
+        Add(ui, kTabMusic, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, cx, RowY(0) + 4, cw, 22, kMusicFolder, help);
+        Button(ui, kTabMusic, L"Browse...", cx, RowY(1), 120, kMusicBrowse, L"Pick another folder for your MP3 files.");
+        Button(ui, kTabMusic, L"Open folder", cx + 130, RowY(1), 120, kMusicOpen, L"Opens the folder, so you can copy your MP3 files into it.");
+        Button(ui, kTabMusic, L"Default", cx + 260, RowY(1), 120, kMusicDefault, L"Back to the \"music\" folder next to PDZRestored.exe.");
+        Label(ui, kTabMusic, L"Found", x, RowY(2) + 4, lw, true);
+        Add(ui, kTabMusic, L"STATIC", L"", SS_LEFT, cx, RowY(2) + 4, cw, 22, kMusicCount, help);
+        Label(ui, kTabMusic, L"Volume", x, RowY(3) + 4, lw, true);
+        const std::wstring vol_help = L"How loud your music plays. 0 dB is the level of Rare's own music.";
+        HWND vol = Add(ui, kTabMusic, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, cx, RowY(3) + 2, 176, 30, kMusicVol,
+                       vol_help);
+        SendMessageW(vol, TBM_SETRANGE, FALSE, MAKELPARAM(kMusicMinDb, kMusicMaxDb));
+        SendMessageW(vol, TBM_SETTICFREQ, 6, 0);
+        SendMessageW(vol, TBM_SETPAGESIZE, 0, 3);
+        ui.loaded.music_db = std::clamp(int(std::lround(std::atof(rex::cvar::GetFlagByName("pdz_mp_music_custom_volume_db").c_str()))),
+                                        kMusicMinDb, kMusicMaxDb);
+        SendMessageW(vol, TBM_SETPOS, TRUE, ui.loaded.music_db);
+        Add(ui, kTabMusic, L"STATIC", VoiceText(ui.loaded.music_db), SS_LEFT, cx + 182, RowY(3) + 4, 102, 22, kMusicVolValue, vol_help);
+        Button(ui, kTabMusic, L"Default", cx + 290, RowY(3), 90, kMusicVolDefault, L"Back to the level of Rare's own music.");
+        Add(ui, kTabMusic, L"STATIC",
+            L"Multiplayer only. Put your MP3 files in the folder and start a match: they are in the MUSIC row on the match setup "
+            L"screen, after the game's own tracks. The Original game has no MUSIC row (Gameplay tab).",
+            SS_LEFT, cx, RowY(4) + 4, cw, 84, kMusicNote);
+        RefreshMusic(ui);
+        ui.tab_help[kTabMusic] = help;
+      }
 
       // Frame rate.
       const int campaign_sel = rex::cvar::GetFlagByName("pdz_sp_120") == "false" || ui.gfx_earlier_quality ? 2
                                : rex::cvar::GetFlagByName("pdz_sp_auto") == "true"                          ? 0
                                                                                                             : 1;
-      Label(ui, kTabFrameRate, L"Campaign", x, 52, lw, true);
-      Segments(ui, kTabFrameRate, cx, 48, 90, kCampaign, {L"Auto", L"120 fps", L"60 fps"}, campaign_sel,
+      Label(ui, kTabFrameRate, L"Campaign", x, RowY(0) + 4, lw, true);
+      Segments(ui, kTabFrameRate, cx, RowY(0), kCampaign, {L"Auto", L"120 fps", L"60 fps"}, campaign_sel,
                L"The frame rate for single player. Auto aims for 120 fps; a level that keeps missing it drops to 60.");
-      Add(ui, kTabFrameRate, L"STATIC",
-          CampaignNote(ui.monitors.empty()
-                           ? 60
-                           : ui.monitors[size_t(std::min<int>(cur_mon, int(ui.monitors.size()) - 1))].hz),
-          SS_LEFT, cx, 80, cw, 56, kCampaignNote); // FitCampaignNote sizes it to its text, the rows below follow
-      Label(ui, kTabFrameRate, L"Multiplayer", x, 150, lw, true);
-      Segments(ui, kTabFrameRate, cx, 146, 90, kMultiplayer, {L"60 fps"}, 0,
-               L"Multiplayer always runs at 60 fps. The game's timing and bots were built for it.", true);
-      Add(ui, kTabFrameRate, L"STATIC", L"Locked at 60.", SS_LEFT, cx + 104, 150, 220, 22,
-          kMultiplayerNote);
+      Label(ui, kTabFrameRate, L"Multiplayer", x, RowY(1) + 4, lw, true);
+      Segments(ui, kTabFrameRate, cx, RowY(1), kMultiplayer, {L"60 fps"}, 0,
+               L"Multiplayer always runs at 60 fps. The game's timing and bots were built for it.", true, {126});
+      Add(ui, kTabFrameRate, L"STATIC", L"Locked at 60.", SS_LEFT, cx + 138, RowY(1) + 4, 220, 22, kMultiplayerNote);
       // Split screen (pdz_splitscreen_cap, 2026-11-08): the frame rate while 2 or more players share the screen.
-      Label(ui, kTabFrameRate, L"Split screen", x, 208, lw, true);
+      Label(ui, kTabFrameRate, L"Split screen", x, RowY(2) + 4, lw, true);
       const std::string split_cap = rex::cvar::GetFlagByName("pdz_splitscreen_cap");
       const int split_sel = split_cap == "60" ? 1 : split_cap == "40" ? 2 : split_cap == "30" ? 3 : 0;
-      Segments(ui, kTabFrameRate, cx, 204, 90, kSplitCap, {L"Auto", L"60 fps", L"40 fps", L"30 fps"}, split_sel,
+      Segments(ui, kTabFrameRate, cx, RowY(2), kSplitCap, {L"Auto", L"60 fps", L"40 fps", L"30 fps"}, split_sel,
                L"The frame rate while two or more of you share the screen, in co-op or multiplayer. With three or "
                L"four players a steady 40 or 30 is smoother than dropped frames.");
-      // As wide as the notes above (the wider box ran to the window's edge).
       Add(ui, kTabFrameRate, L"STATIC",
-          L"Only while 2 or more players share the screen, in the level. Auto: 60 fps with 2 players, 40 fps with 3 "
-          L"or 4 on a 120 Hz screen.",
-          SS_LEFT, cx, 238, cw, 70, kSplitCapNote);
+          CampaignNote(ui.monitors.empty() ? 60 : ui.monitors[size_t(cur_mon)].hz),
+          SS_LEFT, cx, RowY(3), cw, 56, kCampaignNote); // FitCampaignNote sizes it to its text, the note below follows
+      Add(ui, kTabFrameRate, L"STATIC",
+          L"Split screen applies only while 2 or more players share the screen. Auto: 60 fps with 2 players, "
+          L"40 fps with 3 or 4 on a 120 Hz screen.",
+          SS_LEFT, cx, RowY(3) + 70, cw, 70, kSplitCapNote);
       FitCampaignNote(ui);
       ui.tab_help[kTabFrameRate] = L"Point at a setting to see what it does.";
 
@@ -4445,7 +4715,7 @@ namespace pdz::settings_ui
           SS_LEFT, x, 48, 600, 34, 0);
       for (size_t i = 0; i < map_packs::Packs().size(); ++i)
       {
-        const int y = 94 + int(i) * 64;
+        const int y = RowY(1) + int(i) * 2 * kRowPitch; // (two lines of text each: two rows)
         Label(ui, kTabPacks, W(map_packs::Packs()[i].name), x, y, 200, true);
         Add(ui, kTabPacks, L"STATIC", W(map_packs::Packs()[i].maps), SS_LEFT, x, y + 20, 300, 22, kPackMaps0 + int(i));
         Add(ui, kTabPacks, L"STATIC", L"", SS_LEFT, 340, y, 200, 36, kPackStatus0 + int(i),
@@ -4454,10 +4724,10 @@ namespace pdz::settings_ui
         Button(ui, kTabPacks, L"Add...", 550, y, 90, kPackButton0 + int(i),
                L"Add: pick the pack's file. Remove: takes it out of PDZ Restored only. Your own copy isn't touched.");
       }
-      Button(ui, kTabPacks, L"Add pack files...", x, 236, 160, kPackAddFiles,
+      Button(ui, kTabPacks, L"Add pack files...", x, RowY(5), 180, kPackAddFiles,
              L"Pick the pack files you copied from your Xbox 360: Content\\0000000000000000\\4D5307D3\\00000002 "
              L"on its drive. They're checked, and fixed if needed.");
-      Button(ui, kTabPacks, L"Check installed packs", x + 170, 236, 180, kPackCheck,
+      Button(ui, kTabPacks, L"Check installed packs", x + 190, RowY(5), 180, kPackCheck,
              L"Checks the installed packs again, for example after you've moved the game folder.");
       ui.tab_help[kTabPacks] =
           ctx.packs_on_disc ? L"Both map packs are included on your disc. There's nothing to add."
@@ -4469,36 +4739,35 @@ namespace pdz::settings_ui
         EnableWindow(GetDlgItem(ui.window, kPackCheck), FALSE);
       }
 
-      // Controls.
-      Label(ui, kTabControls, L"Mouse sensitivity", x, 52, 130, true);
-      Add(ui, kTabControls, WC_EDITW, fmt::format(L"{:.2f}", std::atof(rex::cvar::GetFlagByName("pdz_mouse_sensitivity").c_str())),
-          ES_LEFT | WS_BORDER | WS_TABSTOP, 160, 48, 70, 24, kSensitivity,
-          L"How fast the view turns when you move the mouse. 2.0 is the default. Aiming down a scope is slower to "
-          L"match.");
-      Button(ui, kTabControls, L"Invert up / down", 260, 46, 176, kInvert, L"Mouse up looks down.", BS_AUTOCHECKBOX);
-      if (rex::cvar::GetFlagByName("pdz_mouse_invert") == "true")
+      // Controls (Mon 30 Nov night): one grid, labels at x and controls at cx, the rows every tab has: Mouse
+      // sensitivity, then a switch per row (the same switches, ids, settings and help as the check boxes they were).
       {
-        SetChecked(ui, kInvert, true);
+        auto row_y = [](int row) { return RowY(row); };
+        Label(ui, kTabControls, L"Mouse sensitivity", x, row_y(0) + 4, lw, true);
+        Add(ui, kTabControls, WC_EDITW,
+            fmt::format(L"{:.2f}", std::atof(rex::cvar::GetFlagByName("pdz_mouse_sensitivity").c_str())),
+            ES_LEFT | WS_BORDER | WS_TABSTOP, cx, row_y(0) + 2, 70, 24, kSensitivity,
+            L"How fast the view turns when you move the mouse. 2.0 is the default. Aiming down a scope is slower to "
+            L"match.");
+        Switch(ui, kTabControls, L"Invert up / down", x, row_y(1), lw, cx, kInvert,
+               rex::cvar::GetFlagByName("pdz_mouse_invert") == "true", L"Mouse up looks down.");
+        Switch(ui, kTabControls, L"Vibration", x, row_y(2), lw, cx, kVibration,
+               rex::cvar::GetFlagByName("pdz_rumble") != "false",
+               L"Controller vibration (rumble) on every pad. Off: no controller vibrates, in the campaign, multiplayer "
+               L"and menus.");
+        Switch(ui, kTabControls, L"Mouse wheel zoom", x, row_y(3), lw, cx, kWheelZoom,
+               rex::cvar::GetFlagByName("pdz_mouse_wheel_zoom") != "false",
+               L"Right click zooms to your gun's first zoom level and the mouse wheel steps the levels; while aiming "
+               L"the wheel doesn't switch weapons.");
+        Switch(ui, kTabControls, L"Pad step zoom (R3)", x, row_y(4), lw, cx, kZoomSteps,
+               rex::cvar::GetFlagByName("pdz_zoom_steps") == "true",
+               L"On a controller, LT zooms to your gun's first zoom level and R3 steps the levels. Off: the trigger's "
+               L"depth picks the level, as Rare made it.");
       }
-      Button(ui, kTabControls, L"Mouse wheel zoom", x, 80, 230, kWheelZoom,
-             L"Right click zooms to your gun's first zoom level and the mouse wheel steps the levels; while aiming the "
-             L"wheel doesn't switch weapons.",
-             BS_AUTOCHECKBOX);
-      if (rex::cvar::GetFlagByName("pdz_mouse_wheel_zoom") != "false")
-      {
-        SetChecked(ui, kWheelZoom, true);
-      }
-      Button(ui, kTabControls, L"Pad step zoom (R3)", 270, 80, 240, kZoomSteps,
-             L"On a controller, LT zooms to your gun's first zoom level and R3 steps the levels. Off: the trigger's "
-             L"depth picks the level, as Rare made it.",
-             BS_AUTOCHECKBOX);
-      if (rex::cvar::GetFlagByName("pdz_zoom_steps") == "true")
-      {
-        SetChecked(ui, kZoomSteps, true);
-      }
+      // The key list under the grid; PlaceKeyList (UpdateStartWarning, below) gives it the height down to its buttons.
       ui.list = Add(ui, kTabControls, WC_LISTVIEWW, L"",
-                    LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, x, 118,
-                    604, 112, kBindList, L""); // (1.0.3.1: from 84 / 146, under the zoom check boxes' row)
+                    LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, x,
+                    kKeyListTop, 604, 148, kBindList, L"");
       const wchar_t *const list_help = L"Click Key 1 or Key 2, then press the key or mouse button you want. In menus, "
                                        L"Enter or left click selects, and Esc or right click goes back.";
       ui.help_of[ui.list] = list_help;
@@ -4565,34 +4834,35 @@ namespace pdz::settings_ui
              L"Change this action's second key.");
       Button(ui, kTabControls, L"Clear", x + 256, 238, 80, kBindClear, L"Removes both keys from this action.");
       Button(ui, kTabControls, L"Reset controls to defaults", x + 404, 238, 200, kBindReset,
-             L"Puts all keys, mouse sensitivity, invert, the two zoom options and the Locktopus settings back to their "
-             L"defaults.");
+             L"Puts all keys, mouse sensitivity, invert, vibration and the two zoom options back to their defaults, "
+             L"and the Locktopus tab's steering and mouse sensitivity too.");
       // The warning line under the buttons (orange, WM_CTLCOLORSTATIC): Start without a key the menus leave alone.
       // Empty when there is nothing to say; UpdateStartWarning sets it with every change of the rows. Two lines.
       Add(ui, kTabControls, L"STATIC", L"", SS_LEFT, x, 274, 604, 40, kBindWarning);
       ui.tab_help[kTabControls] = list_help;
 
-      // Locktopus (the lock-pick gadget): its own group under the keys, with a practice dial on the right.
+      // Locktopus (the lock-pick gadget): its own tab since Mon 30 Nov night (it was a group under the key list), laid
+      // out on the same two columns as the other tabs. The same controls, ids, settings and help; the page's heading
+      // replaces the group's own LOCKTOPUS line.
       {
-        const int gy = 318, lx = 150;
-        HWND heading = Add(ui, kTabControls, L"STATIC", L"LOCKTOPUS", SS_LEFT, x, gy, 200, 22, kLockHeading);
-        SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(ui.bold), TRUE);
-        Add(ui, kTabControls, L"STATIC", L"Steer with", SS_LEFT, x, gy + 28, 116, 22, kLockInputsLabel);
-        Segments(ui, kTabControls, lx, gy + 24, 72, kLockInputs, {L"Mouse", L"Keys", L"Both"},
+        Add(ui, kTabLocktopus, L"STATIC", L"Steer with", SS_LEFT, x, RowY(0) + 4, lw, 22, kLockInputsLabel);
+        SendMessageW(GetDlgItem(ui.window, kLockInputsLabel), WM_SETFONT, reinterpret_cast<WPARAM>(ui.bold), TRUE);
+        Segments(ui, kTabLocktopus, cx, RowY(0), kLockInputs, {L"Mouse", L"Keys", L"Both"},
                  LockSelOfInputs(pdz::minigame::PickInputsFromName(REXCVAR_GET(pdz_minigame_inputs))),
                  L"What steers the pick: the mouse, the keys, or both together. A controller always works.");
         const std::wstring sens_help =
             L"How far the pick moves for a mouse movement. High: a small movement moves it further.";
-        Add(ui, kTabControls, L"STATIC", L"Mouse sensitivity", SS_LEFT, x, gy + 68, 120, 22, kLockSensLabel,
-            sens_help);
-        Add(ui, kTabControls, L"STATIC", L"Low", SS_LEFT, lx, gy + 68, 32, 22, kLockLow, sens_help);
-        HWND sens = Add(ui, kTabControls, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, lx + 32, gy + 62,
-                        180, 30, kLockSens, sens_help);
+        HWND sens_label = Add(ui, kTabLocktopus, L"STATIC", L"Mouse sensitivity", SS_LEFT, x, RowY(1) + 4, lw, 22,
+                              kLockSensLabel, sens_help);
+        SendMessageW(sens_label, WM_SETFONT, reinterpret_cast<WPARAM>(ui.bold), TRUE);
+        Add(ui, kTabLocktopus, L"STATIC", L"Low", SS_LEFT, cx, RowY(1) + 4, 32, 22, kLockLow, sens_help);
+        HWND sens = Add(ui, kTabLocktopus, TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, cx + 32, RowY(1) + 2,
+                        300, 30, kLockSens, sens_help);
         SendMessageW(sens, TBM_SETRANGE, FALSE, MAKELPARAM(0, kLockSensMax));
         SendMessageW(sens, TBM_SETPAGESIZE, 0, 2);
         SendMessageW(sens, TBM_SETPOS, TRUE, LockPosOfCounts(REXCVAR_GET(pdz_minigame_mouse_counts)));
-        Add(ui, kTabControls, L"STATIC", L"High", SS_LEFT, lx + 216, gy + 68, 40, 22, kLockHigh, sens_help);
-        HWND keys = Add(ui, kTabControls, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, x, gy + 98, 376, 40, kLockKeys);
+        Add(ui, kTabLocktopus, L"STATIC", L"High", SS_LEFT, cx + 338, RowY(1) + 4, 42, 22, kLockHigh, sens_help);
+        HWND keys = Add(ui, kTabLocktopus, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, cx, RowY(2) - 4, cw, 40, kLockKeys);
         SendMessageW(keys, WM_SETFONT, reinterpret_cast<WPARAM>(ui.tf.note), TRUE);
         static bool dial_class = false;
         if (!dial_class)
@@ -4606,17 +4876,18 @@ namespace pdz::settings_ui
         }
         const std::wstring dial_help = L"Practice lock: click it (or press Space) to steer the pick with the mouse or "
                                        L"the keys. Click again or press Esc to let go.";
-        ui.dial.wnd = Add(ui, kTabControls, L"PDZRestoredLockDial", L"", WS_TABSTOP, 412, gy - 2, 220, 86, kLockDial,
+        Label(ui, kTabLocktopus, L"Practice lock", x, RowY(3) + 4, lw, true);
+        ui.dial.wnd = Add(ui, kTabLocktopus, L"PDZRestoredLockDial", L"", WS_TABSTOP, cx, RowY(3) - 4, 220, 86, kLockDial,
                           dial_help);
         SetTimer(ui.dial.wnd, 1, 15, nullptr);
         // The lock's name, small, under the dial (DialNewLock sets it).
-        HWND lock_name = Add(ui, kTabControls, L"STATIC", L"", SS_CENTER | SS_NOPREFIX, 412, gy + 85, 220, 20,
+        HWND lock_name = Add(ui, kTabLocktopus, L"STATIC", L"", SS_CENTER | SS_NOPREFIX, cx, RowY(3) + 83, 220, 20,
                              kLockName, dial_help);
         SendMessageW(lock_name, WM_SETFONT, reinterpret_cast<WPARAM>(ui.tf.note), TRUE);
-        Combo(ui, kTabControls, 412, gy + 110, 132, kLockDifficulty, {L"Agent", L"Secret Agent", L"Perfect Agent"}, 1,
-              L"The practice lock's difficulty: how close the pick has to be to a pin (Rare's distances 0.45, 0.33 and "
-              L"0.20; Dark Agent is as Perfect Agent).");
-        Button(ui, kTabControls, L"New lock", 548, gy + 108, 84, kLockNewLock,
+        Label(ui, kTabLocktopus, L"Difficulty", x, RowY(6) + 4, lw, true);
+        Combo(ui, kTabLocktopus, cx, RowY(6), 186, kLockDifficulty, {L"Agent", L"Secret Agent", L"Perfect Agent"}, 1,
+              L"The practice lock's difficulty: how close the pick has to be to a pin.");
+        Button(ui, kTabLocktopus, L"New lock", cx + 194, RowY(6), 186, kLockNewLock,
                L"A new practice lock: the pins of one of Rare's own locks, picked at random.");
         ui.dial.rng.seed(GetTickCount());
         DialNewLock(ui);
@@ -4625,18 +4896,18 @@ namespace pdz::settings_ui
       RefreshLockText(ui);
 
       // Advanced.
-      Button(ui, kTabAdvanced, L"Open settings file", x, 52, 200, kOpenSettings,
+      Button(ui, kTabAdvanced, L"Open settings file", x, RowY(0), 200, kOpenSettings,
              L"Opens the settings file in Notepad. It has extra settings this window doesn't show.");
-      Button(ui, kTabAdvanced, L"Open logs folder", x + 220, 52, 200, kOpenLogs,
+      Button(ui, kTabAdvanced, L"Open logs folder", x + 220, RowY(0), 200, kOpenLogs,
              L"Opens the logs folder. Send the newest log with any bug report.");
-      Button(ui, kTabAdvanced, L"Rebuild shaders", x, 92, 200, kRebuild,
+      Button(ui, kTabAdvanced, L"Rebuild shaders", x, RowY(1), 200, kRebuild,
              L"Rebuilds the game's graphics from your game files. It takes a few seconds. Only needed if the picture "
              L"looks wrong after an update.");
-      Button(ui, kTabAdvanced, L"Reset to defaults", x + 220, 92, 200, kReset,
+      Button(ui, kTabAdvanced, L"Reset to defaults", x + 220, RowY(1), 200, kReset,
              L"Puts everything in this window back to its default. Your saves and map packs aren't touched.");
       // Network play isn't offered: system link isn't there yet (the SDK's networking is stubbed). net_lan stays off
       // by default (no firewall question) and the window leaves it alone.
-      Button(ui, kTabAdvanced, L"Check for updates", x, 140, 420, kUpdateCheck,
+      Button(ui, kTabAdvanced, L"Check for updates", x, RowY(2), 420, kUpdateCheck,
              L"When this window opens, asks GitHub whether a newer PDZ Restored is out and shows it here, with a "
              L"button to its download page. Nothing about you or your PC is sent, and nothing is ever downloaded.",
              BS_AUTOCHECKBOX);
@@ -4663,7 +4934,7 @@ namespace pdz::settings_ui
         MapWindowPoints(nullptr, ui.window, reinterpret_cast<POINT *>(&br), 2);
         MoveWindow(big, br.left, br.top, br.right - br.left, ui.px(42), FALSE);
       }
-      HWND update = Button(ui, -1, L"Open download page", 12, 494, kSideW - 24, kUpdateOpen,
+      HWND update = Button(ui, -1, L"Open download page", 12, 568, kSideW - 24, kUpdateOpen,
                            L"Opens the new version's page on GitHub in your browser. Download it from there.");
       RefreshPacks(ui, false);
       // After setup it opens on Map packs (their optional last step), unless the disc already has them.
@@ -4911,7 +5182,7 @@ namespace pdz::settings_ui
       if (!dial_test.empty())
       {
         ui.testing = true;
-        ShowTab(ui, kTabControls);
+        ShowTab(ui, kTabLocktopus);
         auto pump = [&](DWORD ms)
         {
           for (const DWORD until = GetTickCount() + ms; GetTickCount() < until && !ui.done;)
@@ -4986,7 +5257,7 @@ namespace pdz::settings_ui
           }
         };
         settle(400);
-        const int order[kTabCount] = {1, 2, 3, 4, 5, 6, 0};
+        const int order[kTabCount] = {1, 2, 3, 4, 5, 6, 7, 8, 0};
         for (const int t : order)
         {
           SendMessageW(ui.tab_buttons[t], BM_CLICK, 0, 0); // the click's own path (pressed, WM_COMMAND, ShowTab)
@@ -5164,6 +5435,21 @@ namespace pdz::settings_ui
       g_summary += fmt::format("{}pdz_map_packs: {}: {} ({})", g_summary.empty() ? "" : "\n",
                                index >= 0 ? map_packs::Packs()[size_t(index)].name : "?", log, one);
       (void)ok;
+    }
+    if (!pdz::native::DeveloperBuild())
+    {
+      // (Fri 4 Dec) A settings file from 1.0.4 or older: the few lines 1.0.5 changed for everybody, once.
+      const auto &lines = pdz::gameplay_preset::MigratedLines();
+      std::error_code ec;
+      if (!lines.empty() && fs::is_regular_file(context.settings_file, ec))
+      {
+        WriteKeys(context.settings_file, lines);
+        rex::cvar::SetFlagByName("pdz_settings_version_Fri04Dec", "105");
+        g_summary += fmt::format("{}pdz_settings: a settings file from an older release: {} line(s) brought up to 1.0.5",
+                                 g_summary.empty() ? "" : "\n", lines.size());
+      }
+      // The player's own music goes here (the Music tab).
+      fs::create_directories(mp_music_custom::DefaultFolder(), ec);
     }
     const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool show = REXCVAR_GET(pdz_settings_open) || shift || after_first_setup || REXCVAR_GET(pdz_settings_show);

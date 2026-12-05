@@ -39,10 +39,13 @@ WRITTEN = {
                        "  The US Platinum Hits disc doesn't need Title Update 3, and its map packs are on the disc.\r\n"
                        "PDZ Restored checks them, prepares them once (a few minutes at most) and makes the renderer's\r\n"
                        "shaders from them. You can delete the disc image afterwards; the prepared files are in data\\.\r\n",
+    "music/readme.txt": "Put your own MP3 files here. They appear in the multiplayer Music choice (the MUSIC row on the\r\n"
+                        "match setup screen). The settings window's Music tab sets their volume, or another folder.\r\n",
 }
 # Never in a release: game files, translated shaders and their caches, Microsoft runtime DLLs.
 BANNED_EXT = {".xex", ".xexp", ".pkg", ".iso", ".xiso", ".dxil", ".hlsl", ".xsh", ".str", ".bin", ".lib", ".pdb", ".map",
-              ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".wma", ".aac", ".xwm"}  # music / audio files: never shipped
+              ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".wma", ".aac", ".xwm",  # music / audio files: never shipped
+              ".png", ".jpg", ".jpeg", ".bmp", ".dds", ".tga", ".gif", ".webp"}  # pictures: never shipped
 # The release's only launchers besides the exe: Safe mode and the settings window (the Sabotage / Plant the Flag /
 # Protection .bat files in C:\Games are test tools).
 LAUNCHERS = {"pdz restored settings.bat", "pdzrestored (safe mode).bat"}

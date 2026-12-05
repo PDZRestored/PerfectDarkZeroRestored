@@ -39,4 +39,6 @@ namespace pdz::setup_ui
   // the player cancels.
   bool PickFile(const std::wstring &title, const std::vector<std::pair<std::wstring, std::wstring>> &filters,
                 std::filesystem::path &out);
+  // A folder picker, opened at `out` when that exists.
+  bool PickFolder(const std::wstring &title, std::filesystem::path &out);
 } // namespace pdz::setup_ui

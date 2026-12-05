@@ -60,6 +60,10 @@ namespace pdz::native
     struct RtHead { UINT count, single_range, has_ds, pad; D3D12_CPU_DESCRIPTOR_HANDLE ds; };
     struct ClearDepthHead { D3D12_CPU_DESCRIPTOR_HANDLE view; D3D12_CLEAR_FLAGS flags; FLOAT depth; UINT stencil; UINT rects; };
     struct ClearColorHead { D3D12_CPU_DESCRIPTOR_HANDLE view; FLOAT rgba[4]; UINT rects, pad; };
+    // kCall: `fn` runs with the real list and the payload, in order
+    // with everything else.
+    using CallFn = void (*)(ID3D12GraphicsCommandList *list, const void *data);
+    struct Call { CallFn fn; uint8_t data[56]; };
   } // namespace reclist
 
   class RecList
@@ -97,6 +101,7 @@ namespace pdz::native
       kBeginQuery,
       kEndQuery,
       kResolveQueryData,
+      kCall, // a function with a small payload, for calls with no record here
       kCount
     };
 
@@ -255,6 +260,20 @@ namespace pdz::native
         return;
       }
       Put(Op::kOMSetStencilRef, &ref, sizeof(ref));
+    }
+    // The effects lab: any other call on the list, in order (at most 56 bytes of arguments, copied).
+    void Call(reclist::CallFn fn, const void *data, uint32_t bytes)
+    {
+      reclist::Call args{};
+      args.fn = fn;
+      std::memcpy(args.data, data, bytes < sizeof(args.data) ? bytes : sizeof(args.data));
+      if (!defer_)
+      {
+        closed_calls_ += deferred_; // the replay thread on, the list closed
+        fn(real_, args.data);
+        return;
+      }
+      Put(Op::kCall, &args, sizeof(args));
     }
     void SetPipelineState(ID3D12PipelineState *p)
     {

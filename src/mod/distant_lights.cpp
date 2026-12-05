@@ -1299,6 +1299,11 @@ REX_HOOK_RAW(sub_82608510)
 
 namespace pdz::light_reach
 {
+  // (Wed 2 Dec, Part 0) every F12 mark asks for one light report on the next list build (with or without far
+  // lighting): the lights wanted, listed and drawn at that moment, so a mark of a scene with "no local lights" shows
+  // whether Rare's list was empty (culled) or the lights were drawn and gave nothing.
+  void RequestReport_Wed02Dec() { g_report_in.store(1, std::memory_order_relaxed); }
+
   // F6 (bind_light_draw_distance) cycles the far lighting presets (pdz_light_preset); the step is shown in the window
   // title, a short label and the log.
   void Init(rex::ui::Window *window)

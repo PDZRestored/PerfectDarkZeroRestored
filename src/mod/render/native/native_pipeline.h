@@ -198,6 +198,10 @@ namespace pdz::native
     // 7e3 blend PS variant (native_blend7e3.h): 1 = alpha clamp (fixed-function blend), 2 = rasterizer-ordered output
     // merger (no RTV: the draw binds render target 0 as kRootUavEdram7e3 and sets kRootConstBlend7e3).
     uint32_t blend7e3 = 0;
+    // The manga look round 2 (Tue 1 Dec): the PSO has the object-id target as render target 7 (R16_UINT); the draw
+    // binds it (manga::BindIdTarget). Only for a manga clone with an id output (its key's rt_count carries 0x100).
+    bool manga_id = false;
+    bool manga_fx = false; // (overnight C4) Comic's effect mask as render target 6
     uint32_t creations = 0;
     uint64_t last_used_frame = 0;   // the native frame of the last Lookup that returned it (pdz_native_pso_cap LRU)
   };

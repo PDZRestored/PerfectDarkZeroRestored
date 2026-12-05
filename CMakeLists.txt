@@ -85,8 +85,13 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/fix_log.cpp
     src/mod/mp_music.cpp
     src/mod/mp_music_custom.cpp
+    src/mod/menu_quit_Tue01Dec.cpp
+    src/mod/latam_spanish_Fri04Dec.cpp
+    src/mod/render/frame_rate_Fri04Dec.cpp
     src/mod/music_cause_log.cpp
     src/mod/cut_scenarios.cpp
+    src/mod/cover_round_Tue01Dec.cpp
+    src/mod/cover4_Tue01Dec.cpp
     src/mod/bot_turrets.cpp
     src/mod/minigame_log.cpp
     src/mod/objective_bots.cpp
@@ -162,7 +167,11 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/speech_polish_Sun29Nov.cpp
     src/mod/magsec_ricochet_Sun29Nov.cpp
     src/mod/squad_bank_Sun29Nov.cpp
+    src/mod/test_board_Mon30Nov.cpp
+    src/mod/magsec_path_log_Mon30Nov.cpp
+    src/mod/squad_cross_Mon30Nov.cpp
     src/mod/squad_orders_Sun29Nov.cpp
+    src/mod/rumble_Mon30Nov.cpp
     src/mod/unarmed_log.cpp
     src/mod/prop_motion_rate.cpp
     src/mod/player_move.cpp
@@ -185,6 +194,10 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/render/native/native_device.cpp
     src/mod/render/native/native_passes.cpp
     src/mod/render/native/native_labdark.cpp
+    src/mod/render/native/native_manga_Tue01Dec.cpp
+    src/mod/render/native/native_manga_tag_Tue01Dec.cpp
+    src/mod/render/native/native_fx_Tue01Dec.cpp
+    src/mod/render/native/native_manga_cel_Tue01Dec.cpp
     src/mod/render/native/native_postfx.cpp
     src/mod/render/native/native_textures.cpp
     src/mod/render/native/native_menu_card.cpp
@@ -231,6 +244,9 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/setup/setup_window.cpp
     src/setup/theme.cpp
     src/setup/settings_window.cpp
+    src/mod/gameplay_preset_Wed02Dec.cpp
+    src/setup/disc_languages_Wed02Dec.cpp
+    src/setup/screens_Fri04Dec.cpp
     src/setup/update_check.cpp
     src/setup/map_packs.cpp
 )

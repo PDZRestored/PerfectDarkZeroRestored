@@ -239,11 +239,11 @@ set-up log line names the data of each lock opened.)
   a controller's left stick while that is pushed;
 - a controller is untouched: nothing is written while its left stick is pushed, nor before a key or the mouse has
   been used in the lock. Off = Rare's read of the left stick only.
-- `pdz_minigame_inputs` (0.9.4: "both", "mouse" or "keys"; the settings window's Controls tab, Locktopus) leaves the
+- `pdz_minigame_inputs` (0.9.4: "both", "mouse" or "keys"; the settings window's Locktopus tab) leaves the
   mouse or the keys out; keys held in "mouse" mode write the unmoved virtual stick, so they don't steer through Rare's
   own read either.
 
-**The settings window's practice dial** (Controls tab, Locktopus group, 0.9.4): the same step (`pdz::minigame::
+**The settings window's practice dial** (Locktopus tab; the Controls tab's Locktopus group before Mon 30 Nov, 0.9.4): the same step (`pdz::minigame::
 SteerPick`, shared with the game) and Rare's pin rule (`StepPinHold`: within the radius the 1 s hold counts down by dt,
 outside it counts back up, as `sub_826492E8` does) on the pins of one of the 12 locks above, at random (New lock), with Rare's radius for the Agent / Secret Agent / Perfect Agent choice under it (0.45 / 0.33 / 0.20, default Secret Agent). It uses the
 window's unsaved Mouse / Keys / Both choice and sensitivity and the key list's current Move / Strafe / Look keys.
@@ -351,7 +351,7 @@ Gun records loaded in Datacore (`pdz_zoom_log` scan):
 - **Unchanged:** one-level guns, guns whose levels give no zoom, zoom mode 3, players other than local ones.
 - **R3 source:** the buttons the game's XInputGetState returned (`test_harness.cpp`'s hook records them per user, the
   input script included).
-- **Settings:** the Controls tab's "Mouse wheel zoom" and "Pad step zoom (R3)" check boxes write
+- **Settings:** the Controls tab's "Mouse wheel zoom" and "Pad step zoom (R3)" switches write
   `pdz_mouse_wheel_zoom` / `pdz_zoom_steps` into `mapping.toml` when they change; by hand in either settings file.
 - **Log:** `pdz_zoom_log`: each level change and its cause (aim pressed / R3 / wheel up / down), the amount it settles
   at, Rare's own level changes when step zoom is off, the held gun's zoom data, and once a scan of the gun records.

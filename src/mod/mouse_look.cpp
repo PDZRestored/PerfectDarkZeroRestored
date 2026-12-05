@@ -390,6 +390,28 @@ namespace pdz::mouse
         out.pitch = uint32_t(cached) & 0xFFFFu;
         return true;
       }
+      // Fri 4 Dec: the things the mouse steers directly, by class (the same fields the check below finds). The US Platinum
+      // Hits disc keeps its own code bytes in memory (only its data is translated, platinum.h), so the check failed there
+      // and the mouse stayed the slow right stick on every turret. The code that runs is the compiled one either way.
+      struct Known
+      {
+        uint32_t vtable, yaw, pitch;
+      };
+      static constexpr Known kKnown[] = {
+          {0x820C5BE0u, 928, 924},   // a mounted turret
+          {0x820BFA40u, 1380, 1376}, // the CamSpy
+          {0x820C8478u, 1408, 1404}, // the guided rocket
+          {0x820C7DE0u, 5744, 5748}, // the player (the hovercraft)
+      };
+      for (const Known &k : kKnown)
+      {
+        if (k.vtable == vtbl)
+        {
+          out.yaw = k.yaw;
+          out.pitch = k.pitch;
+          return true;
+        }
+      }
       if (!in_image(vtbl))
       {
         return false;

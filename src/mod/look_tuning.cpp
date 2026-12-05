@@ -662,12 +662,17 @@ namespace pdz::steps
 {
   void NoteLook(uint32_t owner); // render/step_log_Fri27Nov.cpp
 }
+namespace pdz::testboard
+{
+  void Tick(PPCContext &ctx, uint8_t *base); // test_board_Mon30Nov.cpp (pdz_test_board_hovercraft_Mon30Nov)
+}
 REX_HOOK_RAW(sub_825B3AC0)
 {
   const uint32_t owner = ctx.r3.u32;
   const uint32_t state = ctx.r5.u32;
   const bool on_foot = owner && ctx.r4.u32 == owner && state == owner + kPlayerLookState;
   pdz::mouse::PumpTestMotion(); // pdz_mouse_test_motion (testing tool)
+  pdz::testboard::Tick(ctx, base); // testing tool, off unless set
   const uint32_t view = ctx.r4.u32;
   const uint32_t caller = uint32_t(ctx.lr);
   pdz::mouse::Steer steer = pdz::mouse::Steer::kNotTaken;

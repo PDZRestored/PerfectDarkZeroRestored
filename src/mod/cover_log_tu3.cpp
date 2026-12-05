@@ -65,6 +65,7 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/ppc/func.h>
+#include <rex/runtime.h>
 #include "hook_profile.h" // pdz_hook_profile (must follow <rex/hook.h>)
 
 #include "../game_cvars.h"
@@ -75,6 +76,11 @@ REX_EXTERN(__imp__sub_825AAAD0);
 REX_EXTERN(__imp__sub_824FD738);
 REX_EXTERN(__imp__sub_824FE9D0);
 REX_EXTERN(__imp__sub_82504E50);
+
+float PdzCoverSideSwitchThreshold(); // cover_round_Tue01Dec.cpp (B8)
+// (Wed 2 Dec evening, Part 5) cover_round_Tue01Dec.cpp: the roll-in's scan yaw for the detection scan (radians): 0 =
+// none, 1 = use it, 2 = use it and start the scan cycle again from probe 0 (the first scan after the roll)
+int PdzCoverRollScanYaw_Wed02Dec(uint32_t player, float *yaw);
 
 namespace
 {
@@ -905,7 +911,9 @@ namespace
     }
     const bool open = ((type & 0x01) && (type & 0x02) && (side & 0x03)) ||
                       ((type & 0x08) && (type & 0x10) && (side & 0x18));
-    const bool push = answer == 1 ? x < LoadBeFloat(base, kSwitchLeft) : x > LoadBeFloat(base, kSwitchRight);
+    // B8 (cover_round_Tue01Dec.cpp): Rare's 0.9 (kSwitchLeft / kSwitchRight) or the threshold set there
+    const float threshold = PdzCoverSideSwitchThreshold();
+    const bool push = answer == 1 ? x < -threshold : x > threshold;
     if (!open || !push)
     {
       return answer;
@@ -944,13 +952,31 @@ REX_HOOK_RAW(sub_82501A00)
   const bool rescan = caller == kReturnFromInCover;
   const bool log = Enabled();
   bool faced = false, fan = false, stale = false;
+  // (Wed 2 Dec evening, Part 5) a roll INTO cover: the detection looks along the roll (Rare aims it along the view):
+  // the yaw argument (r6 -> a float in the detection's frame) is the roll's, and the cycle runs to its end here
+  bool roll_yaw = false;
+  if (detection && SoloPlayerOne(base, player))
+  {
+    float yaw = 0.0f;
+    const int r = PdzCoverRollScanYaw_Wed02Dec(player, &yaw);
+    if (r != 0 && Ptr(ctx.r6.u32))
+    {
+      roll_yaw = true;
+      StoreBeFloat(base, ctx.r6.u32, yaw);
+      if (r == 2)
+      {
+        StoreBe32(base, player + kScanProbe, 0);
+        StoreBe32(base, player + kScanStep, 0);
+      }
+    }
+  }
   if ((detection || rescan) && AnyFix() && SoloPlayerOne(base, player))
   {
     faced = REXCVAR_GET(pdz_cover_fix_faced);
     fan = detection && REXCVAR_GET(pdz_cover_fix_fan);
     stale = detection && REXCVAR_GET(pdz_cover_fix_stale);
   }
-  if (!log && !faced && !fan && !stale)
+  if (!log && !faced && !fan && !stale && !roll_yaw)
   {
     __imp__sub_82501A00(ctx, base);
     return;
@@ -966,7 +992,7 @@ REX_HOOK_RAW(sub_82501A00)
 
   // C3 before the scan. The detection passes the latched place and yaw (r5 / r6) while the grace is set; with the
   // grace never left set, r5 is where the player stands.
-  bool run_to_end = fan;
+  bool run_to_end = fan || roll_yaw;
   bool from_here = true;
   if (stale)
   {
@@ -1113,6 +1139,14 @@ REX_HOOK_RAW(sub_82501A00)
   {
     TrackComplete(base, player, caller, type_out, point_out, yaw_out, chosen, now);
   }
+}
+
+// (Wed 2 Dec evening, Parts 3 / 5) the frame of the newest detection commit seen by C3 (0 = none): the roll chain waits
+// for a commit made at or after the roll's end.
+uint32_t PdzCoverCommitFrame_Wed02Dec(uint32_t player)
+{
+  const uint8_t *base = rex::Runtime::instance()->virtual_membase();
+  return SoloPlayerOne(base, player) && g_fix.have_commit ? g_fix.commit_frame : 0;
 }
 
 // The context action callback: with target == player and a candidate it enters cover.

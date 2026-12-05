@@ -1,4 +1,5 @@
 // Native renderer switches (pattern: src\game_cvars.cpp, REXCVAR_DEFINE_*). Declared in native.h.
+#include "../../../setup/screens_Fri04Dec.h"
 #include "native.h"
 
 #include <algorithm>
@@ -127,7 +128,8 @@ namespace pdz::native
       HardwareGuess g;
       DEVMODEW mode{};
       mode.dmSize = sizeof(mode);
-      if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode))
+      const std::wstring device = pdz::screens::Chosen(); // (Fri 4 Dec) the screen the game opens on
+      if (EnumDisplaySettingsW(device.empty() ? nullptr : device.c_str(), ENUM_CURRENT_SETTINGS, &mode))
       {
         g.desktop_width = mode.dmPelsWidth;
         g.desktop_height = mode.dmPelsHeight;

@@ -25,7 +25,7 @@ Every confirmed fix is on by default; enhancements are off.
 |---|---|---|---|
 | Even frame pacing, late latch 3 ms, controller read on demand (recomp) | `host_vblank_pacing` (needs `vsync`), `host_vblank_late_latch_ms`, `input_poll_on_read` | on (code and `hardware.toml`) | F8 (latch / poll) |
 | Enemy cover: grace, peek roll, snap-back | `pdz_ai_cover_fixes` + `pdz_ai_cover_fix_*` | on | F5 |
-| TU3 cover cooldown (Rare's fix) | `pdz_fix_tu_cover_cooldown` | on | F11 |
+| TU3 cover cooldown (Rare's fix) | built into the TU3 exe (`pdz_fix_tu_cover_cooldown` retired, no effect) | always on | - |
 | TU3 null checks: Datacore script (U7), bot tasks (U8, a guard), base table (U9) | `pdz_fix_tu_datacore_null`, `pdz_fix_tu_bot_task_null`, `pdz_fix_tu_base_slot_null` | on | F11 |
 | TU3 LV10 entry 14 health (U11) | `pdz_fix_tu_lv10_health` | on | F11 |
 | TU3 Township textures and hit-fix prop (U12; needs the title update's data package) | `pdz_fix_tu_township` | on | F11 (textures at the next load / restart; the prop at boot) |

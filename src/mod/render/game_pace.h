@@ -10,7 +10,7 @@
 // a cutscene at fps/60 (2x at 120 fps). pdz_cutscene_step fixes that step (or drops the vblanks to 60 Hz while a
 // cutscene plays). See C:\Games\PDZRenderResearch\native\stage2\m5\m5_framerate_research.md and m5_pace.md.
 //
-// Front-end pacing (pdz_fix_frontend_pacing, default on; pdz_frontend_120, default off; m5_frontend.md): outside
+// Front-end pacing (pdz_fix_frontend_pacing, default on; pdz_frontend_120, default on since Thu 3 Dec; m5_frontend.md): outside
 // state 21 the present step sub_82141788 spins until the game's "vblanks since the gate callback was last seen"
 // counter reaches 2. That counter only moves at vblanks while the game thread's Swaps reach the command processor at
 // once, so two Swaps go through back to back and the third waits about four vblanks: 64 / 50 ms every third frame
@@ -64,6 +64,8 @@ namespace pdz::pace
   bool LastCutsceneStep(uint64_t &calls, uint32_t &picture_ms, uint32_t &clock_ms, double &step_s, double &sound_ms);
   // Sat 28 Nov night: under pdz_present_pacing vrr, the display's refresh rate in Hz (its fastest refresh); else 0.
   double VrrDisplayHz();
+  // (Fri 4 Dec) The game's window is on this screen now (first: the first time it is known).
+  void OnWindowScreen(const std::wstring &device, bool first);
   // Sat 28 Nov (pdz_fixed_even_steps_Sat28Nov): true while the paced path runs pdz_present_pacing fixed.
   bool FixedPacing();
   // Sat 28 Nov: the game's frame period in ticks of the guest vblank counter (82D3DB00 +0): the scene's divider over

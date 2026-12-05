@@ -280,3 +280,153 @@ registers = ["f13", "f12", "f0", "f27", "r31"]
 address = 0x82532F20
 name = "PdzSentryMotorTest"
 registers = ["f13", "f12", "f0", "f28", "r31"]
+
+# Cover round (src/mod/cover_round_Tue01Dec.cpp), Tue 1 Dec. B1: the in-cover rescan stores the side it picked into
+# the type field (825012AC, stw r3,0x1CB0(r31)); the hook stores the type (from *r29) and the side, true skips
+# Rare's store (the beq on r3 == 0 that follows still runs).
+[[midasm_hook]]
+address = 0x825012AC
+name = "PdzCoverRescanType_Tue01Dec"
+registers = ["r3", "r29", "r31"]
+jump_address_on_true = 0x825012B0
+
+# B1: the re-pose after a changed reading (825012B4); true skips it (to 825013B0) when the side Jo is at is still
+# in the new reading.
+[[midasm_hook]]
+address = 0x825012B4
+name = "PdzCoverRescanKeepPose_Tue01Dec"
+jump_address_on_true = 0x825013B0
+
+# B2: the two clip plays without a null test (clip in r30): the rescan re-pose (82501340; the end of that branch is
+# 825013B0) and the crouch / stand toggle (8250161C; Rare's "play failed" path is 82501920).
+[[midasm_hook]]
+address = 0x82501340
+name = "PdzCoverRescanPlayNull_Tue01Dec"
+registers = ["r30"]
+jump_address_on_true = 0x825013B0
+
+[[midasm_hook]]
+address = 0x8250161C
+name = "PdzCoverCrouchPlayNull_Tue01Dec"
+registers = ["r30"]
+jump_address_on_true = 0x82501920
+
+# B8: the side switch's thresholds (f0 = -0.9 before the fcmpu at 82500854, +0.9 before the one at 825008A8).
+[[midasm_hook]]
+address = 0x82500854
+name = "PdzCoverSideSwitchLeft_Tue01Dec"
+registers = ["f0"]
+
+[[midasm_hook]]
+address = 0x825008A8
+name = "PdzCoverSideSwitchRight_Tue01Dec"
+registers = ["f0"]
+
+# Cover round Part 2 (src/mod/cover_round_Tue01Dec.cpp), Jo only. C1 snappy timings: the four timing read sites (the
+# value in f0 / f13, r31 = the player) and the camera blend's start (82504C60) and 1 / 0.3 weight factor (824FD6D4,
+# 82500CA4).
+[[midasm_hook]]
+address = 0x824FDA64
+name = "PdzCoverEnterTime_Tue01Dec"
+registers = ["f0", "r31"]
+
+[[midasm_hook]]
+address = 0x824FFCEC
+name = "PdzCoverLeanOutTime_Tue01Dec"
+registers = ["f13", "r31"]
+
+[[midasm_hook]]
+address = 0x824FF964
+name = "PdzCoverFireWaitTime_Tue01Dec"
+registers = ["f0", "r31"]
+
+[[midasm_hook]]
+address = 0x824FFEC8
+name = "PdzCoverLeanBackTime_Tue01Dec"
+registers = ["f0", "r31"]
+
+[[midasm_hook]]
+address = 0x82504C60
+name = "PdzCoverCameraStart_Tue01Dec"
+registers = ["f0", "r31"]
+
+[[midasm_hook]]
+address = 0x824FD6D4
+name = "PdzCoverCameraFactor_Tue01Dec"
+registers = ["f0", "r31"]
+
+[[midasm_hook]]
+address = 0x82500CA4
+name = "PdzCoverCameraFactor_Tue01Dec"
+registers = ["f0", "r31"]
+
+# B5 look in leans: the blend byte's test (82500C84, r11 = +0x1C78) and the shoulder-swap zeroing (824FFD50 /
+# 824FFD54; true jumps past it to 824FFD58).
+[[midasm_hook]]
+address = 0x82500C84
+name = "PdzCoverLookInLeans_Tue01Dec"
+registers = ["r11", "r31"]
+
+[[midasm_hook]]
+address = 0x824FFD50
+name = "PdzCoverKeepAimOnSwap_Tue01Dec"
+registers = ["r31"]
+jump_address_on_true = 0x824FFD58
+
+# C2 queued fire: the gun fire step right after this hand's trigger read (f1), r28 = the owner, r30 = the gun.
+[[midasm_hook]]
+address = 0x82587AE4
+name = "PdzCoverQueuedFire_Tue01Dec"
+registers = ["f1", "r28", "r30"]
+
+# Cover round Part 3, roll out of cover (Toggle Cover Mode, solo player 1). 8250034C: r11 = "exit wanted" (set on
+# Dodge); 82500394: state 3's animated exit test (true = Rare's instant exit branch 825004F4); 825066CC: the roll start
+# after the Dodge press (r30) and the move stick (r1 +112 / +108) were read.
+[[midasm_hook]]
+address = 0x8250034C
+name = "PdzCoverRollOutRequest_Tue01Dec"
+registers = ["r11", "r31"]
+
+[[midasm_hook]]
+address = 0x82500394
+name = "PdzCoverRollOutInstant_Tue01Dec"
+registers = ["r31"]
+jump_address_on_true = 0x825004F4
+
+[[midasm_hook]]
+address = 0x825066CC
+name = "PdzCoverRollOutStart_Tue01Dec"
+registers = ["r1", "r30", "r31"]
+
+# Overnight Tue 1 -> Wed 2 Dec (cover4_Tue01Dec.cpp). 82500F48: after the cover update wrote the view (either branch):
+# the view the hold left (a mouse turn shows as a change by the next hold frame) and the in-cover test view.
+[[midasm_hook]]
+address = 0x82500F48
+name = "PdzCoverKeepAimAfterHold_Tue01Dec"
+registers = ["r31"]
+
+# 82587B7C: the gun's fire step after both inputs were read (log only, pdz_cover_fire_log_Tue01Dec).
+[[midasm_hook]]
+address = 0x82587B7C
+name = "PdzCoverFireStepLog_Tue01Dec"
+registers = ["r27", "r28", "r29", "r30", "r31"]
+
+# Cover job Wed 2 Dec (Stage 3, cover_round_Tue01Dec.cpp): the roll start's crouched-dive test (fcmpu f0 = Jo's height,
+# f13 = the crouch height; equal = Dodge_Crouch_Back 142 at 8250677C, Dodge_Crouch_Forwards 141 at 825067C4). For a
+# roll out of a crouched cover position, f0 = f13: Rare's crouched dive while Rare's own crouch blends the height.
+[[midasm_hook]]
+address = 0x8250677C
+name = "PdzCoverCrouchDive_Wed02Dec"
+registers = ["f0", "f13", "r31"]
+
+[[midasm_hook]]
+address = 0x825067C4
+name = "PdzCoverCrouchDive_Wed02Dec"
+registers = ["f0", "f13", "r31"]
+
+# Spanish on the US discs (latam_spanish_Fri04Dec.cpp). 8239B628: Rare's language pick, right after XGetGameRegion (r3 =
+# the region, r31 = the console language).
+[[midasm_hook]]
+address = 0x8239B628
+name = "PdzLatamRegion_Fri04Dec"
+registers = ["r3", "r31"]

@@ -77,6 +77,7 @@
 #include <rex/hook.h>
 #include <rex/system/kernel_state.h>
 
+#include "rand_lock_Fri04Dec.h"
 #include "../game_cvars.h"
 #include "fix_log.h"
 #include "hook_profile.h" // pdz_hook_profile (must follow <rex/hook.h>)
@@ -307,7 +308,11 @@ constexpr uint32_t kShopRollReturn = 0x821477B4;
 // sub_82702540 [826F2808](): random non-negative integer.
 REX_HOOK_RAW(sub_82702540)
 {
-  __imp__sub_82702540(ctx, base);
+  {
+    static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+    pdz::RandLock lock(busy); // Fri 4 Dec: the main thread and the render thread both come here
+    __imp__sub_82702540(ctx, base);
+  }
   if (uint32_t(ctx.lr) == kShopRollReturn)
   {
     ctx.r3.u64 = PdzSabotageShopRoll(ctx, base, ctx.r3.u32);

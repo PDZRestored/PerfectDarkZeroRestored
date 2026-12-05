@@ -1,4 +1,5 @@
-// Multiplayer match music: the player's own MP3s (pdz_mp_music_custom_dir, default empty = off), 2026-11-04.
+// Multiplayer match music: the player's own MP3s (pdz_mp_music_custom_dir; empty = the "music" folder next to the exe,
+// Fri 4 Dec), 2026-11-04.
 //
 // - List: the folder's .mp3 files, in number order of their names, scanned once at the first use. Each is shown in
 //   the Music row after the game's tracks as "REMIX: <TITLE>": its ID3 title (TIT2), unless that is missing or a web
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cwctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -34,6 +36,8 @@
 #include <rex/audio/host_stream.h>
 #include <rex/logging.h>
 #include <rex/runtime.h>
+
+#include <windows.h>
 
 #include "../game_cvars.h"
 #include "mp_music_custom.h"
@@ -67,6 +71,30 @@ namespace
   std::once_flag g_scan;
   std::vector<std::unique_ptr<Entry>> g_entries;
   const std::string g_empty;
+
+  // A file's name as UTF-8 (fs::path::string() throws on a name the system's own code page can't hold).
+  std::string NameOf(const fs::path &file)
+  {
+    const auto u = file.filename().u8string();
+    return std::string(u.begin(), u.end());
+  }
+
+  // The MP3s in a folder (not its subfolders).
+  std::vector<fs::path> Mp3s(const fs::path &dir, std::error_code &ec)
+  {
+    std::vector<fs::path> files;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+    {
+      std::wstring ext = it->path().extension().wstring();
+      std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
+      std::error_code one;
+      if (ext == L".mp3" && it->is_regular_file(one))
+      {
+        files.push_back(it->path());
+      }
+    }
+    return files;
+  }
 
   // Playback state (the game thread).
   int g_index = -1;
@@ -187,7 +215,7 @@ namespace
 
   std::string FileTitle(const fs::path &file)
   {
-    std::string stem = file.stem().string();
+    std::string stem = NameOf(file.stem());
     size_t i = 0;
     while (i < stem.size() && std::isdigit(static_cast<unsigned char>(stem[i])))
     {
@@ -312,7 +340,7 @@ namespace
     }
     for (auto &e : g_entries)
     {
-      const std::string name = e->file.filename().string();
+      const std::string name = NameOf(e->file);
       bool found = false;
       for (const Cached &c : cache)
       {
@@ -353,22 +381,38 @@ namespace
   void Scan()
   {
     std::call_once(g_scan, [] {
-      const std::string dir = REXCVAR_GET(pdz_mp_music_custom_dir);
-      if (dir.empty())
-      {
-        return;
-      }
+      const fs::path folder = mp_music_custom::Folder();
+      const auto folder8 = folder.u8string();
+      const std::string dir(folder8.begin(), folder8.end());
       std::error_code ec;
-      std::vector<fs::path> files;
-      for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec))
+      std::vector<fs::path> files = Mp3s(folder, ec);
+      if (ec && REXCVAR_GET(pdz_mp_music_custom_dir).empty())
       {
-        std::string ext = it->path().extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        if (ext == ".mp3" && it->is_regular_file(ec))
+        return; // no "music" folder: nothing of the player's own
+      }
+      // A name outside the system's code page goes by its short name (the decoder's own messages can't write it).
+      for (fs::path &f : files)
+      {
+        BOOL lost = FALSE;
+        char narrow[1024];
+        if (!WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, f.c_str(), -1, narrow, sizeof(narrow), nullptr, &lost) || lost)
         {
-          files.push_back(it->path());
+          wchar_t brief[MAX_PATH * 2] = {};
+          const DWORD n = GetShortPathNameW(f.c_str(), brief, DWORD(std::size(brief)));
+          lost = FALSE;
+          if (n && n < std::size(brief) &&
+              WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, brief, -1, narrow, sizeof(narrow), nullptr, &lost) && !lost)
+          {
+            f = brief;
+          }
+          else
+          {
+            REXLOG_WARN("pdz_mp_music: skipped {}: its name can't be read here (use plain letters)", NameOf(f));
+            f.clear();
+          }
         }
       }
+      files.erase(std::remove(files.begin(), files.end(), fs::path()), files.end());
       if (ec && files.empty())
       {
         REXLOG_WARN("pdz_mp_music: pdz_mp_music_custom_dir '{}' can't be read ({})", dir, ec.message());
@@ -376,7 +420,7 @@ namespace
       }
       // Number order of the names ("2-..." before "10-..."), then by name.
       auto number = [](const fs::path &p) {
-        const std::string s = p.filename().string();
+        const std::string s = NameOf(p);
         return s.empty() || !std::isdigit(static_cast<unsigned char>(s[0])) ? -1 : std::atoi(s.c_str());
       };
       std::sort(files.begin(), files.end(), [&](const fs::path &a, const fs::path &b) {
@@ -422,6 +466,25 @@ namespace
 
 namespace mp_music_custom
 {
+  fs::path DefaultFolder()
+  {
+    wchar_t exe[MAX_PATH * 4] = {};
+    GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+    return fs::path(exe).parent_path() / L"music";
+  }
+
+  fs::path Folder()
+  {
+    const std::string dir = REXCVAR_GET(pdz_mp_music_custom_dir);
+    return dir.empty() ? DefaultFolder() : fs::u8path(dir);
+  }
+
+  int CountIn(const fs::path &dir)
+  {
+    std::error_code ec;
+    return int(Mp3s(dir, ec).size());
+  }
+
   int Count()
   {
     Scan();
@@ -437,7 +500,7 @@ namespace mp_music_custom
   std::string SaveName(int index)
   {
     Scan();
-    return index >= 0 && index < int(g_entries.size()) ? kSavePrefix + g_entries[index]->file.filename().string()
+    return index >= 0 && index < int(g_entries.size()) ? kSavePrefix + NameOf(g_entries[index]->file)
                                                        : std::string();
   }
 
@@ -451,7 +514,7 @@ namespace mp_music_custom
     const std::string file = name.substr(std::strlen(kSavePrefix));
     for (size_t i = 0; i < g_entries.size(); ++i)
     {
-      if (g_entries[i]->file.filename().string() == file)
+      if (NameOf(g_entries[i]->file) == file)
       {
         return int(i);
       }
@@ -506,7 +569,7 @@ namespace mp_music_custom
       const int measured = e.state.load(std::memory_order_acquire);
       if (measured == 2)
       {
-        REXLOG_WARN("pdz_mp_music: skipped {} ({})", e.file.filename().string(), e.error);
+        REXLOG_WARN("pdz_mp_music: skipped {} ({})", NameOf(e.file), e.error);
         g_state = State::Failed;
       }
       else if (measured == 1)
@@ -524,12 +587,12 @@ namespace mp_music_custom
           g_logged_at = 0.0;
           g_state = State::Playing;
           Follow();
-          REXLOG_INFO("pdz_mp_music: playing {} ({}), gain {:+.1f} dB{}", e.menu, e.file.filename().string(),
+          REXLOG_INFO("pdz_mp_music: playing {} ({}), gain {:+.1f} dB{}", e.menu, NameOf(e.file),
                       e.gain_db, g_loop ? ", looping" : "");
         }
         else
         {
-          REXLOG_WARN("pdz_mp_music: skipped {} (the file is gone)", e.file.filename().string());
+          REXLOG_WARN("pdz_mp_music: skipped {} (the file is gone)", NameOf(e.file));
           g_state = State::Failed;
         }
       }
@@ -540,7 +603,7 @@ namespace mp_music_custom
       const hs::Status s = hs::GetStatus();
       if (s.failed)
       {
-        REXLOG_WARN("pdz_mp_music: skipped {} ({})", g_entries[g_index]->file.filename().string(), s.error);
+        REXLOG_WARN("pdz_mp_music: skipped {} ({})", NameOf(g_entries[g_index]->file), s.error);
         g_state = State::Failed;
       }
       else if (s.finished)

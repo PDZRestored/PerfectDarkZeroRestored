@@ -57,6 +57,7 @@
 //    player-slot list, each slot's +0x3C4 and that character's crosshair object +0x1F34). Reads and Rare's read-only
 //    tests only.
 #include "render/ultrawide_Mon30Nov.h"
+#include "render/frame_rate_Fri04Dec.h"
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -453,6 +454,7 @@ namespace restore29
   void OnSwap(PPCContext &ctx, uint8_t *base)
   {
     pdz::ultrawide::OnSwap(base); // Mon 30 Nov: the next frame's picture (16:9 or wide)
+    pdz::framerate::OnSwap();     // Fri 4 Dec: the debug overlay's frame rate, the window's screen
     pdz::speech29::DuckTick(ctx, base); // Mon 30 Nov: pdz_fix_conversation_duck_hold_Mon30Nov's own release
     pdz::speech29::Frame(base); // Sun 29 Nov night: pdz_duck_log_Sun29Nov's sampler (one switch read when off)
     // Sun 29 Nov polish (test aid, log only): Rare's sound category table (82E67C48, 32 bytes each; the radio queue's

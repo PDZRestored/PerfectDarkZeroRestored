@@ -177,6 +177,9 @@ namespace pdz::native
   // D3DDevice_SetGammaRamp: the 3 x 256 big-endian u16 ramp at `ramp` becomes the gamma pass's ramp (native_present.cpp;
   // the hook, or the record thread with the hook's copy). Takes RenderMutex().
   void ApplyGammaRamp(const uint8_t *base, uint32_t ramp);
+  // The gamma ramp the output applies, as one exponent (output = input ^ exponent, fitted over the middle of the range;
+  // 1 = identity). Render lock held. The optional manga look works in the displayed values (native_manga_Tue01Dec.h).
+  float DisplayExponent();
 
   // The de-rez snapshot readbacks done so far (Surfaces::OnInsertCallback, one GPU round trip each), for the GPU
   // census (gpu_census.h). Takes RenderMutex(). With pdz_native_async_readback: the snapshots written so far.

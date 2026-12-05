@@ -121,7 +121,11 @@ namespace pdz::native::blend7e3
       return {};
     }
 
-    uint64_t Key(const NativeShader *ps, uint32_t mode) { return ps->hash ^ (uint64_t(mode) << 60); }
+    // variant_salt: a manga cel clone (0 otherwise) never shares the base shader's variant.
+    uint64_t Key(const NativeShader *ps, uint32_t mode)
+    {
+      return ps->hash ^ ps->variant_salt ^ (uint64_t(mode) << 60);
+    }
 
     // RB_BLENDCONTROL0 blends (anything but ONE / ZERO / ADD for colour and alpha, the PSO's test) and writes something.
     bool Blends(const RenderState &rs)

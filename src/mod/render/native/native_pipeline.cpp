@@ -875,7 +875,7 @@ void main(point V input[1], inout TriangleStream<V> stream)
         rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         rt.LogicOp = D3D12_LOGIC_OP_NOOP;
         rt.RenderTargetWriteMask = 0;
-        if (rov_variant || i >= key.rt_count || key.rt[i] == uint32_t(DXGI_FORMAT_UNKNOWN))
+        if (rov_variant || i >= (key.rt_count & 0xFFu) || key.rt[i] == uint32_t(DXGI_FORMAT_UNKNOWN))
         {
           continue;
         }
@@ -955,11 +955,39 @@ void main(point V input[1], inout TriangleStream<V> stream)
       d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE(key.topology_type);
       d.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE(key.strip_cut); // primitive reset (0 = disabled)
       // The 7e3 ROV variant has no colour target (render target 0 is its u0); the draw binds the depth target only.
-      const uint32_t rt_count = rov_variant ? 0u : key.rt_count;
+      const uint32_t rt_count = rov_variant ? 0u : (key.rt_count & 0xFFu);
       d.NumRenderTargets = rt_count;
       for (uint32_t i = 0; i < 4; ++i)
       {
         d.RTVFormats[i] = i < rt_count ? DXGI_FORMAT(key.rt[i]) : DXGI_FORMAT_UNKNOWN;
+      }
+      // The manga look round 2 (Tue 1 Dec): a clone that writes the object id gets render target 7 (R16_UINT, no
+      // blend, red written); 4..6 stay unset (the draw binds null views there). Never with the ROV variant.
+      out.manga_id = false;
+      if ((key.rt_count & 0x100u) && !rov_variant)
+      {
+        d.NumRenderTargets = 8;
+        d.RTVFormats[7] = DXGI_FORMAT_R16_UINT;
+        d.BlendState.RenderTarget[7].BlendEnable = FALSE;
+        d.BlendState.RenderTarget[7].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
+        out.manga_id = true;
+      }
+      // (overnight Tue 1 Dec, C4) an effect clone (Comic's inked effects) gets render target 6: R8G8_UNORM, the
+      // largest value kept (blend MAX): r = the effect's coverage, g = its brightness
+      out.manga_fx = false;
+      if ((key.rt_count & 0x200u) && !rov_variant)
+      {
+        d.NumRenderTargets = std::max<UINT>(d.NumRenderTargets, 7u);
+        d.RTVFormats[6] = DXGI_FORMAT_R8G8_UNORM;
+        D3D12_RENDER_TARGET_BLEND_DESC &b6 = d.BlendState.RenderTarget[6];
+        b6.BlendEnable = TRUE;
+        b6.LogicOpEnable = FALSE;
+        b6.SrcBlend = b6.DestBlend = D3D12_BLEND_ONE;
+        b6.BlendOp = D3D12_BLEND_OP_MAX;
+        b6.SrcBlendAlpha = b6.DestBlendAlpha = D3D12_BLEND_ONE;
+        b6.BlendOpAlpha = D3D12_BLEND_OP_MAX;
+        b6.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
+        out.manga_fx = true;
       }
       d.DSVFormat = DXGI_FORMAT(key.ds);
       d.SampleDesc.Count = 1;
@@ -2560,7 +2588,9 @@ void main(point V input[1], inout TriangleStream<V> stream)
         return false;
       }
       HRESULT hr = E_FAIL;
-      if (store)
+      // The manga look's cel clones (variant_salt != 0) never go through the PSO store: pso_recipes.bin / pso.lib stay
+      // as the normal game makes them.
+      if (store && !ps->variant_salt)
       {
         in.vs_id = BlobId(in.vs, in.vs_size);
         in.ps_id = BlobId(in.ps, in.ps_size);
@@ -3008,7 +3038,7 @@ void main(point V input[1], inout TriangleStream<V> stream)
     PsoKey key;
     std::memset(&key, 0, sizeof(key));
     key.vs_hash = vs->hash;
-    key.ps_hash = ps->hash;
+    key.ps_hash = ps->hash ^ ps->variant_salt; // the manga cel clone's salt (0 for every normal shader)
     key.layout_hash = vs->input_layout_hash;
     key.depthcontrol = rs.depthcontrol;
     if (REXCVAR_GET(pdz_native_debug_ztest_off) && !(rs.depthcontrol & 4u))
@@ -3093,7 +3123,8 @@ void main(point V input[1], inout TriangleStream<V> stream)
     {
       key.strip_cut = uint32_t(strip_cut);
     }
-    key.rt_count = tf.rt_count;
+    key.rt_count = tf.rt_count | ((ps->manga_flags & 2u) ? 0x100u : 0u) | // the manga id clone: + render target 7
+                   ((ps->manga_flags & 4u) ? 0x200u : 0u);                // (overnight C4) an effect clone: + target 6
     key.ds = uint32_t(tf.ds);
     // SV_Depth 20e4 variant (pdz_native_depth20e4): the bias moves into the shader (root constants per draw), so
     // the fixed-function bias leaves the key and draws with different offsets share the PSO.
@@ -3414,3 +3445,4 @@ void main(point V input[1], inout TriangleStream<V> stream)
     }
   } // namespace pipeline_seed
 } // namespace pdz::native
+

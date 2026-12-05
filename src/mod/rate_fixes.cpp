@@ -43,6 +43,7 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <rex/ppc/func.h>
+#include "rand_lock_Fri04Dec.h"
 #include "hook_profile.h" // pdz_hook_profile (must follow <rex/hook.h>)
 
 #include "../game_cvars.h" // pdz_game_fixes
@@ -427,7 +428,11 @@ REX_HOOK_RAW(sub_825D0B28)
 REX_HOOK_RAW(sub_82702860)
 {
   const uint32_t lr = uint32_t(ctx.lr);
-  __imp__sub_82702860(ctx, base);
+  {
+    static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+    pdz::RandLock lock(busy); // Fri 4 Dec: the main thread and the render thread both come here
+    __imp__sub_82702860(ctx, base);
+  }
   if (lr == g_idle.roll_return)
   {
     RateRoll(g_idle, ctx, base, Fix(REXCVAR_GET(pdz_fix_idle_fidget_rate)));
@@ -445,5 +450,122 @@ REX_HOOK_RAW(sub_82702860)
         g_fbfx_mode_seen = mode;
       }
     }
+  }
+}
+
+// - pdz_fix_blink_rate_Fri04Dec: characters' eye blinks. sub_8269F140 (r3 = the character, no dt) starts a blink
+//   (+4848 = 5) on rand01 < 0.01 and counts it down by 1 per call; the eyelid bones' callback sub_8269F7B0 turns the
+//   lids by +4848 x 0.15 rad. All per call, so at 120 fps blinks came 4x as often and each was 4x as short. The
+//   player's update runs it twice a frame (sub_8254C5A0 and sub_825A79B8), so the fix doesn't count calls: whole frames
+//   are let through or skipped, 30 a second by the game's own clock. At 30 fps and below every frame runs: Rare's code.
+REXCVAR_DEFINE_BOOL(pdz_fix_blink_rate_Fri04Dec, true, "Gameplay",
+                    "Characters blink at Rare's 30 fps rate at any frame rate (the blink is counted in frames, so at 60 "
+                    "/ 120 fps it came 2x / 4x as often and was 2x / 4x as short: seen on Jo in cover). On by default. "
+                    "Needs pdz_game_fixes")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REX_EXTERN(__imp__sub_8269F140); // r3 = the character: one step of the blink (and of face values nothing reads)
+
+namespace
+{
+  constexpr uint32_t kClockSum = 0x82D6BFD8 + 128; // double, s: the sum of the raw frame times (sub_82140500)
+  constexpr uint32_t kBlinkStep = 4848;            // s32: 5 = lids shut .. 0 = open
+  constexpr uint32_t kCharClass = 12;              // 2 = the player's class
+
+  double LoadD(const uint8_t *base, uint32_t a)
+  {
+    const uint64_t bits = (uint64_t(Load32(base, a)) << 32) | Load32(base, a + 4);
+    double d;
+    std::memcpy(&d, &bits, 8);
+    return d;
+  }
+
+  // True on the frames a 30 fps game would have had: every frame up to 30 fps, else the frames whose time span crosses
+  // a 1/30 s mark. The same answer for every call in a frame, and no state to keep.
+  bool BlinkFrame(const uint8_t *base)
+  {
+    const double dt = LoadF(base, kFrameDt);
+    if (!(dt > 0.0) || dt * 30.0 >= 0.95)
+    {
+      return true;
+    }
+    const double now = LoadD(base, kClockSum);
+    return std::floor(now * 30.0) != std::floor((now - dt) * 30.0);
+  }
+
+  // pdz_rate_fix_log (game thread only): the first player character seen, one line every 10 s.
+  struct BlinkDiag
+  {
+    uint32_t who = 0, calls = 0, steps = 0, blinks = 0, ended = 0;
+    double window = 0.0, started = 0.0, shut = 0.0;
+  };
+  BlinkDiag g_blink;
+  std::atomic<bool> g_blink_logged{false};
+
+  void BlinkLog(const uint8_t *base, uint32_t who, int32_t before, int32_t after, bool ran, bool on)
+  {
+    if (Load32(base, who + kCharClass) != 2)
+    {
+      return;
+    }
+    const double now = LoadD(base, kClockSum);
+    BlinkDiag &d = g_blink;
+    if (d.who != who && d.who != 0 && now >= d.window && now - d.window < 20.0)
+    {
+      return; // another player: one character at a time
+    }
+    if (d.who != who || now < d.window || now - d.window >= 20.0)
+    {
+      d = BlinkDiag{};
+      d.who = who;
+      d.window = now;
+    }
+    ++d.calls;
+    d.steps += ran ? 1u : 0u;
+    if (before == 0 && after > 0)
+    {
+      ++d.blinks;
+      d.started = now;
+    }
+    else if (before > 0 && after == 0 && d.started > 0.0)
+    {
+      ++d.ended;
+      d.shut += now - d.started;
+    }
+    const double s = now - d.window;
+    if (s >= 10.0)
+    {
+      REXLOG_INFO("rate_fix: blink: player {:08X}: last {:.1f} s: {:.1f} calls/s, {:.1f} steps/s, {} blinks ({:.0f} a "
+                  "minute), {:.0f} ms each (frame {:.5f} s; fix {})",
+                  who, s, d.calls / s, d.steps / s, d.blinks, d.blinks * 60.0 / s,
+                  d.ended ? d.shut * 1000.0 / d.ended : 0.0, LoadF(base, kFrameDt), on ? "on" : "off");
+      const double started = after > 0 ? d.started : 0.0;
+      d = BlinkDiag{};
+      d.who = who;
+      d.window = now;
+      d.started = started;
+    }
+  }
+} // namespace
+
+REX_HOOK_RAW(sub_8269F140)
+{
+  const uint32_t who = ctx.r3.u32;
+  const bool on = Fix(REXCVAR_GET(pdz_fix_blink_rate_Fri04Dec));
+  const bool run = !on || BlinkFrame(base);
+  const bool log = REXCVAR_GET(pdz_rate_fix_log) && IsGuestPointer(who);
+  const int32_t before = log ? int32_t(Load32(base, who + kBlinkStep)) : 0;
+  if (run)
+  {
+    __imp__sub_8269F140(ctx, base);
+  }
+  else if (!g_blink_logged.load(std::memory_order_relaxed) && !g_blink_logged.exchange(true, std::memory_order_relaxed))
+  {
+    REXLOG_INFO("pdz_fix: blink rate: characters' blinks step at Rare's 30 fps rate (dt {:.5f} s)",
+                LoadF(base, kFrameDt));
+  }
+  if (log)
+  {
+    BlinkLog(base, who, before, int32_t(Load32(base, who + kBlinkStep)), run, on);
   }
 }

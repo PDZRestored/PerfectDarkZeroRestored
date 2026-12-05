@@ -23,17 +23,17 @@
 #include "guest_readable_Sat21Nov.h"
 #include "squad_orders_Sun29Nov.h"
 
-REXCVAR_DEFINE_BOOL(pdz_squad_orders_Sun29Nov, true, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_squad_orders_Sun29Nov, false, "Gameplay",
                     "Squad orders (Sun 29 Nov): orders for Jonathan and the Institute troopers in Outpost, Trinity "
                     "Escape and the Bridge. With Jo's crosshair green on one of them: D-pad LEFT COVER, UP FOLLOW, RIGHT "
                     "STORM, with Jo's recorded order and his recorded answer; Jonathan passes the order on to his men. "
                     "Each level also has its own switch. Off = Rare's game")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_squad_orders_outpost_Sun29Nov, true, "Gameplay", "Squad orders (Sun 29 Nov): in Outpost")
+REXCVAR_DEFINE_BOOL(pdz_squad_orders_outpost_Sun29Nov, false, "Gameplay", "Squad orders (Sun 29 Nov): in Outpost")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_squad_orders_escape_Sun29Nov, true, "Gameplay", "Squad orders (Sun 29 Nov): in Trinity Escape")
+REXCVAR_DEFINE_BOOL(pdz_squad_orders_escape_Sun29Nov, false, "Gameplay", "Squad orders (Sun 29 Nov): in Trinity Escape")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_squad_orders_bridge_Sun29Nov, true, "Gameplay", "Squad orders (Sun 29 Nov): on the Bridge")
+REXCVAR_DEFINE_BOOL(pdz_squad_orders_bridge_Sun29Nov, false, "Gameplay", "Squad orders (Sun 29 Nov): on the Bridge")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REX_EXTERN(__imp__sub_821F9D40); // release a list of cue tables (list)

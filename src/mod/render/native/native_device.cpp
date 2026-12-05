@@ -383,7 +383,9 @@ namespace pdz::native
       static const char *const kNames[kPassKinds] = {"shadow draws", "shadow clears", "shadow resolves",
                                                      "main draws",   "main clears",   "main resolves",
                                                      "other draws",  "other clears",  "other resolves",
-                                                     "present"};
+                                                     "present",
+                                                     "manga copy",   "manga style",   "manga sharpen",
+                                                     "fx light",     "fx post"};
       double total = 0.0;
       std::string parts;
       for (uint32_t k = 0; k < kPassKinds; ++k)

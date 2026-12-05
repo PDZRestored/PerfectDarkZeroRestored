@@ -37,6 +37,10 @@
 
 #include "game_pace.h"
 
+REXCVAR_DEFINE_BOOL(pdz_test_freeze_Tue01Dec, false, "Testing",
+                    "TESTING TOOL (Tue 1 Dec): the game's frame step is 1 us while on: the world stands still and the "
+                    "picture keeps being drawn (screenshot comparisons of render settings on one moment)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 // Sat 28 Nov (1.0.3): the settings the release's startup line reports (defined in their own files).
 REXCVAR_DECLARE(bool, pdz_snd_wall_cut);
 REXCVAR_DECLARE(bool, pdz_snd_group_ranges);
@@ -157,6 +161,24 @@ namespace
 
 namespace pdz::fixedsteps
 {
+  // (Tue 1 Dec, styles job) TESTING: pdz_test_freeze_Tue01Dec: every game frame steps by 1 us, so the world stands
+  // still (guards, effects, Jo) while the picture keeps being drawn: render settings can be compared on one frozen
+  // moment. Rare's own writes are redone with that step, as below.
+  void FreezeStep(PPCContext &ctx, uint8_t *base)
+  {
+    if (!REXCVAR_GET(pdz_test_freeze_Tue01Dec))
+    {
+      return;
+    }
+    const float step = 1e-6f;
+    const float raw_returned = float(ctx.f1.f64);
+    StoreF(base, kClock + 120, step);
+    StoreD(base, kClock + 128, LoadD(base, kClock + 128) - double(raw_returned) + double(step));
+    const uint32_t idx = (uint32_t(Load32(base, kVblank + 8) >> 16) + 14u) % 15u;
+    StoreF(base, kVblank + 12 + 4 * idx, step);
+    ctx.f1.f64 = double(step);
+  }
+
   // After Rare's frame clock (sub_82140500) has run, on the game thread.
   void AfterFrameClock(PPCContext &ctx, uint8_t *base)
   {

@@ -46,6 +46,8 @@ namespace pdz::native
     kMainDraw, kMainClear, kMainResolve,       // targets at least the guest back buffer's size
     kOtherDraw, kOtherClear, kOtherResolve,    // smaller targets (post effects, reflections, UI)
     kPresent,                                  // the native present / post-effect chain
+    kMangaCopy, kMangaStyle, kMangaSharpen,    // the optional manga look (native_manga_Tue01Dec.h)
+    kFxLight, kFxPost, // the effects lab (native_fx_Tue01Dec.h)
     kCount
   };
 

@@ -1230,6 +1230,8 @@ bool PdzCounterOpRefuseScene(PPCContext &ctx, uint8_t *base, const std::string &
 bool PdzCounterOpCreateInstead(PPCContext &ctx, uint8_t *base, const std::string &path);
 void PdzCounterOpSceneCreated(PPCContext &ctx, uint8_t *base, const std::string &path, uint32_t scene);
 #endif
+bool PdzMenuQuitSceneWanted(); // menu_quit_Tue01Dec.cpp: the main menu's Quit entry
+void PdzMenuQuitSceneCreated(PPCContext &ctx, uint8_t *base, const std::string &path, uint32_t scene);
 
 // sub_8278F550(base path, path, init data, &scene): XuiSceneCreate. A
 // create-game scene gets its Music rows.
@@ -1241,7 +1243,8 @@ REX_HOOK_RAW(sub_8278F550)
   const bool counterop = false;
 #endif
   const bool music = MenuActive();
-  const std::string path = (music || counterop) ? Lower(ReadWide(base, ctx.r4.u32, 260)) : std::string();
+  const bool quit = PdzMenuQuitSceneWanted();
+  const std::string path = (music || counterop || quit) ? Lower(ReadWide(base, ctx.r4.u32, 260)) : std::string();
   const uint32_t out = ctx.r6.u32;
 #if PDZ_COUNTEROP
   if (counterop && PdzCounterOpRefuseScene(ctx, base, path, out))
@@ -1265,6 +1268,12 @@ REX_HOOK_RAW(sub_8278F550)
     ctx.r3.u64 = result;
   }
 #endif
+  if (quit && int32_t(ctx.r3.u32) >= 0 && out && LoadBe32(base, out))
+  {
+    const uint32_t result = ctx.r3.u32;
+    PdzMenuQuitSceneCreated(ctx, base, path, LoadBe32(base, out));
+    ctx.r3.u64 = result;
+  }
   if (!music || path.find("creategame") == std::string::npos || int32_t(ctx.r3.u32) < 0 || !out)
   {
     return;

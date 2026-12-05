@@ -16,7 +16,9 @@ namespace pdz::ultrawide
   // prompts) and the picture is wide: its x is to be drawn 1 / Factor() as wide about the middle, so it keeps its shape.
   // caller: the draw's guest call site; vte_flags: HostViewport::vte_flags; rt0: the first render target.
   // x_lo / x_hi: the x range of the draw's own vertices, in their own units (x_lo > x_hi: not known).
-  bool SqueezeDraw(uint32_t caller, uint32_t kind, uint64_t vs_hash, uint32_t vte_flags, uint32_t rt0, uint32_t frame,
-                   float x_lo, float x_hi, bool textured);
+  // (Wed 2 Dec) y_lo / y_hi: the y range likewise (a thin rule across the screen is not a fade); ps_hash: the pixel
+  // shader. Returns the anchor: 0 = not squeezed, 1 = the middle 16:9, 2 = the left edge, 3 = the right edge.
+  int SqueezeDraw(uint32_t caller, uint32_t kind, uint64_t vs_hash, uint32_t vte_flags, uint32_t rt0, uint32_t frame,
+                  float x_lo, float x_hi, bool textured, float y_lo, float y_hi, uint64_t ps_hash);
   bool CensusOn(); // pdz_ultrawide_census_Mon30Nov
 } // namespace pdz::ultrawide

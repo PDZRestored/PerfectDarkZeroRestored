@@ -124,6 +124,15 @@ REXCVAR_DECLARE(int32_t, pdz_native_draw_dump_rt);
 REXCVAR_DECLARE(int32_t, pdz_native_draw_dump_pick);
 REXCVAR_DECLARE(std::string, pdz_native_draw_dump_dir);
 REXCVAR_DECLARE(bool, pdz_fix_transparency_water);
+namespace pdz::light_reach
+{
+  void RequestReport_Wed02Dec(); // distant_lights.cpp
+}
+namespace pdz::native::manga
+{
+  void ReportAtMark_Wed02Dec(); // native_manga_cel_Tue01Dec.cpp
+}
+
 namespace pdz::r3 { void PointerPress(); } // restored_sounds_r3_Wed18Nov.cpp: the F12 pointer (log only)
 namespace pdz::steps { void PopFrameClock(); } // step_log_Fri27Nov.cpp (pdz_vrr_even_steps_Fri27Nov)
 namespace pdz::transwater
@@ -1688,6 +1697,8 @@ namespace pdz::native
                              swap,
                              renderer, Flag("resolution_scale"),
                              native ? fmt::format(" (native {})", Scale()) : std::string(), Shadows());
+        pdz::light_reach::RequestReport_Wed02Dec(); // (Wed 2 Dec) the light list at this mark, in the log
+        pdz::native::manga::ReportAtMark_Wed02Dec(); // (Wed 2 Dec) the look's clones so far
         autodiff::StartMark(std::move(r));
       }
     } // namespace mark
@@ -2129,6 +2140,25 @@ namespace pdz::native
     }
     g_present.ramp_set = true;
     g_present.lut_dirty = true;
+  }
+
+  float DisplayExponent()
+  {
+    // The ramp's mean exponent over the middle of the range: output = input ^ exponent (1 = the identity ramp).
+    const uint16_t (*ramp)[256] = ActiveRamp();
+    double sum = 0.0;
+    int n = 0;
+    for (uint32_t i = 32; i <= 224; i += 16)
+    {
+      const double x = double(i) / 255.0;
+      const double y = (double(ramp[0][i]) + double(ramp[1][i]) + double(ramp[2][i])) / (3.0 * 65535.0);
+      if (y > 0.0 && y < 1.0)
+      {
+        sum += std::log(y) / std::log(x);
+        ++n;
+      }
+    }
+    return n ? float(sum / n) : 1.0f;
   }
 
   void ChoosePresentTimingAtStartup()

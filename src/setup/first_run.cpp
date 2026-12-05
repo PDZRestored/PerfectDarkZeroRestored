@@ -1347,6 +1347,21 @@ namespace pdz::first_run
                       has_xexp ? "with Title Update 3's default.xexp" : "the disc's own code, no title update",
                       kImageSha1, test_mismatch ? " - TESTING: reported as a mismatch (pdz_setup_test_image_mismatch)"
                                                 : ""));
+    // (Fri 4 Dec) One plain line for the log of every start: which disc, and whose code.
+    {
+      std::vector<uint8_t> head(0x4000);
+      std::ifstream xex(game_root / "default.xex", std::ios::binary);
+      xex.read(reinterpret_cast<char *>(head.data()), std::streamsize(head.size()));
+      head.resize(size_t(std::max<std::streamsize>(xex.gcount(), 0)));
+      const XexId id = ReadXexId(head);
+      const bool translated = platinum::GetState() == platinum::State::kTranslated;
+      REXLOG_INFO("pdz_disc: {}media ID {:08X}, version {}: {}", translated ? "US Platinum Hits disc, " : "", id.media_id,
+                  VersionText(id.version),
+                  translated            ? "the Platinum translation ran (no title update needed)"
+                  : got != kImageSha1   ? "NOT the code PDZ Restored is made from"
+                  : has_xexp            ? "Title Update 3 applied"
+                                        : "the disc's own code is Title Update 3's");
+    }
     // The US Platinum Hits disc, its data laid out as Title Update 3's by the loader step (platinum.h): its code bytes
     // stay the disc's own (the recompiled code never runs them), so the check is the step's: the image as loaded was
     // the disc's own (SHA-1), and everything outside the code is now TU3's (SHA-1).
