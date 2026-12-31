@@ -34,6 +34,13 @@ const char kPfCommon[] = R"HLSL(
 #ifndef PF_TEST
 #define PF_TEST false
 #endif
+// (Thu 31 Dec, the fast first start: pdz_pt_start_unrolled_Thu31Dec) THE LOOPS THAT ASK "IS THIS PIXEL THE GUN" ARE REAL LOOPS. The
+// pass that hands Ray Reconstruction its picture asks PfGunPixel in loops of 4, 9 and 25 turns; unrolled, every turn was a copy of
+// its rays for the graphics driver to build (629 ray places in that one program, 174 as loops; 426 s -> under a minute). The
+// same turns in the same order with the same numbers. [unroll] again with the switch, to compare the frame time
+#ifndef PF_GUN_LOOP
+#define PF_GUN_LOOP [loop]
+#endif
 // (Fri 4 Dec) Close surfaces. Rare draws the first-person gun and arms into the same depth buffer with a projection of
 // their own (the level's depth runs 1 -> 0, the gun's 0 -> 1), so read as the level's depth a gun pixel looks like a
 // surface a few centimetres to 70 cm away: the first build traced nothing nearer than 70 cm, and a wall or a crate
@@ -1345,11 +1352,17 @@ float PfLampVisAt(uint i, float3 o, float3 q, float near_cm)
   }
   // (Wed 9 Dec night, pdz_pt_lantern_flames_Wed09Dec) a candle on its flame: followed through its lantern, only its own few
   // cm free (the posts, frame and roof shadow it; glowing panes let it through)
+  // (Thu 31 Dec, the fast first start: ONE call of PfVisLamp at the end instead of three in branches that exclude each other; every
+  // copy of it is a ray place of its own for the graphics driver. The same arguments reach it as before, case by case)
+  bool one_spot = false;
+  float one_near = sgi.y, one_free = 0.0;
+  bool one_set = false;
   if (lw > 0.15 && lw < 0.45)
   {
     // (Wed 16 Dec, pdz_pt_lantern_flame_size_Wed16Dec: the point is on the flame's outside already, 3 cm are free, so the posts beside a
     // wide flame still cast their shadow)
-    return PfVisLamp(o, dq / max(lq, 1e-3), lq, false, sgi.y, (wed.y & 1u) != 0u ? -3.0 : -((lw - 0.2) * 100.0 + 3.0));
+    one_free = (wed.y & 1u) != 0u ? -3.0 : -((lw - 0.2) * 100.0 + 3.0);
+    one_set = true;
   }
   // the lamp's own fixture (a stone lantern, a hanging bowl: Rare's lights sit inside them) is no occluder
   bool zone_free = near_cm >= sgi.y && (cone || (pat > 0.5 && pat < 2.5));
@@ -1359,17 +1372,24 @@ float PfLampVisAt(uint i, float3 o, float3 q, float near_cm)
   // (only Rare's pattern on every side of a point light, kind 2: a flame in a cage; its projected patterns, kind 1, are
   // projectors in housings, which would shadow their own light: the club's floor spots went out)
   float free_cm = 0.0;
-  if (rst.z > 1.5 && !cone && (pat < 0.5 || (pat > 1.5 && pat < 2.5)))
+  if (!one_set && rst.z > 1.5 && !cone && (pat < 0.5 || (pat > 1.5 && pat < 2.5)))
   {
     // (Wed 9 Dec, pdz_pt_lantern_candle_Wed09Dec) a candle: followed through its fixture zone, only its own few cm free
-    return PfVisLamp(o, dq / max(lq, 1e-3), lq, false, sgi.y, -(frac(rst.z) * 100.0 + 3.0));
+    one_free = -(frac(rst.z) * 100.0 + 3.0);
+    one_set = true;
   }
-  if (rst.z > 0.5 && zone_free && !cone && pat > 1.5)
+  if (!one_set)
   {
-    zone_free = false;
-    free_cm = max(sgi.x, 20.0);
+    if (rst.z > 0.5 && zone_free && !cone && pat > 1.5)
+    {
+      zone_free = false;
+      free_cm = max(sgi.x, 20.0);
+    }
+    one_spot = zone_free;
+    one_near = near_cm;
+    one_free = free_cm;
   }
-  return PfVisLamp(o, dq / max(lq, 1e-3), lq, zone_free, near_cm, free_cm);
+  return PfVisLamp(o, dq / max(lq, 1e-3), lq, one_spot, one_near, one_free);
 }
 // (Sun 6 Dec) one light's light at o with its shadow (the lamp's point drawn at random): rgb, w the shadow ray's visibility
 float4 PfLampOne(uint i, float3 P, float3 N, float3 o, inout uint seed)
@@ -1537,36 +1557,47 @@ float PfVisSunR(float3 o, float3 d, bool rare, out bool passed)
   q.TraceRayInline(tlas, 0, pieces, r);
   PfHairArm(o);
   PT_PROCEED_FAR(q, 30.0);
+  // (Thu 31 Dec, the fast first start: the ray's free end, "hair, then the stand-ins", stands in the text ONCE, after the loop, instead
+  // of twice; each copy was ray places of its own for the graphics driver. free_end 1 = the first ray met nothing, 2 = the followed
+  // ray met nothing more (then `passed`, when the hair does not block): the same answers as before, case by case)
+  uint free_end = 0u;
   if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
   {
-    return PfHairBlocks() ? 0.0 : PfStandIn(o, d);
+    free_end = 1u;
   }
-  if (!rare || (mats.Load((q.CommittedInstanceID() + q.CommittedGeometryIndex()) * 96 + 4) & 0x08000000u) == 0u)
+  else if (!rare || (mats.Load((q.CommittedInstanceID() + q.CommittedGeometryIndex()) * 96 + 4) & 0x08000000u) == 0u)
   {
     return 0.0;
   }
   // the first hit found is such a piece: follow the ray nearest hit by nearest hit (a caster before it still shadows)
-  [loop] for (int i = 0; i < 6; ++i)
+  [loop] for (int i = 0; i < 6 && free_end == 0u; ++i)
   {
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> c;
     c.TraceRayInline(tlas, 0, pieces, r);
     PT_PROCEED_FAR(c, 30.0);
     if (c.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
     {
-      if (PfHairBlocks())
+      free_end = 2u;
+    }
+    else
+    {
+      if ((mats.Load((c.CommittedInstanceID() + c.CommittedGeometryIndex()) * 96 + 4) & 0x08000000u) == 0u)
       {
         return 0.0;
       }
-      passed = true;
-      return PfStandIn(o, d);
+      r.TMin = c.CommittedRayT() + 0.5;
     }
-    if ((mats.Load((c.CommittedInstanceID() + c.CommittedGeometryIndex()) * 96 + 4) & 0x08000000u) == 0u)
-    {
-      return 0.0;
-    }
-    r.TMin = c.CommittedRayT() + 0.5;
   }
-  return 0.0;
+  if (free_end == 0u)
+  {
+    return 0.0;
+  }
+  if (PfHairBlocks())
+  {
+    return 0.0;
+  }
+  passed = free_end == 2u;
+  return PfStandIn(o, d);
 }
 float PfVisSun(float3 o, float3 d)
 {
@@ -3145,11 +3176,28 @@ float3 PfIndirect(float3 P, float3 N, float3 o, inout uint seed, int bounces, fl
     float3 ho = h.Po + h.N * PfLiftHit(h.P.z);
     if (!glow_only)
     {
-      float3 hit_sun = PfSun(h.P, h.N, ho, seed); // (the sun first, then the lamps: the random numbers in the order they always were)
-      // (Thu 10 Dec, TRACK C: pdz_pt_frosted_panes_Thu10Dec) a frosted pane met by a bounce: the moon / sun behind it shines through
-      if ((uint(rf2.z + 0.5) & 4096u) != 0u && (h.flags & 0x10000010u) == 0x10000000u)
+      // (Thu 31 Dec, the fast first start: PfSun stands here ONCE, in a loop of one turn, or two for a frosted pane (its back), instead
+      // of twice in the text. The same calls with the same arguments in the same order, so the same random numbers; the sums are
+      // added in the order they were)
+      bool pane_sun = (uint(rf2.z + 0.5) & 4096u) != 0u && (h.flags & 0x10000010u) == 0x10000000u;
+      float3 sun_front = float3(0.0, 0.0, 0.0), sun_back = float3(0.0, 0.0, 0.0);
+      [loop] for (int side = 0; side < (pane_sun ? 2 : 1); ++side)
       {
-        hit_sun += PfSun(h.P, -h.N, h.Po - h.N * PfLiftHit(h.P.z), seed) + PfPaneSky(h.Po - h.N * PfLiftHit(h.P.z), h.N, seed);
+        float3 sun_side = PfSun(h.P, side == 0 ? h.N : -h.N, side == 0 ? ho : h.Po - h.N * PfLiftHit(h.P.z), seed);
+        if (side == 0)
+        {
+          sun_front = sun_side;
+        }
+        else
+        {
+          sun_back = sun_side;
+        }
+      }
+      float3 hit_sun = sun_front; // (the sun first, then the lamps: the random numbers in the order they always were)
+      // (Thu 10 Dec, TRACK C: pdz_pt_frosted_panes_Thu10Dec) a frosted pane met by a bounce: the moon / sun behind it shines through
+      if (pane_sun)
+      {
+        hit_sun += sun_back + PfPaneSky(h.Po - h.N * PfLiftHit(h.P.z), h.N, seed);
       }
       pf_bounce_hit = true;
       float3 hit_lamps = PfLocal(h.P, h.N, ho, seed, 1);
@@ -3254,12 +3302,29 @@ float3 PfHitLight(PtHit h, float3 ho, inout uint seed, int paths)
   // one part of its light alone (pf_part's numbers)
   int part_was = pf_part;
   pf_part = int((cut >> 16) & 15u);
-  float3 E = ((cut & 8u) != 0u ? float3(0.0, 0.0, 0.0) : PfSun(h.P, h.N, ho, seed)) + PfLasers(h.P, h.N, ho, seed);
+  // (Thu 31 Dec, the fast first start: PfSun stands here ONCE, in a loop of one turn, or two for a frosted pane (its back), instead of
+  // twice in the text. The same calls in the same order: the sun on the front, the lasers, the sun on the back)
+  bool pane_sun = (uint(rf2.z + 0.5) & 4096u) != 0u && (h.flags & 0x10000010u) == 0x10000000u && (cut & 8u) == 0u;
+  float3 sun_front = float3(0.0, 0.0, 0.0), sun_back = float3(0.0, 0.0, 0.0), las_front = float3(0.0, 0.0, 0.0);
+  [loop] for (int side = 0; side < (pane_sun ? 2 : 1); ++side)
+  {
+    float3 sun_side = (cut & 8u) != 0u ? float3(0.0, 0.0, 0.0) : PfSun(h.P, side == 0 ? h.N : -h.N, side == 0 ? ho : h.Po - h.N * PfLiftHit(h.P.z), seed);
+    if (side == 0)
+    {
+      sun_front = sun_side;
+      las_front = PfLasers(h.P, h.N, ho, seed);
+    }
+    else
+    {
+      sun_back = sun_side;
+    }
+  }
+  float3 E = sun_front + las_front;
   // (Thu 10 Dec, TRACK C: pdz_pt_frosted_panes_Thu10Dec, rf2.z value 4096; was 8, moved at the p42 merge: Track B polish uses 8) a frosted pane met by a ray: the moon / sun on its other side
   // shines through it (so the pane gives the room the light behind it; the sky behind it reaches the room's bounce directly)
-  if ((uint(rf2.z + 0.5) & 4096u) != 0u && (h.flags & 0x10000010u) == 0x10000000u && (cut & 8u) == 0u)
+  if (pane_sun)
   {
-    E += PfSun(h.P, -h.N, h.Po - h.N * PfLiftHit(h.P.z), seed) + PfPaneSky(h.Po - h.N * PfLiftHit(h.P.z), h.N, seed);
+    E += sun_back + PfPaneSky(h.Po - h.N * PfLiftHit(h.P.z), h.N, seed);
   }
   if (PfObjOn())
   {
@@ -3502,6 +3567,11 @@ float3 PfRayLight(float3 o, float3 d, inout uint seed, float spread, int paths, 
     bool more = sent < depth;
     // the mirror ray: by chance, as often as it matters
     float pm = !more || fm <= (water || glass ? 0.002 : 0.02) ? 0.0 : water || glass ? clamp(fm, 0.1, 0.9) : clamp(4.0 * fm, 0.25, 1.0);
+    // (Thu 31 Dec, the fast first start: PfHitLight stands in this loop ONCE instead of twice. Water's and glass's own colour (own_lit)
+    // goes down to the one call below, past everything that is not its own: no cache question, no random number, nothing noted;
+    // its light is added with the weight it had, and the path ends there as it did)
+    bool own_lit = false;
+    float3 own_w = float3(0.0, 0.0, 0.0);
     if (water || glass)
     {
       // one of three ways: the mirror, what lies behind, the surface's own colour
@@ -3533,11 +3603,12 @@ float3 PfRayLight(float3 o, float3 d, inout uint seed, float spread, int paths, 
       }
       // the surface's own colour, lit (with no way on left, what lies behind is lost)
       float ws = (1.0 - through) / max(1.0 - pt_w, 1e-3);
-      if (ws > 0.001)
+      if (!(ws > 0.001))
       {
-        L += thr * ws * PfDec(own) * PfHitLight(h, ho, seed, 1);
+        break;
       }
-      break;
+      own_lit = true;
+      own_w = thr * ws * PfDec(own);
     }
     // (a glowing piece does not light itself by way of its own mirror image: a curved trim's ray lands on the trim)
     float3 glow_c = (h.flags & 16u) && gi != own_geometry ? PfDec(h.emissive * sgi.w) : float3(0.0, 0.0, 0.0);
@@ -3545,7 +3616,7 @@ float3 PfRayLight(float3 o, float3 d, inout uint seed, float spread, int paths, 
     // (TRACK B, step 3) a rough reflection's ray ends into the cache: what the surface it met sends back is kept there (no
     // shadow rays, no bounce from it). A mirror's ray, or a lobe still narrower than the cache's voxel here: lit as before
     bool kept_c = false;
-    if (PfCacheOn() && cone > 0.0)
+    if (!own_lit && PfCacheOn() && cone > 0.0)
     {
       float3 kept = float3(0.0, 0.0, 0.0);
       if (!lite_asked) // (asked above already, and not answered: the same question, the same random number)
@@ -3555,16 +3626,21 @@ float3 PfRayLight(float3 o, float3 d, inout uint seed, float spread, int paths, 
       C = kept_c ? kept * PfHitExposure() : C;
     }
 #if defined(PDZ_SHARC)
-    if ((PF_TEST && int(rimc.x + 0.5) == 29) && pf_how == 0 && !kept_c && cone > 0.0)
+    if (!own_lit && (PF_TEST && int(rimc.x + 0.5) == 29) && pf_how == 0 && !kept_c && cone > 0.0)
     {
       float3 kept29;
       pf_why = PfCacheLook(h.P, PfKeyN(h), kept29) == 3 ? 1 : 2; // (testing)
     }
 #endif
-    pf_how = pf_how != 0 ? pf_how : kept_c ? 1 : cone > 0.0 ? 2 : 3;
-    if (!kept_c)
+    pf_how = own_lit || pf_how != 0 ? pf_how : kept_c ? 1 : cone > 0.0 ? 2 : 3;
+    if (own_lit || !kept_c)
     {
-      float3 E = PfHitLight(h, ho, seed, sent == 0 ? paths : 1);
+      float3 E = PfHitLight(h, ho, seed, !own_lit && sent == 0 ? paths : 1);
+      if (own_lit)
+      {
+        L += own_w * E;
+        break;
+      }
       C = PfDec(h.albedo) * E + glow_c;
     }
     L += thr * C;
@@ -5789,8 +5865,25 @@ float4 PfReflectMain(float4 pos, inout float3 share)
                         q.CommittedTriangleBarycentrics(), spread);
     pt_bump = 0.0;
     float3 ho = h.Po + h.N * PfLiftHit(h.P.z);
-    pf_need = clamp(4.0 * max(F.r, max(F.g, F.b)), 0.25, 1.0); // (a faint reflection: its bounced light less often)
-    float3 E = PfHitLight(h, ho, seed, 1);
+    // (Thu 31 Dec, the fast first start: PfHitLight stands in this older path (reflection depth 0) ONCE, in a loop of two turns,
+    // instead of twice in the text: turn 0 the surface the ray met, turn 1 the surface its second bounce met (only where there was
+    // one). The same calls in the same order with the same arguments; what follows each is what followed it)
+    PtHit turn_h = h;
+    float3 turn_o = ho;
+    bool turn_second = false;
+    float3 turn_W2 = float3(0.0, 0.0, 0.0);
+    float turn_p2 = 1.0;
+    uint turn_g2i = 0u, turn_geometry = 0u;
+    [loop] for (int turn = 0; turn < 2; ++turn)
+    {
+    if (turn == 0)
+    {
+      pf_need = clamp(4.0 * max(F.r, max(F.g, F.b)), 0.25, 1.0); // (a faint reflection: its bounced light less often)
+    }
+    float3 turn_E = PfHitLight(turn_h, turn_o, seed, 1);
+    if (turn == 0)
+    {
+    float3 E = turn_E;
     pf_need = 1.0;
     L = PfDec(h.albedo) * E;
     // (a glowing piece does not light itself by way of its own mirror image: a curved trim's ray lands on the trim)
@@ -5845,14 +5938,33 @@ float4 PfReflectMain(float4 pos, inout float3 share)
         PtHit h2 = PtSurface(ho, r2.Direction, q2.CommittedRayT(), g2i, q2.CommittedPrimitiveIndex(), q2.CommittedTriangleBarycentrics(),
                              2.0 * spread);
         float3 h2o = h2.Po + h2.N * PfLiftHit(h2.P.z);
-        float3 E2 = PfHitLight(h2, h2o, seed, 1);
-        L2 = PfDec(h2.albedo) * E2;
-        if ((h2.flags & 16u) && g2i != hit_geometry)
-        {
-          L2 += PfDec(h2.emissive * sgi.w);
-        }
+        turn_h = h2; // (its light: the loop's second turn)
+        turn_o = h2o;
+        turn_second = true;
+        turn_W2 = W2;
+        turn_p2 = p2;
+        turn_g2i = g2i;
+        turn_geometry = hit_geometry;
       }
-      L += PfDec(W2 * PfEnc(L2)) / p2; // (as light, like everything else)
+      if (!turn_second)
+      {
+        L += PfDec(W2 * PfEnc(L2)) / p2; // (as light, like everything else)
+      }
+    }
+    if (!turn_second)
+    {
+      break;
+    }
+    }
+    else
+    {
+      float3 L2 = PfDec(turn_h.albedo) * turn_E;
+      if ((turn_h.flags & 16u) && turn_g2i != turn_geometry)
+      {
+        L2 += PfDec(turn_h.emissive * sgi.w);
+      }
+      L += PfDec(turn_W2 * PfEnc(L2)) / turn_p2; // (as light, like everything else)
+    }
     }
   }
   }
@@ -6341,24 +6453,22 @@ float4 main(float4 pos : SV_Position) : SV_Target
     float3 cd = td < 0.0 ? float3(0.0, 0.0, 4.0) : td < 200.0 ? float3(4.0, 0.0, 0.0) : td < 2000.0 ? float3(4.0, 4.0, 0.0) : float3(0.0, 4.0, 0.0);
     return float4(cd, cg.y > 0.5 ? max(dbg.x, 1.0) : 1.0);
   }
+  // (Thu 31 Dec, the fast first start: PfRayLight stands here ONCE, in a loop of two turns, instead of twice in the text: turn 0 the
+  // mirror ray, turn 1 the bent ray under a pool's water (sent only where it was sent before). Everything else is done where it
+  // was and in the order it was, and each turn's ray gets the arguments it had: the same picture, half the program to build)
+  float leg_Fw = 0.0;
+  float3 leg_td = float3(0.0, 0.0, 0.0);
+  [loop] for (int leg = 0; leg < 2; ++leg)
+  {
+  bool leg_go = false;
+  float3 leg_o = o, leg_d = d;
+  if (leg == 0)
+  {
   [branch] if (PfDepth() > 0)
   {
     // (Sat 5 Dec, part 6) the whole material of what the ray meets (PfRayLight)
     pt_bump = (fri.w & 16u) != 0u ? -1.0 : 0.0; // (Sat 19 Dec night, pdz_pt_mirror_round_Sat19Dec) with Rare's bump map (-1: its direction, as pdz_pt_full_refl_bumps_Sat05Dec)
-    L = PfEnc(PfRayLight(o, d, seed, 2.0 * abs(c0.y) * PxUv().y, int(cg.x + 0.5), 0xFFFFFFFFu, PfDepth(), 128u, 1e9, ft6));
-    pt_bump = 0.0;
-    met6 = ft6 < 19999.0;
-    if (met6)
-    {
-      float f16 = saturate((t0 + ft6) * abs(stc.y) + stc.z), f06 = cg.y > 0.5 ? saturate(t0 * abs(stc.y) + stc.z) : 0.0;
-      // (not where water's own reflectance mixes the picture in AFTER Rare's fog, cg.y -1.25 / -2: nothing else fogs that stretch there)
-      if (PfTueBit(65536u) && cg.y <= 0.5 && cg.y > -1.125) // (Wed 16 Dec, 3.10: pdz_pt_water_fog_once_Wed16Dec) Rare's water program fogs the stretch eye to water itself
-      {
-        float fs6 = saturate(t0 * abs(stc.y) + stc.z);
-        f16 = saturate(1.0 - (1.0 - f16) / max(1.0 - fs6, 1e-3));
-      }
-      L = L * (1.0 - f16) + fogc.rgb * max(f16 - f06, 0.0);
-    }
+    leg_go = true;
   }
   else
   {
@@ -6389,6 +6499,9 @@ float4 main(float4 pos : SV_Position) : SV_Target
     L = L * (1.0 - f1) + fogc.rgb * max(f1 - f0, 0.0);
   }
   }
+  }
+  else
+  {
   // (Mon 21 Dec night, C2: pdz_pt_water_sky_fog_Sun20Dec, fri.x 1024) water whose picture Rare mixes in AFTER its own fog (cg.y -1.25,
   // -2, -3: the Bridge's sea since f56): a reflected surface is fogged over the whole way above, but the sky it reflects was not fogged
   // at all, so the far sea stood dark and clear in front of hazed cliffs. Rare's fog over the stretch from the eye to the water, as on
@@ -6412,19 +6525,50 @@ float4 main(float4 pos : SV_Position) : SV_Target
   [branch] if (cg.y < -0.5 && cg.y > -1.5 && PfDepth() > 0)
   {
     float c1 = 1.0 - saturate(dot(-d_eye, N)), c12 = c1 * c1;
-    float Fw = 0.0201 + 0.9799 * c12 * c12 * c1;
-    float3 td = refract(d_eye, N, 0.7519);
-    if (dot(td, td) > 0.5)
+    leg_Fw = 0.0201 + 0.9799 * c12 * c12 * c1;
+    leg_td = refract(d_eye, N, 0.7519);
+    if (dot(leg_td, leg_td) > 0.5)
     {
-      float tg = dot(td, G);
-      td = tg > -0.01 ? normalize(td - G * (tg + 0.01)) : td; // (a ripple would send it out of the water: along the surface)
-      float ftw = 20000.0;
-      float3 Tw = PfRayLight(P - G * (0.002 * t0 + 1.0), td, seed, 2.0 * abs(c0.y) * PxUv().y, int(cg.x + 0.5), 0xFFFFFFFFu, PfDepth(), 128u, 1e9, ftw);
+      float tg = dot(leg_td, G);
+      leg_td = tg > -0.01 ? normalize(leg_td - G * (tg + 0.01)) : leg_td; // (a ripple would send it out of the water: along the surface)
+      leg_go = true;
+      leg_o = P - G * (0.002 * t0 + 1.0);
+      leg_d = leg_td;
+    }
+  }
+  }
+  if (leg_go)
+  {
+    float leg_t = 20000.0;
+    float3 leg_light = PfRayLight(leg_o, leg_d, seed, 2.0 * abs(c0.y) * PxUv().y, int(cg.x + 0.5), 0xFFFFFFFFu, PfDepth(), 128u, 1e9, leg_t);
+    if (leg == 0)
+    {
+      ft6 = leg_t;
+      L = PfEnc(leg_light);
+      pt_bump = 0.0;
+      met6 = ft6 < 19999.0;
+      if (met6)
+      {
+        float f16 = saturate((t0 + ft6) * abs(stc.y) + stc.z), f06 = cg.y > 0.5 ? saturate(t0 * abs(stc.y) + stc.z) : 0.0;
+        // (not where water's own reflectance mixes the picture in AFTER Rare's fog, cg.y -1.25 / -2: nothing else fogs that stretch there)
+        if (PfTueBit(65536u) && cg.y <= 0.5 && cg.y > -1.125) // (Wed 16 Dec, 3.10: pdz_pt_water_fog_once_Wed16Dec) Rare's water program fogs the stretch eye to water itself
+        {
+          float fs6 = saturate(t0 * abs(stc.y) + stc.z);
+          f16 = saturate(1.0 - (1.0 - f16) / max(1.0 - fs6, 1e-3));
+        }
+        L = L * (1.0 - f16) + fogc.rgb * max(f16 - f06, 0.0);
+      }
+    }
+    else
+    {
+      float ftw = leg_t;
+      float3 Tw = leg_light;
       float mw = (ftw < 19999.0 ? abs(ftw) : 2000.0) * 0.01;
       Tw *= exp(-float3(0.30, 0.06, 0.012) * mw);
       float lw = PfLum(Tw);
-      L = PfEnc(Fw * PfDec(L) + (1.0 - Fw) * (lw >= 0.0 && lw < 1e9 ? Tw : float3(0.0, 0.0, 0.0)));
+      L = PfEnc(leg_Fw * PfDec(L) + (1.0 - leg_Fw) * (lw >= 0.0 && lw < 1e9 ? Tw : float3(0.0, 0.0, 0.0)));
     }
+  }
   }
   if (cg.y > 0.5)
   {
@@ -9004,7 +9148,7 @@ float3 PfFlickerAfter(float2 su, float4 pos)
     bool near8 = P.z > -90.0;
     float3 cs8 = float3(0.0, 0.0, 0.0), ds8 = float3(0.0, 0.0, 0.0);
     float ws8 = 0.0;
-    [unroll] for (int j8 = 0; j8 < 9; ++j8)
+    PF_GUN_LOOP for (int j8 = 0; j8 < 9; ++j8)
     {
       float2 o8 = float2(j8 % 3 - 1, j8 / 3 - 1) * 6.0;
       float2 st8 = su + o8 * px8;
@@ -9072,9 +9216,9 @@ float3 PfFlickerAfter(float2 su, float4 pos)
     float zc = ViewZ(su);
     float3 cs = float3(0.0, 0.0, 0.0), ds = float3(0.0, 0.0, 0.0);
     float ws = 0.0;
-    [unroll] for (int yy = -2; yy <= 2; ++yy)
+    PF_GUN_LOOP for (int yy = -2; yy <= 2; ++yy)
     {
-      [unroll] for (int xx = -2; xx <= 2; ++xx)
+      PF_GUN_LOOP for (int xx = -2; xx <= 2; ++xx)
       {
         float2 o2 = float2(xx, yy) * 3.0; // (13 pixels across)
         float2 st = su + o2 * px;
@@ -9179,7 +9323,7 @@ float4 RMain(float4 pos)
     {
       float3 m16 = float3(0.0, 0.0, 0.0);
       float n16 = 0.0;
-      [unroll] for (int j16 = 0; j16 < 4; ++j16)
+      PF_GUN_LOOP for (int j16 = 0; j16 < 4; ++j16)
       {
         float2 o16 = 4.0 * float2(j16 == 0 ? -1.0 : j16 == 1 ? 1.0 : 0.0, j16 == 2 ? -1.0 : j16 == 3 ? 1.0 : 0.0);
         float2 st16 = su16 + o16 * PxUv();
@@ -9289,7 +9433,7 @@ float4 RMain(float4 pos)
     float3 x5[25];
     float3 m1 = float3(0.0, 0.0, 0.0);
     float n = 0.0;
-    [unroll] for (int j = 0; j < 25; ++j)
+    PF_GUN_LOOP for (int j = 0; j < 25; ++j)
     {
       int2 q = clamp(tc + int2(j % 5 - 2, j / 5 - 2), int2(0, 0), int2(sd) - 1);
       x5[j] = float3(-1.0, -1.0, -1.0);
@@ -9366,7 +9510,7 @@ float4 RMain(float4 pos)
     f -= b;
     float4 g = float4(0.0, 0.0, 0.0, 0.0);
     float cov = 0.0;
-    [unroll] for (int i = 0; i < 4; ++i)
+    PF_GUN_LOOP for (int i = 0; i < 4; ++i)
     {
       float2 o2 = float2(i & 1, i >> 1);
       float2 tc = clamp(b + o2, 0.0, sd - 1.0);

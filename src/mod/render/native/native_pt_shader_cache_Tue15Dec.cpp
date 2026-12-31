@@ -48,6 +48,10 @@ REXCVAR_DEFINE_STRING(pdz_pt_programs_make_Fri18Dec, "", "Render",
                       "(BUILD step, not for play; with pdz_pt_full_Thu03Dec=true) a folder: every path-tracing program is "
                       "compiled into it and the game then ends at once, before its window. The release ships that folder as "
                       "<exe folder>\\pt_programs.");
+REXCVAR_DEFINE_STRING(pdz_test_pt_pipelines_dir_Thu31Dec, "", "Render",
+                      "(testing, Thu 31 Dec: measuring a real first start) a folder: path tracing's saved programs and pipelines are "
+                      "kept in it instead of the player's own (an empty folder = nothing saved helps, and the player's own stay as "
+                      "they are). Empty = the player's own folder, as always.");
 REXCVAR_DEFINE_INT32(pdz_pt_shader_cache_test_Tue15Dec, 0, "Render",
                      "(testing, pdz_pt_shader_cache_Tue15Dec) not 0: a comment line with this number is added to the text "
                      "of every path-tracing program, so each is 'a changed shader': the first launch with a new number "
@@ -89,7 +93,9 @@ namespace pdz::native::ptcache
     {
       // (Fri 18 Dec, item A) the build step writes into its own folder
       static const std::string dir =
-          REXCVAR_GET(pdz_pt_programs_make_Fri18Dec).empty() ? NativeCacheDir() + "\\pt_shaders" : std::string(REXCVAR_GET(pdz_pt_programs_make_Fri18Dec));
+          !REXCVAR_GET(pdz_pt_programs_make_Fri18Dec).empty()        ? std::string(REXCVAR_GET(pdz_pt_programs_make_Fri18Dec))
+          : !REXCVAR_GET(pdz_test_pt_pipelines_dir_Thu31Dec).empty() ? std::string(REXCVAR_GET(pdz_test_pt_pipelines_dir_Thu31Dec)) // (Thu 31 Dec, measuring)
+                                                                     : NativeCacheDir() + "\\pt_shaders";
       return dir;
     }
     // (Fri 18 Dec, item A: pdz_pt_programs_shipped_Fri18Dec) the build's own pre-compiled programs; read only, never written or tidied

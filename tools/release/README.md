@@ -96,7 +96,8 @@ Without path tracing, PDZ Restored needs what it needed before.
    seconds the game window is already open and black. That is the renderer getting ready, not a hang. The same
    happens once after each update.
 
-   With path tracing on, the very first start takes about 3 minutes (see "Path tracing" below).
+   With path tracing on, the very first start takes about a minute on the PC it was made on, and can take several
+   minutes on a slower one (see "Path tracing" below).
 5. The settings window opens. Add your map packs on the Map packs tab if you have them, then press Play.
 
 After the first start you can delete the disc image from the `game` folder if you want the space back.
@@ -185,11 +186,12 @@ changes how the game plays: enemies, hits, timing and the controls are the same 
 - **Comparing:** in the game, the **Delete** key, or a click of the right stick (**R3**) on its own, switches
   between path tracing and Rare's own picture at any time. This works in a session that was started with path
   tracing on.
-- **The first start takes about 3 minutes.** Path tracing is made of 31 graphics programs. They come ready-made
-  with PDZ Restored, but your graphics driver must still turn each one into machine code for your card, and it
-  does that the first time it meets them. One box with a progress bar shows how far it is. Later starts take about
-  15 to 40 seconds. The long start comes back once after a new graphics driver, a new version of PDZ Restored, or
-  if `PDZRestored.exe` is renamed. It is not stuck while the bar moves: please give it five minutes.
+- **The first start with path tracing takes about a minute on the PC it was made on, and can take several minutes
+  on a slower one.** Path tracing is made of 31 graphics programs. They come ready-made with PDZ Restored, but
+  your graphics driver must still turn each one into machine code for your card, and it does that the first time
+  it meets them. One box with a progress bar shows how far it is. The bar can stand still for a while. Later
+  starts take about 15 to 40 seconds. The long start comes once per graphics driver, and once after this update.
+  It also comes back if `PDZRestored.exe` is renamed.
 - **If it runs slowly: two more rows** on the same tab. Both apply the next time you start the game.
   - **DLSS**: Quality (the default), Balanced, Performance or Ultra Performance. The game traces a smaller picture
     and DLSS scales it up to your screen. Each step down is faster and softer. Try this first.
@@ -239,7 +241,7 @@ Path tracing (new in 2.0):
 - **NVIDIA RTX cards only.** AMD and Intel cards can't use path tracing in 2.0.
 - **It is demanding.** If it feels slow, choose DLSS Balanced or Performance on the Path tracing tab. The heaviest places are the Nightclub's dance floor, the Mansion and the first rooms of Trinity Escape.
 - **At 4K the heaviest places run slower with Frame generation off**, with some long frames. Not understood yet. DLSS Performance helps.
-- **The first start with it on takes about 3 minutes**, once per graphics driver and version.
+- **The first start with path tracing takes about a minute on the PC it was made on, and can take several minutes on a slower one.** The bar can stand still for a while. Once per graphics driver, and once after this update.
 - **It must be on when the game starts.** Delete and R3 switch it off and on again, but can't turn it on for the first time in a session that started without it.
 - **Not tried with path tracing:** split screen, the Steam Deck.
 - **Fine noise on some far or dim surfaces while the view turns**, most visible on the Bridge and by the River. It settles when the view is still.

@@ -23,6 +23,9 @@
 #include <thread>
 #include <vector>
 
+#include <windows.h>
+#include <psapi.h> // (Thu 31 Dec) the process's private bytes for the pdz_pt_start_memory lines
+
 #include <fmt/format.h>
 #include <fmt/xchar.h> // (Fri 18 Dec, item A) the loading bar's wide text
 #include <rex/cvar.h>
@@ -87,6 +90,26 @@ REXCVAR_DECLARE(bool, pdz_fx_log_Tue01Dec);
 REXCVAR_DEFINE_INT32(pdz_pt_start_threads_Mon21Dec, 0, "Render",
                      "How many threads make path tracing's pipelines behind the loading box. 0 = the rule: half the cores, at most 4 (11.4 s on a "
                      "second start where 8 took 14.5 s). 8 = as up to f64");
+REXCVAR_DEFINE_BOOL(pdz_pt_start_late_threads_Thu31Dec, true, "Render",
+                    "Path tracing's pipelines behind the loading box (Thu 31 Dec, the fast first start): once one pipeline has taken the graphics "
+                    "driver more than 8 s (a first start, or after a driver update), more threads join, up to half the cores and 8 in all "
+                    "(measured with a tool: the new programs four at a time 89 s, eight at a time 60 s). A later start never gets there and "
+                    "keeps its 4 (11.4 s where 8 took 14.5 s). Not with pdz_pt_start_threads_Mon21Dec set. The memory rule holds them as any other");
+REXCVAR_DEFINE_BOOL(pdz_pt_start_memory_Thu31Dec, true, "Render",
+                    "Path tracing's pipelines behind the loading box (Thu 31 Dec: a player's first start filled 31 of 32 GB): while "
+                    "others are being made, the next one is started only when the PC's free memory covers a reserve plus what it is "
+                    "expected to need; else a smaller one, or it waits for one to finish. With enough free memory nothing changes. "
+                    "Off = as up to 2.0.1 (never looks at the memory). The log's pdz_pt_start_memory lines are written either way");
+REXCVAR_DEFINE_BOOL(pdz_test_pt_start_exit_Thu31Dec, false, "Render",
+                    "(testing, Thu 31 Dec: measuring a first start) the game ends by itself when path tracing's pipelines are ready, "
+                    "before the menu (5 s after the last one, for the log's last memory line). Not for play");
+REXCVAR_DEFINE_BOOL(pdz_pt_start_twin_waits_Thu31Dec, true, "Render",
+                    "Path tracing's pipelines behind the loading box (Thu 31 Dec, measured: pass 23's second pipeline took 460 s beside "
+                    "its sister and 0.0 s after her): a pipeline that differs from one being made only in its target's format is not "
+                    "started until that one is finished; the worker takes the next other one. Off = as up to 2.0.1");
+REXCVAR_DEFINE_INT32(pdz_test_pt_start_free_gb_Thu31Dec, 0, "Render",
+                     "(testing, Thu 31 Dec: measuring a first start) the memory rule is told that only this many GB are free when the "
+                     "pipelines begin: the difference to the real free memory is hidden from it for the whole start. 0 = off. Not for play");
 REXCVAR_DEFINE_BOOL(pdz_pt_named_parts_keep_Sat19Dec, true, "Render",
                     "Full path tracing (Sat 19 Dec night, A1: the Nightclub entrance corridor's reflections change when turning): the level's named "
                     "parts inside a room (the corridor's black glass panels, windows set in a wall) stay in the traced scene while the game "
@@ -181,6 +204,10 @@ REXCVAR_DEFINE_BOOL(pdz_pt_animated_refit_Tue15Dec, true, "Render",
 REXCVAR_DEFINE_BOOL(pdz_pt_test_views_Fri18Dec, false, "Render",
                     "Full path tracing, testing (Fri 18 Dec): the programs with the testing views 8 and up of pdz_pt_full_view_Thu03Dec and the cost "
                     "bits in them (compiled at the start: a minute or more). Off = left out, so the driver has less to make at a first start");
+REXCVAR_DEFINE_BOOL(pdz_pt_start_unrolled_Thu31Dec, false, "Render",
+                    "Full path tracing, testing (Thu 31 Dec, the fast first start): the gun-pixel loops of the pass that hands Ray Reconstruction "
+                    "its picture unrolled again, as up to 2.0.2 (the programs are then compiled at the start and the driver needs minutes for them: "
+                    "only to compare the frame time with the loops)");
 REXCVAR_DEFINE_BOOL(pdz_pt_no_make_in_game_Fri18Dec, true, "Render",
                     "PDZ path tracing (Fri 18 Dec night): a path tracing pipeline that is missing during play is made in the background and Rare's own "
                     "picture is shown until it is there; the drawing thread never waits for the graphics driver");
@@ -1859,12 +1886,20 @@ bool PtCandidateFar(uint gi, uint prim, float2 bc, float t, float tmin)
     // (Fri 18 Dec, item C1, pdz_pt_cloth_self_Fri18Dec) swaying cloth: as a leaf, it does not black out itself at close range
     return !(t < 30.0) || (mats.Load(gi * 96 + 80) & 0x20000000u) == 0u;
   }
-  if (pt_hair_on && !pt_hair_near && t <= tmin && PtPerson(gi))
+  // (Thu 31 Dec, the fast first start: PtCandidate stands here ONCE instead of twice; it is asked in exactly the cases it was asked in
+  // before, and its answer goes where it went)
+  bool hair_asks = pt_hair_on && !pt_hair_near && t <= tmin && PtPerson(gi);
+  if (!hair_asks && !(t > tmin))
   {
-    pt_hair_near = PtCandidate(gi, prim, bc);
     return false;
   }
-  return t > tmin && PtCandidate(gi, prim, bc);
+  bool cand = PtCandidate(gi, prim, bc);
+  if (hair_asks)
+  {
+    pt_hair_near = cand;
+    return false;
+  }
+  return cand;
 }
 // (part 2, milestone C) a bounce ray's candidate: a glow card counts where its own picture is bright (the card's dark
 // surround is nothing)
@@ -2464,7 +2499,8 @@ float4 main(float4 pos : SV_Position) : SV_Target
     // (Fri 18 Dec, the owner 14:48) kPfCommon, with the testing views (8 and up) only when asked for: the players' programs leave them out
     const std::string &PfText()
     {
-      static const std::string s_text = std::string(REXCVAR_GET(pdz_pt_test_views_Fri18Dec) ? "#define PF_TEST true\n" : "") + kPfCommon;
+      static const std::string s_text = std::string(REXCVAR_GET(pdz_pt_test_views_Fri18Dec) ? "#define PF_TEST true\n" : "") +
+                                          std::string(REXCVAR_GET(pdz_pt_start_unrolled_Thu31Dec) ? "#define PF_GUN_LOOP [unroll]\n" : "") + kPfCommon;
       return s_text;
     }
 
@@ -4008,6 +4044,82 @@ float4 main(float4 pos : SV_Position) : SV_Target
       REXLOG_INFO("pdz_pt_full: NEE cache (RTX Remix's) update pass {}", g.nee_ok ? "ready" : "FAILED (the trace goes on without the cache)");
     }
   }
+  // (Thu 31 Dec, pdz_pt_start_memory_Thu31Dec) the first start filled a player's memory (30.8 of 31.8 GB, the disk at 100 %).
+  // The numbers the rule works with, in this one place. (Thu 31 Dec evening) set from two measured first starts (RTX 5090, 31.4 GB,
+  // MEASURE_FIRST_START.bat): one large program about 2 GB, four at once 7.4 GB on top of the game's 1.2 GB.
+  // By them, free memory at the begin -> at once: 17 GB four large (the threads' limit), 12 GB four, 8 GB two, 6 GB one large and
+  // one small, 4 GB one at a time.
+  namespace startmem
+  {
+    constexpr uint64_t kGB = 1ull << 30;
+    constexpr uint64_t kLargeProgramBytes = 512ull << 10; // a program of more DXIL than this is a large one: the six whose pipelines are 2 MB
+                                                          // and more (their DXIL is 0.86 to 2.27 MB; every other program is 0.24 MB or less)
+    constexpr uint64_t kNeedLarge = 5 * kGB / 2;          // what making a large one is expected to take (2.5 GB)
+    constexpr uint64_t kNeedSmall = kGB;                  // and any other
+    constexpr uint64_t kReserve = 2 * kGB;                // free memory that is never counted on
+    constexpr uint32_t kLookAgainMs = 250;                // a held worker looks again this often
+    constexpr uint32_t kSampleMs = 100;                   // the lowest free memory is looked for this often
+    struct Mem
+    {
+      uint64_t total, free, commit_free, commit_limit;
+    };
+    Mem Read()
+    {
+      MEMORYSTATUSEX m{};
+      m.dwLength = sizeof(m);
+      GlobalMemoryStatusEx(&m);
+      return {m.ullTotalPhys, m.ullAvailPhys, m.ullAvailPageFile, m.ullTotalPageFile};
+    }
+    // the process's private bytes (what it has committed), and its peak
+    uint64_t Private(uint64_t *peak = nullptr)
+    {
+      PROCESS_MEMORY_COUNTERS_EX c{};
+      c.cb = sizeof(c);
+      if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&c), sizeof(c)))
+      {
+        return 0;
+      }
+      if (peak)
+      {
+        *peak = c.PeakPagefileUsage;
+      }
+      return c.PrivateUsage;
+    }
+    uint64_t Need(size_t program_bytes) { return program_bytes > kLargeProgramBytes ? kNeedLarge : kNeedSmall; }
+    double Gb(uint64_t bytes) { return double(bytes) / double(kGB); }
+    std::string Card(ID3D12Device *device)
+    {
+      std::string out = "the graphics card could not be asked";
+      IDXGIFactory4 *factory = nullptr;
+      if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory)
+      {
+        IDXGIAdapter3 *adapter = nullptr;
+        if (SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) && adapter)
+        {
+          DXGI_ADAPTER_DESC1 desc{};
+          DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+          adapter->GetDesc1(&desc);
+          adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+          std::string name;
+          for (const wchar_t c : desc.Description)
+          {
+            if (!c)
+            {
+              break;
+            }
+            name.push_back(c < 128 ? char(c) : '?');
+          }
+          out = fmt::format("graphics card '{}' with {:.1f} GB of its own memory, of which this process may use {:.1f} GB and uses {:.2f} GB", name,
+                            Gb(desc.DedicatedVideoMemory), Gb(info.Budget), Gb(info.CurrentUsage));
+          adapter->Release();
+        }
+        factory->Release();
+      }
+      return out;
+    }
+    std::atomic<bool> g_held{false}; // the rule has held a pipeline back in this start (the loading box's line)
+  } // namespace startmem
+
   // (Wed 16 Dec, A1: pdz_pt_ready_first_Wed16Dec) with the device there: on a worker thread, wait for the programs, then make the
   // root signatures and every pipeline the main passes draw with (four at a time). pt::FullOn() says no until that is done, so
   // the render thread never meets a half-made pass; what it meets is the normal picture.
@@ -4018,6 +4130,13 @@ float4 main(float4 pos : SV_Position) : SV_Target
                         REXCVAR_GET(pdz_fx_cg90_Tue01Dec) || REXCVAR_GET(pdz_fx_sgi_Wed02Dec);
     if (s_started || !pt::ReadyFirstOn() || !ptcache::On() || !AtStart() || !pt::FullWanted() || others || !Supported(dev))
     {
+      if (!s_started && REXCVAR_GET(pdz_test_pt_start_exit_Thu31Dec)) // (Thu 31 Dec, measuring) nothing to wait for: say so and end
+      {
+        REXLOG_ERROR("pdz_pt_start_memory: pdz_test_pt_start_exit_Thu31Dec: path tracing's pipelines are not made at this start (path tracing "
+                     "off, or not on this graphics card): nothing to measure, the game ends here");
+        rex::FlushLogging();
+        TerminateProcess(GetCurrentProcess(), 4u);
+      }
       return;
     }
     s_started = true;
@@ -4133,7 +4252,6 @@ float4 main(float4 pos : SV_Position) : SV_Target
         });
         const uint32_t n = uint32_t(items.size());
         std::vector<ID3D12PipelineState *> out(n, nullptr);
-        std::atomic<uint32_t> next{0};
         std::vector<std::thread> pool;
         s_pso_total.store(n);
         // (behind the bar nothing else runs: half the cores, at most 4; beside the game: a quarter, at most 4, below normal)
@@ -4145,20 +4263,295 @@ float4 main(float4 pos : SV_Position) : SV_Target
         {
           threads = uint32_t(std::min(tt, 32));
         }
-        for (uint32_t t = 0; t < threads; ++t)
+        // (Thu 31 Dec, the fast first start: pdz_pt_start_late_threads_Thu31Dec) threads that take nothing until a pipeline has taken
+        // more than kLateAfterS: then the driver is building from nothing, every pipeline is a core's work of half a minute or more,
+        // and the cores are there. A start with the driver's cache warm (every start but the first) never sees one that slow
+        const double kLateAfterS = 8.0;
+        uint32_t late_threads = 0;
+        if (bar && REXCVAR_GET(pdz_pt_start_threads_Mon21Dec) <= 0 && REXCVAR_GET(pdz_pt_start_late_threads_Thu31Dec))
         {
-          pool.emplace_back([&, bar]() {
-            SetThreadPriority(GetCurrentThread(), bar ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
-            for (uint32_t i; (i = next.fetch_add(1)) < n;)
+          const uint32_t most = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+          late_threads = most > threads ? most - threads : 0;
+        }
+        bool slow_seen = false; // (under jobs_mutex, declared below)
+        // (Thu 31 Dec, pdz_pt_start_memory_Thu31Dec) a worker takes the next pipeline in the list (the largest first), as before,
+        // when nothing else is being made or the free memory covers it; else the first smaller one that is covered; else it
+        // waits and looks again. Nothing being made = it always takes the next: it cannot wait for ever. With the room for all,
+        // the order and the threads are those of 2.0.1. The numbers go into the log with the rule on or off.
+        const bool rule = REXCVAR_GET(pdz_pt_start_memory_Thu31Dec);
+        struct Job
+        {
+          uint8_t state = 0; // 0 waiting, 1 being made, 2 made
+          uint64_t need = 0, private_begin = 0, private_end = 0, lowest_free = ~0ull;
+          double begin_s = 0.0, end_s = 0.0;
+          bool waited_sister = false; // (pdz_pt_start_twin_waits_Thu31Dec) passed over while its sister was being made
+        };
+        std::vector<Job> jobs(n);
+        for (uint32_t i = 0; i < n; ++i)
+        {
+          jobs[i].need = startmem::Need((items[i].cache ? g.sh_ps[items[i].cache - 1] : g.ps[items[i].pass]).size());
+        }
+        // (Thu 31 Dec evening, pdz_pt_start_twin_waits_Thu31Dec) measured: pass 23's pipeline for its second target took 460 s made
+        // beside its sister (the same work twice, and the memory of one more large program) and 0.0 s made after her (the driver
+        // has it already). So one that differs from a pipeline being made only in its target's format is not taken until that one
+        // is finished: the worker takes the next other one, or waits for the sister when nothing else is left. With one thread
+        // nothing is being made when a worker looks, so the order is as it was.
+        const bool twins = REXCVAR_GET(pdz_pt_start_twin_waits_Thu31Dec);
+        // (testing, pdz_test_pt_start_free_gb_Thu31Dec) free memory the rule is not shown: fixed here, for the whole start
+        uint64_t hidden = 0;
+        if (const int32_t gb = REXCVAR_GET(pdz_test_pt_start_free_gb_Thu31Dec); gb > 0)
+        {
+          const startmem::Mem m = startmem::Read();
+          const uint64_t f = std::min(m.free, m.commit_free), told = uint64_t(gb) * startmem::kGB;
+          hidden = f > told ? f - told : 0;
+          REXLOG_INFO("pdz_pt_start_memory: pdz_test_pt_start_free_gb_Thu31Dec={}: the memory rule is told that {:.1f} GB are free at the "
+                      "begin (really {:.1f} GB: {:.1f} GB are hidden from it for this whole start)",
+                      gb, startmem::Gb(f - hidden), startmem::Gb(f), startmem::Gb(hidden));
+        }
+        std::mutex jobs_mutex;
+        uint32_t making = 0, most_at_once = 0, holds = 0; // (under jobs_mutex)
+        double held_s = 0.0;
+        std::atomic<uint64_t> lowest_free{~0ull};
+        std::atomic<bool> sampling{true};
+        const double pool_t0 = since();
+        {
+          const startmem::Mem m = startmem::Read();
+          uint64_t peak = 0;
+          const uint64_t priv = startmem::Private(&peak);
+          REXLOG_INFO("pdz_pt_start_memory: before path tracing's {} pipelines ({} threads and {} more if a pipeline takes over 8 s, the memory rule {}, a twin waits for her sister: {}): "
+                      "this PC has {:.1f} GB of memory, "
+                      "{:.1f} GB free; Windows can still hand out {:.1f} GB of {:.1f} GB (memory plus a page file of about {:.1f} GB); this "
+                      "process holds {:.2f} GB (peak {:.2f}); {}",
+                      n, threads, late_threads, rule ? "ON" : "off", twins ? "ON" : "off", startmem::Gb(m.total), startmem::Gb(m.free), startmem::Gb(m.commit_free),
+                      startmem::Gb(m.commit_limit), startmem::Gb(m.commit_limit > m.total ? m.commit_limit - m.total : 0), startmem::Gb(priv),
+                      startmem::Gb(peak), startmem::Card(dev.device()));
+        }
+        std::thread sampler([&]() {
+          while (sampling.load())
+          {
+            const uint64_t f = startmem::Read().free;
+            if (f < lowest_free.load())
             {
-              out[i] = PsoMake(dev.device(), items[i].pass, items[i].format, items[i].mask, items[i].cache);
+              lowest_free.store(f);
+            }
+            {
+              std::lock_guard<std::mutex> lock(jobs_mutex);
+              for (Job &j : jobs)
+              {
+                if (j.state == 1 && f < j.lowest_free)
+                {
+                  j.lowest_free = f;
+                }
+              }
+            }
+            Sleep(startmem::kSampleMs);
+          }
+        });
+        for (uint32_t t = 0; t < threads + late_threads; ++t)
+        {
+          const bool is_late = t >= threads;
+          pool.emplace_back([&, bar, is_late]() {
+            SetThreadPriority(GetCurrentThread(), bar ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
+            bool held = false;
+            double held_t0 = 0.0;
+            for (;;)
+            {
+              int32_t pick = -1;
+              bool left = false, twin_only = false, late_sleeps = false;
+              {
+                std::lock_guard<std::mutex> lock(jobs_mutex);
+                if (is_late && !slow_seen)
+                {
+                  const double now_s = since() - pool_t0;
+                  for (const Job &j : jobs)
+                  {
+                    if ((j.state == 1 && now_s - j.begin_s > kLateAfterS) || (j.state == 2 && j.end_s - j.begin_s > kLateAfterS))
+                    {
+                      slow_seen = true;
+                    }
+                  }
+                  if (slow_seen)
+                  {
+                    REXLOG_INFO("pdz_pt_start_memory: at {:.1f} s a pipeline has taken the graphics driver more than {:.0f} s (a first start): {} more "
+                                "threads join the {}",
+                                now_s, kLateAfterS, late_threads, threads);
+                  }
+                }
+                late_sleeps = is_late && !slow_seen;
+                // a waiting one's sister is being made: the same program, the same everything, another target format
+                const auto sister_being_made = [&](uint32_t i) {
+                  if (!twins)
+                  {
+                    return false;
+                  }
+                  for (uint32_t k = 0; k < n; ++k)
+                  {
+                    if (k != i && jobs[k].state == 1 && items[k].pass == items[i].pass && items[k].cache == items[i].cache &&
+                        items[k].mask == items[i].mask)
+                    {
+                      return true;
+                    }
+                  }
+                  return false;
+                };
+                std::vector<uint8_t> twin(n, 0);
+                int32_t first = -1; // the first waiting one whose sister is not being made
+                for (uint32_t i = 0; i < n; ++i)
+                {
+                  if (jobs[i].state != 0)
+                  {
+                    continue;
+                  }
+                  left = true;
+                  if (sister_being_made(i))
+                  {
+                    twin[i] = 1;
+                    jobs[i].waited_sister = true;
+                  }
+                  else if (first < 0)
+                  {
+                    first = int32_t(i);
+                  }
+                }
+                twin_only = left && first < 0; // only twins of ones being made are left: they wait for their sisters
+                if (twin_only || late_sleeps)
+                {
+                }
+                else if (left && (!rule || making == 0))
+                {
+                  pick = first;
+                }
+                else if (left)
+                {
+                  // what the ones being made will still take: their expected need less what the process has grown by since
+                  // each began (shared between those being made now). Free memory right after a start looks better than it is.
+                  const startmem::Mem m = startmem::Read();
+                  const uint64_t priv = startmem::Private();
+                  uint64_t owed = 0;
+                  for (const Job &j : jobs)
+                  {
+                    if (j.state == 1)
+                    {
+                      const uint64_t grown = (priv > j.private_begin ? priv - j.private_begin : 0) / making;
+                      owed += j.need > grown ? j.need - grown : 0;
+                    }
+                  }
+                  const uint64_t free_seen = std::min(m.free, m.commit_free);
+                  const uint64_t free_now = free_seen > hidden ? free_seen - hidden : 0;
+                  const uint64_t room = free_now > owed + startmem::kReserve ? free_now - owed - startmem::kReserve : 0;
+                  for (uint32_t i = uint32_t(first); i < n && pick < 0; ++i)
+                  {
+                    pick = jobs[i].state == 0 && !twin[i] && jobs[i].need <= room ? int32_t(i) : -1;
+                  }
+                  if (pick < 0 && !held && !is_late) // (a late thread the rule has no room for is not a pipeline held back: the 4 go on)
+                  {
+                    ++holds;
+                    if (holds <= 6)
+                    {
+                      REXLOG_INFO("pdz_pt_start_memory: held back at {:.1f} s: {} being made, {:.1f} GB free ({:.1f} GB Windows can still hand "
+                                  "out{}), {:.1f} GB still expected for those being made, reserve {:.0f} GB: the next one (pass {}, expected "
+                                  "{:.1f} GB) waits",
+                                  since() - pool_t0, making, startmem::Gb(m.free), startmem::Gb(m.commit_free),
+                                  hidden ? fmt::format("; the rule is shown {:.1f} GB", startmem::Gb(free_now)) : std::string(),
+                                  startmem::Gb(owed), startmem::Gb(startmem::kReserve), items[first].pass, startmem::Gb(jobs[first].need));
+                    }
+                  }
+                }
+                if (pick >= 0)
+                {
+                  Job &j = jobs[pick];
+                  j.state = 1;
+                  j.private_begin = startmem::Private();
+                  j.lowest_free = startmem::Read().free;
+                  j.begin_s = since() - pool_t0;
+                  most_at_once = std::max(most_at_once, ++making);
+                  if (held)
+                  {
+                    held_s += since() - held_t0;
+                  }
+                }
+              }
+              if (!left)
+              {
+                break;
+              }
+              if (pick < 0)
+              {
+                if (!held && !twin_only && !is_late) // (waiting for a sister is not the memory rule: no word about the memory in the box)
+                {
+                  held = true;
+                  held_t0 = since();
+                  startmem::g_held.store(true);
+                }
+                Sleep(startmem::kLookAgainMs);
+                continue;
+              }
+              held = false;
+              out[pick] = PsoMake(dev.device(), items[pick].pass, items[pick].format, items[pick].mask, items[pick].cache);
+              {
+                std::lock_guard<std::mutex> lock(jobs_mutex);
+                Job &j = jobs[pick];
+                j.state = 2;
+                j.private_end = startmem::Private();
+                j.end_s = since() - pool_t0;
+                --making;
+              }
               s_pso_done.fetch_add(1);
+            }
+            if (held) // (the list ran empty while this worker was held)
+            {
+              std::lock_guard<std::mutex> lock(jobs_mutex);
+              held_s += since() - held_t0;
             }
           });
         }
         for (std::thread &t : pool)
         {
           t.join();
+        }
+        sampling.store(false);
+        sampler.join();
+        {
+          for (uint32_t i = 0; i < n; ++i)
+          {
+            const Job &j = jobs[i];
+            REXLOG_INFO("pdz_pt_start_memory: pipeline {} of {}: pass {} (target {}, light cache program {}), {} KB of program, {}: made from "
+                        "{:.1f} s to {:.1f} s; this process held {:.2f} GB at its begin and {:.2f} GB at its end; lowest free memory "
+                        "meanwhile {:.1f} GB{}",
+                        i + 1, n, items[i].pass, uint32_t(items[i].format), items[i].cache,
+                        (items[i].cache ? g.sh_ps[items[i].cache - 1] : g.ps[items[i].pass]).size() / 1024,
+                        j.need == startmem::kNeedLarge ? "a LARGE one" : "a small one", j.begin_s, j.end_s, startmem::Gb(j.private_begin),
+                        startmem::Gb(j.private_end), startmem::Gb(j.lowest_free),
+                        j.waited_sister ? "; it waited for its sister (the same program, another target)" : "");
+          }
+          const startmem::Mem m = startmem::Read();
+          uint64_t peak = 0;
+          const uint64_t priv = startmem::Private(&peak);
+          REXLOG_INFO("pdz_pt_start_memory: all {} made in {:.1f} s, at most {} at once; this process holds {:.2f} GB now, its peak was {:.2f} GB; "
+                      "lowest free memory {:.1f} GB (now {:.1f} GB of {:.1f} GB); the memory rule ({}) held a pipeline back {} times, {:.1f} s "
+                      "of waiting in all (expected: {:.1f} GB for a large one, {:.1f} GB for another, reserve {:.0f} GB)",
+                      n, since() - pool_t0, most_at_once, startmem::Gb(priv), startmem::Gb(peak), startmem::Gb(lowest_free.load()),
+                      startmem::Gb(m.free), startmem::Gb(m.total), rule ? "ON" : "off", holds, held_s, startmem::Gb(startmem::kNeedLarge),
+                      startmem::Gb(startmem::kNeedSmall), startmem::Gb(startmem::kReserve));
+          // does the driver give the memory back: the same 5 s later. In play on a thread of its own (the start does not wait;
+          // Rare's pipelines' warm-up has begun by then); measuring (pdz_test_pt_start_exit_Thu31Dec): here, then the game ends.
+          const auto later = [priv]() {
+            Sleep(5000);
+            const startmem::Mem m5 = startmem::Read();
+            REXLOG_INFO("pdz_pt_start_memory: 5 s after the last pipeline: this process holds {:.2f} GB (was {:.2f} GB), {:.1f} GB of memory free{}",
+                        startmem::Gb(startmem::Private()), startmem::Gb(priv), startmem::Gb(m5.free),
+                        REXCVAR_GET(pdz_test_pt_start_exit_Thu31Dec) ? "" : " (the game's own pipelines are being made by now)");
+          };
+          if (REXCVAR_GET(pdz_test_pt_start_exit_Thu31Dec))
+          {
+            later();
+            REXLOG_INFO("pdz_pt_start_memory: pdz_test_pt_start_exit_Thu31Dec: path tracing's pipelines are ready ({:.1f} s after the renderer "
+                        "started): the measuring start ends here, before the menu",
+                        since());
+            rex::FlushLogging();
+            TerminateProcess(GetCurrentProcess(), 0u);
+          }
+          std::thread(later).detach();
         }
         for (uint32_t i = 0; i < n; ++i)
         {
@@ -4172,6 +4565,13 @@ float4 main(float4 pos : SV_Position) : SV_Target
       REXLOG_INFO("pdz_pt_ready: path tracing is ready {:.1f} s after the renderer started (programs {:.1f} s{}, {} pipelines {:.1f} s): {}",
                   since(), programs_s, ended ? "" : ", GAVE UP WAITING: the first frame makes the rest", made, since() - programs_s,
                   bar ? "the start waited for it behind the loading bar (pdz_pt_start_bar_Fri18Dec)" : "the normal picture until now, no wait at the level");
+      if (REXCVAR_GET(pdz_test_pt_start_exit_Thu31Dec)) // (Thu 31 Dec, measuring) only reached when the pipelines were NOT made
+      {
+        REXLOG_ERROR("pdz_pt_start_memory: pdz_test_pt_start_exit_Thu31Dec: the pipelines were not made (the programs were not there): nothing "
+                     "measured, the game ends here");
+        rex::FlushLogging();
+        TerminateProcess(GetCurrentProcess(), 5u);
+      }
       if (bar) // (Fri 18 Dec, item A) and the warm-ups: Rare's programs' pipelines and our patched copies'
       {
         uint32_t wd = 0, wt = 0;
@@ -4214,7 +4614,9 @@ float4 main(float4 pos : SV_Position) : SV_Target
               s.line1 = fmt::format(L"Getting path tracing ready for your graphics card: {} of {}", pd, pn);
               s.progress = 0.5 + 0.5 * double(pd) / double(pn);
             }
-            s.line2 = L"After an update or a new graphics driver this can take a few minutes.";
+            // (Thu 31 Dec, pdz_pt_start_memory_Thu31Dec) once the memory rule has held a pipeline back, the line says why it takes longer
+            s.line2 = startmem::g_held.load() ? L"Your PC is low on free memory, so this will take longer than usual."
+                                              : L"After an update or a new graphics driver this can take a few minutes.";
           }
           Sleep(50);
         }
