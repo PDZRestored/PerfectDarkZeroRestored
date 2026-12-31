@@ -38,7 +38,6 @@
 
 #include "ally_talk_Sun29Nov.h"
 #include "taunt_exchange_Sun29Nov.h"
-#include "squad_orders_Sun29Nov.h"
 #include "guest_readable_Sat21Nov.h"
 
 REXCVAR_DEFINE_BOOL(pdz_restore_maihem_outpost_Sun29Nov, true, "Gameplay",
@@ -182,5 +181,4 @@ REX_HOOK_RAW(sub_82374378)
   __imp__sub_82374378(ctx, base);
   pdz::maihem::TestSay(ctx, base);
   pdz::tauntx::Tick(ctx, base);
-  pdz::squad::LevelTick(ctx, base, pdz::squad::kOutpost); // Sun 29 Nov night: squad orders (squad_orders_Sun29Nov.cpp)
 }

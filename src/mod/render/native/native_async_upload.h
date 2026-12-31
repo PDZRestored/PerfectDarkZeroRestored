@@ -71,5 +71,7 @@ namespace pdz::native::asyncup
   // Frame end (record thread): recycles finished lists / buffers, releases deferred resources.
   void Tick();
   uint32_t WorkerCount();
+  // (Wed 9 Dec, safe exit) the copy queue, or null
+  ID3D12CommandQueue *Queue();
   uint64_t PendingJobs();
 } // namespace pdz::native::asyncup

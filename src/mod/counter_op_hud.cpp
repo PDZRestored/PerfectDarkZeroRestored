@@ -106,6 +106,11 @@ namespace
 // +0x1A28, HUD 823B1BE0(character, text, kind), character +0x1A30 = prop, +0x1A28 = priority, +0x1A2C = action.
 // Returns 1 when offered. Every gadget caller raises the gadget / sets its action bit ONLY on a 1 (82545ED0,
 // 8258AC90, 8256264C, 825626EC), so returning 0 removes both the prompt and the action.
+namespace pdz::hifps
+{
+  bool FrameLogOn(); // hifps_movement_Mon14Dec.cpp (Tue 15 Dec, log only)
+  void NotePrompt(uint32_t lr, uint32_t kind, uint32_t text, uint32_t offered);
+} // namespace pdz::hifps
 REX_HOOK_RAW(sub_825AAB48)
 {
   const uint32_t who = ctx.r3.u32, prop = ctx.r4.u32, kind = ctx.r5.u32, lr = uint32_t(ctx.lr);
@@ -167,7 +172,12 @@ REX_HOOK_RAW(sub_825AAB48)
       return;
     }
   }
+  const uint32_t text_id = ctx.r6.u32;
   __imp__sub_825AAB48(ctx, base);
+  if (pdz::hifps::FrameLogOn()) // (Tue 15 Dec, log only: pdz_hifps_frame_log_Tue15Dec)
+  {
+    pdz::hifps::NotePrompt(lr, kind, text_id, ctx.r3.u32 & 0xFF);
+  }
 }
 
 // sub_8226D140(map, &position, colour index, shape): the radar's blip list (map +0, 12 bytes x 128; +0x600 colour;

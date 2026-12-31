@@ -101,6 +101,7 @@ REX_EXTERN(sub_82413FD8);        // an asset by name with a fallback: (name, fal
 // level_memory.cpp: the heaps at this point of a level's life (a log line with pdz_level_memory_log); reset_after
 // starts a new "fullest since" period.
 void PdzLevelMemoryMark(const uint8_t *base, const char *what, bool reset_after);
+void PdzPtLevelLoad(); // transparency_water.cpp (Fri 18 Dec night, item B)
 namespace pdz::native
 {
   void OnGuestMemoryChange(const char *why); // native_textures.cpp (pdz_native_texture_guarded_read)
@@ -676,6 +677,7 @@ REX_HOOK_RAW(sub_822788D8)
               Ptr(mgr) ? Load32(base, mgr + 0x20) : 0, held.empty() ? "none" : held);
   PdzLevelMemoryMark(base, "level load job starts (822788D8)", true);
   pdz::native::OnGuestMemoryChange("level load job starts");
+  PdzPtLevelLoad(); // (transparency_water.cpp) the traced scene belongs to this load
   __imp__sub_822788D8(ctx, base);
   PdzLevelMemoryMark(base, "level load job ended (822788D8)", false);
   const uint32_t owner = Load32(base, kGame + 0x1C);
@@ -700,8 +702,10 @@ REXCVAR_DEFINE_BOOL(pdz_counterop_release_hands, true, "Gameplay",
                     "= rounds 2-5: they stayed registered after their memory was freed (a second Counter-Op game in "
                     "one session could end in the disc-error screen or a crash)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+void PdzPtAddedLanternsLevelUnload(PPCContext &ctx, uint8_t *base); // pt_objects_Thu03Dec.cpp (Wed 23 Dec, FIXES item 6)
 REX_HOOK_RAW(sub_821F4B10)
 {
+  PdzPtAddedLanternsLevelUnload(ctx, base); // (look-only lantern instances of path tracing: released before the level's memory goes)
   std::set<std::string> ours;
   {
     std::lock_guard<std::mutex> lock(g_mutex);

@@ -5,7 +5,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include <rex/cvar.h>
 #include <rex/hook.h>
@@ -21,7 +23,15 @@ REXCVAR_DEFINE_INT32(pdz_test_board_hovercraft_Mon30Nov, 0, "Testing",
                      "calls) is called for her. Logged")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+// (Fri 25 Dec, the causes job, item 3: the River's rocks seen from the moving hovercraft) TESTING, off by default
+REXCVAR_DEFINE_STRING(pdz_test_craft_to_Fri25Dec, "", "Testing",
+                      "TESTING TOOL (Fri 25 Dec): \"x y z\" (cm): each new value while player 1 sits in a hovercraft: her craft "
+                      "is moved there by Rare's own object move (82518768, as a level script places a prop). Logged. Counter-Op's "
+                      "pdz_counterop_test_river_agent_craft_to does the same there")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REX_EXTERN(sub_825AD148); // move a character (character, &position, 0)
+REX_EXTERN(sub_82518768); // an object's position (object, &position): what River's Setup uses to place a prop
 REX_EXTERN(sub_825D2E90); // a vehicle prop's Use (prop, user)
 REX_EXTERN(__imp__sub_8266A8E8); // Rare's mount (controller, character, seat, flag), past counter_op_vehicles.cpp's gate
 
@@ -89,6 +99,45 @@ namespace pdz::testboard
           __imp__sub_8266A8E8(f2.ctx, base);
           REXLOG_INFO("pdz_test: board: Rare's mount 8266A8E8 (controller {:08X}, seat 0): {}; her parent object now {:08X}", ctrl,
                       (f2.ctx.r3.u32 & 0xFF) ? "accepted" : "refused", L32(base, jo + 0x5C));
+        }
+      }
+    }
+    // (Fri 25 Dec, pdz_test_craft_to_Fri25Dec, testing) the craft player 1 sits in, placed somewhere
+    {
+      static std::string s_to_was;
+      const std::string to = REXCVAR_GET(pdz_test_craft_to_Fri25Dec);
+      if (to != s_to_was)
+      {
+        s_to_was = to;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        const uint32_t jo1 = L32(base, kPlayerOne);
+        const uint32_t craft = Ok(base, jo1, 0x100) ? L32(base, jo1 + 0x5C) : 0;
+        static uint32_t s_scratch = 0;
+        if (!s_scratch)
+        {
+          s_scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(16);
+        }
+        if (std::sscanf(to.c_str(), "%f %f %f", &x, &y, &z) == 3 && s_scratch && Ok(base, craft, kPropController + 4) &&
+            L32(base, craft) == kVehicleVtable)
+        {
+          const float was[3] = {LF(base, craft + kPosition), LF(base, craft + kPosition + 4), LF(base, craft + kPosition + 8)};
+          SF(base, s_scratch, x);
+          SF(base, s_scratch + 4, y);
+          SF(base, s_scratch + 8, z);
+          rex::CallFrame frame(ctx);
+          frame.ctx.r3.u64 = craft;
+          frame.ctx.r4.u64 = s_scratch;
+          sub_82518768(frame.ctx, base);
+          REXLOG_INFO("pdz_test: craft to: player 1's hovercraft {:08X} moved (Rare's 82518768) from ({:.0f} {:.0f} {:.0f}) to ({:.0f} "
+                      "{:.0f} {:.0f}); it is now at ({:.0f} {:.0f} {:.0f})",
+                      craft, was[0], was[1], was[2], x, y, z, LF(base, craft + kPosition), LF(base, craft + kPosition + 4),
+                      LF(base, craft + kPosition + 8));
+        }
+        else if (!to.empty())
+        {
+          REXLOG_INFO("pdz_test: craft to '{}': player 1 is not in a hovercraft (parent object {:08X}), or the value is not x y z: "
+                      "nothing done",
+                      to, craft);
         }
       }
     }

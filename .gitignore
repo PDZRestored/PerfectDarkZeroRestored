@@ -26,3 +26,14 @@ MyMusic/
 
 # Recompiled launch-exe code made by tools/lift_music.py from your own launch build: never commit it
 src/music/music_lifted.inc
+
+# Never commit: NVIDIA's files, anything compiled, the path tracing programs and the level tables made from your own game
+*.dll
+*.lib
+*.pdb
+*.dxil
+pt_programs/
+pdz_offline/
+/pt_data/
+# Path tracing tables made from the game (never public; the release zip holds the clean ones)
+/data/pt_data/

@@ -25,6 +25,7 @@
 #include <rex/ui/frame_pacing.h>
 #include <rex/graphics/null_gpu.h>
 #include <atomic>
+#include "native/native_streamline_Sat05Dec.h"
 #include "../hook_profile.h" // pdz_hook_profile (must follow <rex/hook.h>)
 
 #include "game_pace.h"
@@ -217,6 +218,56 @@ namespace
   }
 } // namespace
 
+// (Sat 19 Dec, round 6) Rare's mode (path tracing off), in a level: one line a second with the longest frame in it, from the game's own
+// clock reads (one a frame). Log only.
+REXCVAR_DEFINE_BOOL(pdz_rare_pace_log_Sat19Dec, true, "Debug",
+                    "Log only: in Rare's mode (path tracing off) one line a second in a level: how many frames, the mean and the longest, "
+                    "and how many took over 1.5 times the mean")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace pdz::native::pt
+{
+  bool FullOn();
+}
+static void RarePace(const uint8_t *base)
+{
+  static int64_t s_last = 0, s_from = 0;
+  static float s_ms[512];
+  static uint32_t s_n = 0;
+  const int64_t now = g_clock_ns.load(std::memory_order_relaxed), was = s_last;
+  s_last = now;
+  const uint32_t so = Load32(base, kClock + 0);
+  const bool level = so >= 0x10000u && so < 0xF0000000u && Load32(base, so + 8) == 21;
+  if (!level || pdz::native::pt::FullOn() || !REXCVAR_GET(pdz_rare_pace_log_Sat19Dec) || !was || now - was > 2'000'000'000ll)
+  {
+    s_n = 0;
+    s_from = now;
+    return;
+  }
+  if (s_n < 512)
+  {
+    s_ms[s_n++] = float(double(now - was) * 1e-6);
+  }
+  if (now - s_from < 1'000'000'000ll || s_n == 0)
+  {
+    return;
+  }
+  float sum = 0.0f, most = 0.0f;
+  for (uint32_t i = 0; i < s_n; ++i)
+  {
+    sum += s_ms[i];
+    most = std::max(most, s_ms[i]);
+  }
+  const float mean = sum / float(s_n);
+  uint32_t late = 0;
+  for (uint32_t i = 0; i < s_n; ++i)
+  {
+    late += s_ms[i] > 1.5f * mean ? 1u : 0u;
+  }
+  REXLOG_INFO("pdz_rare_pace: Rare's mode, 1 s: {} frames, mean {:.2f} ms, longest {:.2f} ms, {} over 1.5x the mean", s_n, mean, most, late);
+  s_n = 0;
+  s_from = now;
+}
+
 REX_HOOK_RAW(sub_82140500)
 {
   TestFrameFloor();
@@ -343,6 +394,7 @@ REX_HOOK_RAW(sub_82140500)
       }
     }
   }
+  pdz::native::streamline::FrameStart(); // (Sat 5 Dec) Reflex's wait, before the game reads its clock
   __imp__sub_82140500(ctx, base);
   // Sat 28 Nov: pdz_fixed_even_steps_Sat28Nov (fixed pacing: the step = the refreshes the frame is shown), before
   // anything below reads the step
@@ -350,6 +402,8 @@ REX_HOOK_RAW(sub_82140500)
   pdz::fixedsteps::FreezeStep(ctx, base);
   g_clock_prev_ns.store(g_clock_ns.load(std::memory_order_relaxed), std::memory_order_relaxed);
   g_clock_ns.store(NowNs(), std::memory_order_relaxed);
+  pdz::native::streamline::FrameClock(g_clock_ns.load(std::memory_order_relaxed));
+  RarePace(base);
   rex::graphics::null_gpu::SetPresentOnFrameClock(REXCVAR_GET(pdz_vrr_even_steps_Fri27Nov));
   rex::graphics::null_gpu::SetPresentThread(REXCVAR_GET(pdz_vrr_present_thread_Fri27Nov));
   if (!REXCVAR_GET(pdz_step_log_Fri27Nov) || !rex::ui::frame_pacing::Enabled())
@@ -424,6 +478,7 @@ namespace pdz::steps
     g_clock_pushed_ns = clock;
     g_clock_ring[w & 15].store(clock, std::memory_order_relaxed);
     g_ring_w.store(w + 1, std::memory_order_release);
+    pdz::native::streamline::GameDone(clock);
   }
   // The native Swap (native_present.cpp OnSwap, before the frame is handed to the presenter): its clock read.
   void PopFrameClock()

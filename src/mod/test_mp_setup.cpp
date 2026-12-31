@@ -89,6 +89,7 @@
 #include "hook_profile.h" // pdz_hook_profile (must follow <rex/hook.h>)
 #include "guest_readable_Sat21Nov.h" // pdz::guestmem::Ok (Mon 23 Nov night: the test kill tool)
 #include "render/test_harness.h" // pdz::test::LogMpSnapshotSummary
+#include "motion_test_Mon14Dec.h" // (Mon 14 Dec) pdz_test_motion_Mon14Dec
 
 REX_EXTERN(__imp__sub_823B8340); // option getter (id) -> value
 REX_EXTERN(sub_823B8AD8);        // option setter (id, value): the hooked one (cut_scenarios.cpp)
@@ -105,6 +106,7 @@ REX_EXTERN(__imp__sub_825AD3B0);
 REX_EXTERN(sub_825AD148); // move a character (character, &position, 0): pdz_test_warp
 REX_EXTERN(sub_825AD3B0); // a human's look angles (character, f1 pitch, f2 yaw; radians): pdz_test_warp
 REX_EXTERN(sub_824FE9D0); // Rare's "out of cover" (player, r4 = at once): pdz_test_warp (Mon 30 Nov)
+REX_EXTERN(sub_82590E30); // Rare's turret emergency evacuation (turret): the gunner is off at once (pdz_test_warp, Thu 10 Dec)
 REX_EXTERN(sub_825AAAD0); // the context action callback (player, target): target == player = take the cover on offer
 
 namespace
@@ -590,6 +592,12 @@ void PdzTestCompleteMissionTick(uint8_t *base)
 // 0), what the spawn and the scripts use) and the look goes through sub_825AD3B0 (a human's pitch / yaw, radians); the
 // line 'pdz_test: warp ...' gives the position and the view angles (+0x1670 yaw, +0x1674 pitch) read back afterwards.
 // Given on the command line it waits for the first level's player (character type 2).
+REXCVAR_DEFINE_STRING(pdz_test_view_line_Fri25Dec, "", "Testing",
+                      "TESTING TOOL (Fri 25 Dec): \"x0 y0 z0 x1 y1 z1 seconds [yaw pitch]\": player 1 is carried along the line "
+                      "from the first point to the second in that many seconds (moved every game frame with the warp's own "
+                      "calls, her look held at yaw / pitch if given), once each time the value changes. For filming one and "
+                      "the same camera move in both pictures. Empty = off")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(pdz_test_warp, "", "Testing",
                       "TESTING TOOL: \"x y z yaw pitch\" (an F12 mark's position and look): player 1 is moved there "
                       "and turned to that look once each time the value changes (input scripts: 'cvar <t> "
@@ -711,6 +719,7 @@ namespace
     in >> dist >> part >> which;
     // (an NPC's position is at his feet: log b1 before, Nightclub)
     const float above = part == "head" ? 160.0f : part == "chest" ? 115.0f : part == "legs" ? 45.0f : float(std::atof(part.c_str()));
+    const bool bot = which.rfind("bot", 0) == 0; // (Thu 17 Dec) bot1, bot2 ...: the nearest other player
     const bool corpse = which.rfind("corpse", 0) == 0; // (corpse1, armour2 ...: a tag after the word makes the value new)
     const float aim_above = corpse ? 15.0f : above; // a corpse lies on the floor: just above its position
     const float jx = LoadFloat(base, jo + kCharacterPosition), jy = LoadFloat(base, jo + kCharacterPosition + 4),
@@ -723,9 +732,10 @@ namespace
     for (int i = 0; node != end && ok(node, 16) && i < 16384; ++i, node = Load32(base, node + 12))
     {
       const uint32_t o = Load32(base, node + 4);
-      if (!ok(o, kHidden + 4) || o == jo || Load32(base, o + kCharacterType) != (corpse ? 43u : 33u) || (Load32(base, o + kHidden) & 0x10))
+      const uint32_t kind = ok(o, kHidden + 4) ? Load32(base, o + kCharacterType) : 0u; // (2 = a player: a multiplayer bot; its health is not read)
+      if (o == jo || (kind != (corpse ? 43u : 33u) && !(bot && kind == 2u)) || (kind != 2u && (Load32(base, o + kHidden) & 0x10)))
         continue;
-      if (!corpse && !(LoadFloat(base, o + kHealth) > 0.0f))
+      if (!corpse && kind != 2u && !(LoadFloat(base, o + kHealth) > 0.0f))
         continue;
       if (which.rfind("armour", 0) == 0) // only an NPC wearing armour pieces (children of type 0x19 with +0x3C8 set)
       {
@@ -742,6 +752,24 @@ namespace
       if (d2 < best_d2)
         best_d2 = d2, best = o;
     }
+    // (Thu 17 Dec) "bot1": the nearest multiplayer bot (the participants' list; the world's list does not hold players), and player 1
+    // is put in front of its face (its own yaw)
+    float face_x = 0.0f, face_z = 0.0f;
+    for (uint32_t p = bot ? Load32(base, kParticipantList) : 0, i = 0; IsGuestPointer(p) && i < 130; p = Load32(base, p + 4), ++i)
+    {
+      const uint32_t c = Load32(base, p + kParticipantCharacter);
+      if (!ok(c, 0x1680) || c == jo || Load32(base, c) != kBotVtable)
+        continue;
+      const float dx = LoadFloat(base, c + kCharacterPosition) - jx, dy = LoadFloat(base, c + kCharacterPosition + 4) - jy,
+                  dz = LoadFloat(base, c + kCharacterPosition + 8) - jz;
+      const float d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < best_d2)
+      {
+        best_d2 = d2, best = c;
+        const float yr = LoadFloat(base, c + 0x1670) * 3.14159265f / 180.0f;
+        face_x = std::sin(yr), face_z = std::cos(yr);
+      }
+    }
     if (!best)
     {
       REXLOG_WARN("pdz_test: aim at '{}': no {} found", value, corpse ? "corpse" : "living NPC");
@@ -751,13 +779,15 @@ namespace
                 gz = LoadFloat(base, best + kCharacterPosition + 8);
     float hx = jx - gx, hz = jz - gz;
     const float hl = std::sqrt(hx * hx + hz * hz);
-    if (hl < 1.0f)
+    if (face_x != 0.0f || face_z != 0.0f)
+      hx = face_x, hz = face_z;
+    else if (hl < 1.0f)
       hx = 0.0f, hz = 1.0f;
     else
       hx /= hl, hz /= hl;
     // her eye above her position now (the rendered view's eye)
     const uint32_t view = ok(kViews, 4) ? Load32(base, kViews) : 0;
-    const float eye_off = ok(view, 960) ? LoadFloat(base, view + 952) - jy : 60.0f;
+    const float eye_off = face_x != 0.0f || face_z != 0.0f ? 48.0f : ok(view, 960) ? LoadFloat(base, view + 952) - jy : 60.0f;
     static uint32_t scratch = 0;
     if (!scratch)
       scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(16);
@@ -813,6 +843,11 @@ namespace
 REXCVAR_DEFINE_BOOL(pdz_test_warp_leave_cover_Mon30Nov, true, "Testing",
                     "TESTING TOOL: pdz_test_warp takes player 1 out of cover first (Rare's own routine). In cover the "
                     "game puts her back at her cover spot every frame, which undid the warp. Off = the warp as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_warp_leave_turret_Thu10Dec, true, "Testing",
+                    "TESTING TOOL (Thu 10 Dec): pdz_test_warp takes player 1 off a mounted gun first (Rare's own "
+                    "emergency evacuation 82590E30). The desert level starts with Jo on a gun, which held her view there "
+                    "and undid every warp. Off = the warp as before")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_test_take_cover_Mon30Nov, false, "Testing",
                     "TESTING TOOL: while on, player 1 takes the cover the game offers as soon as it offers one (as if A "
@@ -877,13 +912,196 @@ namespace
   }
 } // namespace
 
+// (Sun 6 Dec, testing: the whole-level coverage census for path tracing) a tour of the level: places picked from Rare's
+// own AI pads (its pad list [[82D6BFD8 + 144] + 1112] + 12: +0 the pads, +8 their total; a pad's place at +16), each
+// farthest from the ones before, looked at four ways; read only, the moves go through pdz_test_warp
+REXCVAR_DEFINE_INT32(pdz_test_pt_tour_Sun06Dec, 0, "Testing",
+                     "TESTING TOOL (the whole-level coverage census): walk player 1 through this many places spread over the "
+                     "level (Rare's AI pads, each farthest from the ones before), looking four ways at each "
+                     "(pdz_test_pt_tour_s_Sun06Dec seconds a way), by pdz_test_warp; 0 = off. Lines 'pdz_test: tour'")
+    .range(0, 400)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_test_pt_tour_s_Sun06Dec, 1.5, "Testing", "pdz_test_pt_tour_Sun06Dec: seconds looking each way")
+    .range(0.3, 30.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace
+{
+  void TestTourTick(uint8_t *base)
+  {
+    static std::vector<std::array<float, 3>> s_spots;
+    static int32_t s_want = 0;
+    static size_t s_step = 0;
+    static std::chrono::steady_clock::time_point s_next{};
+    const int32_t want = REXCVAR_GET(pdz_test_pt_tour_Sun06Dec);
+    if (want <= 0)
+    {
+      s_want = 0;
+      s_spots.clear();
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (want != s_want)
+    {
+      const uint32_t mgr = Load32(base, 0x82D6BFD8 + 144);
+      const uint32_t list = IsGuestPointer(mgr) ? Load32(base, mgr + 1112) + 12 : 0;
+      const uint32_t pads = IsGuestPointer(list) ? Load32(base, list) : 0;
+      const uint32_t total = IsGuestPointer(list) ? Load32(base, list + 8) : 0;
+      if (!IsGuestPointer(pads) || total == 0 || total > 20000)
+      {
+        return; // (not in a level yet: tried again next frame)
+      }
+      std::vector<std::array<float, 3>> all;
+      for (uint32_t i = 0; i < total; ++i)
+      {
+        const uint32_t q = Load32(base, pads + 4 * i);
+        if (!IsGuestPointer(q) || (Load32(base, q + 52) & 0x80u))
+        {
+          continue;
+        }
+        const std::array<float, 3> p{LoadFloat(base, q + 16), LoadFloat(base, q + 20), LoadFloat(base, q + 24)};
+        if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) && std::fabs(p[0]) < 1e6f && std::fabs(p[1]) < 1e6f &&
+            std::fabs(p[2]) < 1e6f)
+        {
+          all.push_back(p);
+        }
+      }
+      if (all.empty())
+      {
+        return;
+      }
+      s_want = want;
+      s_step = 0;
+      s_spots.clear();
+      std::vector<float> best(all.size(), 1e30f);
+      size_t pick = 0;
+      for (int32_t k = 0; k < want; ++k)
+      {
+        const auto p = all[pick];
+        s_spots.push_back(p);
+        size_t far_i = 0;
+        float far_d = -1.0f;
+        for (size_t i = 0; i < all.size(); ++i)
+        {
+          const float dx = all[i][0] - p[0], dy = all[i][1] - p[1], dz = all[i][2] - p[2];
+          best[i] = std::min(best[i], dx * dx + dy * dy + dz * dz);
+          if (best[i] > far_d)
+          {
+            far_d = best[i];
+            far_i = i;
+          }
+        }
+        if (far_d < 400.0f * 400.0f)
+        {
+          break; // (every pad within 4 m of a place already)
+        }
+        pick = far_i;
+      }
+      REXLOG_INFO("pdz_test: tour: {} places from {} of Rare's AI pads, {:.1f} s each way ({:.0f} s in all)", s_spots.size(), all.size(),
+                  REXCVAR_GET(pdz_test_pt_tour_s_Sun06Dec), double(s_spots.size()) * 4.0 * REXCVAR_GET(pdz_test_pt_tour_s_Sun06Dec));
+      s_next = now;
+    }
+    if (now < s_next || s_step >= s_spots.size() * 4)
+    {
+      return;
+    }
+    const auto &q = s_spots[s_step / 4];
+    const int yaw = int(s_step % 4) * 90;
+    rex::cvar::SetFlagByName("pdz_test_warp", fmt::format("{:.0f} {:.0f} {:.0f} {} -10", q[0], q[1] + 20.0f, q[2], yaw));
+    if (s_step % 4 == 0)
+    {
+      REXLOG_INFO("pdz_test: tour: place {} of {} ({:.0f} {:.0f} {:.0f})", s_step / 4 + 1, s_spots.size(), q[0], q[1], q[2]);
+    }
+    if (++s_step == s_spots.size() * 4)
+    {
+      REXLOG_INFO("pdz_test: tour: done");
+    }
+    s_next = now + std::chrono::milliseconds(int64_t(REXCVAR_GET(pdz_test_pt_tour_s_Sun06Dec) * 1000.0));
+  }
+} // namespace
+
 void PdzTestWarpTick(PPCContext &ctx, uint8_t *base)
 {
+  TestTourTick(base);
   TestKillGuardsTick(ctx, base);
   TestAimAtTick(ctx, base);
   TestTakeCoverTick(ctx, base);
+  pdz::motion::Tick(ctx, base); // (Mon 14 Dec, testing tool) pdz_test_motion_Mon14Dec
   static std::string applied;
   static uint32_t scratch = 0;
+  // (Fri 25 Dec, pdz_test_view_line_Fri25Dec, testing) player 1 carried along a line, a step every game frame
+  {
+    static std::string line_applied;
+    static bool line_on = false;
+    static float lv[9] = {};
+    static int ln = 0;
+    static std::chrono::steady_clock::time_point line_t0{};
+    const std::string line = REXCVAR_GET(pdz_test_view_line_Fri25Dec);
+    if (line != line_applied)
+    {
+      line_applied = line;
+      std::string text = line;
+      for (char &ch : text)
+      {
+        if (ch == ',' || ch == '"')
+        {
+          ch = ' ';
+        }
+      }
+      std::istringstream in(text);
+      ln = 0;
+      while (ln < 9 && (in >> lv[ln]))
+      {
+        ++ln;
+      }
+      line_on = ln >= 7 && lv[6] > 0.0f;
+      line_t0 = std::chrono::steady_clock::now();
+      if (!line.empty())
+      {
+        REXLOG_INFO("pdz_test: view line '{}': {}", line, line_on ? "started" : "not \"x0 y0 z0 x1 y1 z1 seconds [yaw pitch]\"; ignored");
+      }
+    }
+    const uint32_t lc = Load32(base, 0x82E3C3E4);
+    if (line_on && IsGuestPointer(lc) && Load32(base, lc + kCharacterType) == 2)
+    {
+      if (!scratch)
+      {
+        scratch = REX_KERNEL_MEMORY()->SystemHeapAlloc(16);
+      }
+      const float u = std::clamp(std::chrono::duration<float>(std::chrono::steady_clock::now() - line_t0).count() / lv[6], 0.0f, 1.0f);
+      if (scratch)
+      {
+        for (int a = 0; a < 3; ++a)
+        {
+          const float f = lv[a] + (lv[3 + a] - lv[a]) * u;
+          uint32_t bits;
+          std::memcpy(&bits, &f, 4);
+          bits = _byteswap_ulong(bits);
+          std::memcpy(base + scratch + 4 * a, &bits, 4);
+        }
+        {
+          rex::CallFrame frame(ctx);
+          frame.ctx.r3.u64 = lc;
+          frame.ctx.r4.u64 = scratch;
+          frame.ctx.r5.u64 = 0;
+          sub_825AD148(frame.ctx, base);
+        }
+        if (ln >= 8)
+        {
+          constexpr double kRadLine = 3.14159265358979323846 / 180.0;
+          rex::CallFrame frame(ctx);
+          frame.ctx.r3.u64 = lc;
+          frame.ctx.f1.f64 = double(ln >= 9 ? lv[8] : 0.0f) * kRadLine;
+          frame.ctx.f2.f64 = double(lv[7]) * kRadLine;
+          sub_825AD3B0(frame.ctx, base);
+        }
+      }
+      if (u >= 1.0f)
+      {
+        line_on = false;
+        REXLOG_INFO("pdz_test: view line: the end ({:.0f} {:.0f} {:.0f}) reached", lv[3], lv[4], lv[5]);
+      }
+    }
+  }
   // Mon 30 Nov: the hold after a warp (log 125: Jo was back in the twins' arena 0.2-0.4 s after the warp, twice).
   if (WarpHold &h = g_warp_hold; h.on)
   {
@@ -1019,6 +1237,20 @@ void PdzTestWarpTick(PPCContext &ctx, uint8_t *base)
       REXLOG_INFO("pdz_test: warp: player 1 is in cover (state {}) and pdz_test_warp_leave_cover_Mon30Nov is off: the cover "
                   "module may put her back",
                   cover);
+    }
+  }
+  // (Thu 10 Dec) on a mounted gun (her parent +0x5C a turret, class 0x2E at +0x0C, whose gunner +0x5C4 is her): off it first
+  if (REXCVAR_GET(pdz_test_warp_leave_turret_Thu10Dec))
+  {
+    const uint32_t turret = Load32(base, c + 0x5C);
+    if (IsGuestPointer(turret) && Load32(base, turret + 0x0C) == 0x2E && Load32(base, turret + 0x5C4) == c)
+    {
+      rex::CallFrame frame(ctx);
+      frame.ctx.r3.u64 = turret;
+      sub_82590E30(frame.ctx, base);
+      REXLOG_INFO("pdz_test: warp: player 1 was the gunner of turret {:08X}: taken off it first (Rare's 82590E30); her "
+                  "parent now {:08X} (pdz_test_warp_leave_turret_Thu10Dec)",
+                  turret, Load32(base, c + 0x5C));
     }
   }
   {

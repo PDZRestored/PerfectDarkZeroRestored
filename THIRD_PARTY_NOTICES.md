@@ -52,6 +52,12 @@ Where: E = `PDZRestored.exe`, R = `rexruntime.dll`, G = `rexgpu-xenos.dll`.
 | DXBC checksum (AMD, derived from RSA MD5) | checksums for translated D3D12 shaders | G | AMD notice and RSA MD5 licence (see below) | (c) 2008-2016 Advanced Micro Devices, Inc.; (C) 1990 RSA Data Security, Inc. | `licenses\dxbc-checksum\NOTICE.txt` |
 | DirectX Shader Compiler `dxcompiler.dll` 1.8.2407.7 (and the DXC headers built into E, R, G) | shader compiling | file next to the exe | LLVM / University of Illinois NCSA | (c) 2003-2015 University of Illinois at Urbana-Champaign | `licenses\dxc\LICENSE-LLVM.txt` |
 | DirectX Shader Compiler `dxil.dll` 101.8.2407.12 | shader signing | file next to the exe | Microsoft Software License Terms (distributable code) | Microsoft Corporation | `licenses\dxc\LICENSE-MS.txt` |
+| NVIDIA DLSS Ray Reconstruction `nvngx_dlssd.dll` 310.9.16 (and the NGX library built into E) | path tracing's denoising and upscaling (optional, RTX cards) | file next to the exe | NVIDIA RTX SDKs License (proprietary) | (c) NVIDIA Corporation | `licenses\nvidia-rtx-sdk\LICENSE.txt` |
+| NVIDIA Streamline 2.14.16 `sl.interposer.dll`, `sl.common.dll`, `sl.pcl.dll`, `sl.reflex.dll`, `sl.dlss_g.dll` (and its headers built into E) | path tracing: Reflex and frame generation (optional, NVIDIA cards) | files next to the exe | MIT; the parts of Reflex inside under the NVIDIA SDK licence | (c) 2023 NVIDIA Corporation | `licenses\nvidia-streamline\LICENSE.txt`, `REFLEX-LICENSE.txt` |
+| NVIDIA DLSS Frame Generation `nvngx_dlssg.dll` | path tracing: frame generation (optional, RTX cards) | file next to the exe | NVIDIA RTX SDKs License (proprietary) | (c) NVIDIA Corporation | `licenses\nvidia-streamline\DLSS-LICENSE.txt` |
+| NVIDIA RTXDI (compiled shader programs and compiled library code) | path tracing: choosing which lamps light each point | E | NVIDIA RTX SDKs License (proprietary) | (c) NVIDIA Corporation | `licenses\nvidia-rtxdi\LICENSE.txt` |
+| NVIDIA SHaRC (compiled shader programs) | path tracing: the cache of bounced light | E | NVIDIA RTX SDKs License (proprietary) | (c) NVIDIA Corporation | `licenses\nvidia-sharc\License.md` |
+| NVIDIA RTX Remix (shader text adapted from its NEE cache) | path tracing: light sampling | E, and compiled in `pt_programs\` | MIT | Copyright (c) 2023-2026, NVIDIA CORPORATION | `licenses\nvidia-rtx-remix\LICENSE-MIT` |
 
 ## DirectX Shader Compiler (`dxcompiler.dll`, `dxil.dll`)
 
@@ -67,6 +73,57 @@ as part of PDZ Restored. Microsoft provides it "as is", without warranty, and is
 PDZ Restored is not made, endorsed or supported by Microsoft.
 
 The release ships no Visual C++ runtime DLLs: install the Microsoft Visual C++ Redistributable (x64).
+
+## NVIDIA's parts and this project's licence
+
+NVIDIA's DLSS files next to the exe (`nvngx_dlssd.dll`, `nvngx_dlssg.dll`), the Reflex parts inside `sl.reflex.dll`,
+and the NVIDIA code inside `PDZRestored.exe` (the NGX library, RTXDI's and SHaRC's compiled code) are NVIDIA's
+proprietary software. They are not under this project's MIT licence. (NVIDIA's Streamline files, `sl.*.dll`, are
+under NVIDIA's own MIT licence, `licenses\nvidia-streamline\LICENSE.txt`.) You may use them only as part of PDZ Restored; you may
+not reverse engineer, decompile or disassemble them, remove their notices, or pass them on by themselves. NVIDIA
+gives no warranty for them. Their source code is not part of this release and is not in this project's
+repository. DLSS Ray Reconstruction, DLSS Frame Generation and Reflex work on NVIDIA graphics cards only.
+
+NVIDIA's DLSS and Streamline files contain third-party code. Its notices are in
+`licenses\nvidia-dlss-third-party\NOTICES.txt` and `licenses\nvidia-streamline\3rd-party-licenses.md`.
+
+NVIDIA may update DLSS over the air on a PC that has it (NVIDIA RTX SDKs License, section 6.1).
+
+NVIDIA does not make, endorse or support PDZ Restored. NVIDIA, GeForce, RTX, DLSS and Reflex are trademarks of
+NVIDIA Corporation.
+
+## NVIDIA RTXDI and SHaRC
+
+Compiled shader programs of NVIDIA's RTXDI (13) and SHaRC (7), and three compiled library files of RTXDI, are
+inside `PDZRestored.exe`. They are used by path tracing only. They are licensed under the NVIDIA RTX SDKs License
+(`licenses\nvidia-rtxdi\LICENSE.txt`, `licenses\nvidia-sharc\License.md`), in compiled form only.
+
+## NVIDIA RTX Remix
+
+Path tracing's shader text holds passages adapted from RTX Remix's NEE cache (dxvk-remix,
+`src/dxvk/shaders/rtx/algorithm/nee_cache.h`), under the MIT licence: Copyright (c) 2023-2026, NVIDIA CORPORATION.
+The licence text is in `licenses\nvidia-rtx-remix\LICENSE-MIT`.
+
+One function of path tracing's shader text (`GEnvBrdf2`, a surface's whole specular reflectance) is the `EnvBRDFApprox2`
+that NVIDIA's DLSS Ray Reconstruction programming guide gives integrations to use (NVIDIA Streamline,
+`docs/ProgrammingGuideDLSS_RR.md`), under Streamline's MIT licence: Copyright (c) 2023 NVIDIA CORPORATION. The licence
+text is in `licenses\nvidia-streamline\LICENSE.txt`.
+
+## NVIDIA DLSS Ray Reconstruction (`nvngx_dlssd.dll`)
+
+Only in builds with path tracing's DLSS option. `nvngx_dlssd.dll` is NVIDIA's unmodified release library from NVIDIA's own
+repository (github.com/NVIDIA/DLSS, tag v310.9.16). It is proprietary software, licensed under the NVIDIA RTX SDKs License
+(`licenses\nvidia-rtx-sdk\LICENSE.txt`), not under this project's licence, and may only be used on NVIDIA graphics
+cards and as part of this program. By using a build that contains it you agree to those terms. NVIDIA does not make,
+endorse or support PDZ Restored.
+
+## NVIDIA Streamline, Reflex and DLSS Frame Generation
+
+Only in builds with path tracing's Reflex and frame generation options. The `sl.*.dll` files and `nvngx_dlssg.dll` are
+NVIDIA's unmodified release files from NVIDIA's own repository (github.com/NVIDIA-RTX/Streamline, v2.14.16).
+`nvngx_dlssg.dll` and the Reflex parts are proprietary, not under this project's licence, for NVIDIA graphics cards and as
+part of this program only. When Streamline starts it also starts the updater of NVIDIA's graphics driver, which may contact
+NVIDIA; it is not loaded while path tracing, or both options, are off. NVIDIA does not make, endorse or support PDZ Restored.
 
 ## FFmpeg and libmspack (LGPL)
 

@@ -29,8 +29,10 @@
 // Logs: one line per lantern found (its place), one when a lantern opens, one when a loop starts (at most one per
 // lantern every 5 s). Off = silent as before.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -93,6 +95,14 @@ REXCVAR_DEFINE_BOOL(pdz_snd_lantern_fire_log_Sat28Nov, false, "Debug",
                     "by a tenth (at most twice a second)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+// (Thu 10 Dec, p38) the lantern flames on the Mansion are proven (gate + 14-level PROTECT); other levels' fire emitters
+// (Bridge 12fire/12flame, Nightclub 2fire, Jungle 9fire/9flame, Arena 13fire1, MP Temple / Desert) are not: behind this
+REXCVAR_DEFINE_BOOL(pdz_pt_lantern_flames_all_levels_Thu10Dec, false, "Render",
+                    "Full path tracing (Thu 10 Dec), with pdz_pt_lantern_flames_Wed09Dec: also every OTHER level's fire "
+                    "emitters (Rare's emitter/level/<n>fire<k> / <n>flame<k>, candles, torches, braziers): the lamp of "
+                    "Rare's nearest a flame (within 90 cm) moves onto it. Off = the Mansion's lantern flames (4fire1) only")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REX_EXTERN(__imp__sub_821FD928); // the 3D pass's wall rule for a sound group (r3 = the group) -> f1 the low-pass amount
 REX_EXTERN(sub_824F4E68);        // the surface record of a surface id (r3) -> r3
 
@@ -153,6 +163,74 @@ namespace
   std::atomic<uint32_t> g_muffle[kMuffleSlots] = {}; // sound groups of the lanterns behind glass (game thread)
   std::atomic<uint32_t> g_lowpass_bits{0};
   std::atomic<uint32_t> g_probe_em[2] = {}; // the two flames nearest the listener within 3 m (the fx probe's lines)
+  // (Wed 9 Dec night, pdz_pt_lantern_flames_Wed09Dec, the renderer's lantern candles) every flame of the level seen
+  // since it began, kept for the level (scenery does not move): world places, one per flame (Rare makes a flame's
+  // emitter record anew when it comes back into range, so a place within 5 cm of a known one is that flame). Filled
+  // while the Mansion runs and the renderer asks (pdz::lantern::Flames), whatever the sound switches say. Under g_mu.
+  // (Thu 10 Dec, the owner 00:05 item 2) EVERY level: an emitter of the level whose template's path names a fire (fire, flame,
+  // candle, torch, brazier, lantern under emitter\level\), the Mansion's 4fire1 too. kind = its path's index in g_fire_paths.
+  struct FlameAt
+  {
+    std::array<float, 3> pos;
+    uint16_t kind;
+  };
+  std::vector<FlameAt> g_flames;
+  std::vector<std::string> g_fire_paths;                // this level's fire templates' paths (the census)
+  std::unordered_map<uint32_t, int> g_fire_templates;   // template pointer -> index in g_fire_paths, -1 = not a fire
+  std::atomic<bool> g_flames_want{false};
+  std::atomic<bool> g_is_mansion{false};
+  // the template's path (the "emitter..." text Rare keeps in the 2 KB before it), "" when none
+  std::string TemplatePath(const uint8_t *base, uint32_t tmpl)
+  {
+    if (!Guest(tmpl) || tmpl <= 0x10000u + 2100u || !pdz::guestmem::Ok(base, tmpl - 2048u, 2048u))
+    {
+      return {};
+    }
+    const char *p = reinterpret_cast<const char *>(base + tmpl - 2048u);
+    // (Thu 10 Dec) the nearest LEVEL path ("emitter\level\..."): the plain "emitter_ParticleEmitter123" next to it is the
+    // placed emitter's own name, which says nothing of what it is
+    for (size_t i = 2048 - 15; i-- > 0;)
+    {
+      if (std::memcmp(p + i, "emitter\\level\\", 14) == 0 || std::memcmp(p + i, "emitter/level/", 14) == 0 ||
+          std::memcmp(p + i, "Emitter\\Level\\", 14) == 0 || std::memcmp(p + i, "emitter\\Level\\", 14) == 0)
+      {
+        size_t e = i;
+        while (e < 2048 && p[e] >= 32 && p[e] < 127)
+        {
+          ++e;
+        }
+        return std::string(p + i, e - i);
+      }
+    }
+    return {};
+  }
+  bool FirePath(std::string path)
+  {
+    for (char &ch : path)
+    {
+      ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    if (path.rfind("emitter\\level\\", 0) != 0 && path.rfind("emitter/level/", 0) != 0)
+    {
+      return false; // (weapons' and explosions' fires are not the level's fittings)
+    }
+    // (Thu 10 Dec) not a fitting's fire: fireflies (1, 10), fireworks (4), 10firerat1, the flare (078flarefire)
+    for (const char *w : {"firefl", "firework", "firerat", "flarefire"})
+    {
+      if (path.find(w) != std::string::npos)
+      {
+        return false;
+      }
+    }
+    for (const char *w : {"fire", "flame", "candle", "torch", "brazier", "lantern"})
+    {
+      if (path.find(w) != std::string::npos)
+      {
+        return true;
+      }
+    }
+    return false;
+  }
 
   bool IsLanternTemplate(const uint8_t *base, uint32_t tmpl)
   {
@@ -201,12 +279,54 @@ namespace pdz::lantern
   // The emitter tick (fx_probe_Fri27Nov.cpp, after Rare's tick; any thread).
   void OnEmitter(const uint8_t *base, uint32_t em)
   {
-    if (!g_level_on.load(std::memory_order_relaxed) || !Guest(em))
+    const bool sound = g_level_on.load(std::memory_order_relaxed);
+    const bool light = g_flames_want.load(std::memory_order_relaxed); // (Thu 10 Dec: every level)
+    if ((!sound && !light) || !Guest(em))
     {
       return;
     }
     const uint32_t tmpl = L32(base, em + 0x9C);
     std::lock_guard lock(g_mu);
+    if (light)
+    {
+      // (Thu 10 Dec, item 2) the renderer's candles on every level: is this emitter a fire of the level's?
+      auto ft = g_fire_templates.find(tmpl);
+      if (ft == g_fire_templates.end())
+      {
+        const std::string path = TemplatePath(base, tmpl);
+        int idx = -1;
+        if (IsLanternTemplate(base, tmpl) || (REXCVAR_GET(pdz_pt_lantern_flames_all_levels_Thu10Dec) && FirePath(path)))
+        {
+          idx = int(g_fire_paths.size());
+          g_fire_paths.push_back(path.empty() ? std::string("(4fire1 by its colours)") : path);
+          REXLOG_INFO("pdz_pt_lantern_flames: fire template {:08X} on level '{}': {}", tmpl, g_level, g_fire_paths.back());
+        }
+        ft = g_fire_templates.emplace(tmpl, idx).first;
+      }
+      if (ft->second >= 0)
+      {
+        const float x = LF(base, em + 0x64), y = LF(base, em + 0x68), z = LF(base, em + 0x6C);
+        // this flame's place (an emitter record made anew at a place within 5 cm keeps the entry: the newest place kept)
+        bool known = false;
+        for (auto &f : g_flames)
+        {
+          if ((f.pos[0] - x) * (f.pos[0] - x) + (f.pos[1] - y) * (f.pos[1] - y) + (f.pos[2] - z) * (f.pos[2] - z) < 5.0f * 5.0f)
+          {
+            f.pos = {x, y, z};
+            known = true;
+            break;
+          }
+        }
+        if (!known && g_flames.size() < 512)
+        {
+          g_flames.push_back({{x, y, z}, uint16_t(ft->second)});
+        }
+      }
+    }
+    if (!sound)
+    {
+      return;
+    }
     auto t = g_templates.find(tmpl);
     if (t == g_templates.end())
     {
@@ -261,6 +381,34 @@ namespace pdz::lantern
     g_lanterns.push_back(l);
     REXLOG_INFO("pdz_snd_lantern_fire: lantern {} found: Rare's flame emitter {:08X} (4fire1) at ({:.0f} {:.0f} {:.0f})", l.index,
                 em, x, y, z);
+  }
+
+  // (Wed 9 Dec night, pdz_pt_lantern_flames_Wed09Dec; the renderer's thread) the Mansion's flames seen so far this level,
+  // world cm. want = the renderer's switch: the list is kept only while it asks. Empty off the Mansion.
+  // (Thu 10 Dec) every level; kinds[i] = the flame's template path (the census). collect = keep finding flames (path tracing
+  // on: emitters tick only while the world runs, so the list is kept ready for when the switch goes on); want = give them
+  void Flames(bool collect, bool want, std::vector<std::array<float, 3>> &out, std::vector<std::string> *kinds)
+  {
+    out.clear();
+    if (kinds)
+    {
+      kinds->clear();
+    }
+    g_flames_want.store(collect || want, std::memory_order_relaxed);
+    if (!want)
+    {
+      return;
+    }
+    std::lock_guard lock(g_mu);
+    out.reserve(g_flames.size());
+    for (const FlameAt &f : g_flames)
+    {
+      out.push_back(f.pos);
+      if (kinds)
+      {
+        kinds->push_back(f.kind < g_fire_paths.size() ? g_fire_paths[f.kind] : std::string());
+      }
+    }
   }
 
   bool NearProbe(uint32_t em)
@@ -347,6 +495,7 @@ namespace pdz::lantern
       g_level_check_ms = now;
       const std::string level = pdz::pace::SpLevelName(base);
       const bool on = REXCVAR_GET(pdz_snd_lantern_fire_Sat28Nov) && REXCVAR_GET(pdz_restored_sounds) && level == "mansion";
+      g_is_mansion.store(level == "mansion", std::memory_order_relaxed);
       if ((level != g_level && !level.empty()) || !on)
       {
         std::lock_guard lock(g_mu);
@@ -354,6 +503,9 @@ namespace pdz::lantern
         {
           StopAll(ctx, base);
           g_lanterns.clear();
+          g_flames.clear();
+          g_fire_paths.clear();
+          g_fire_templates.clear();
           g_templates.clear();
           g_found = 0;
           g_level = level;

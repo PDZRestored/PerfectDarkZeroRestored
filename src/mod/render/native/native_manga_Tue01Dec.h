@@ -85,6 +85,9 @@ namespace pdz::native::manga
   bool IdDraw(const HostSurface *rt0, uint32_t rt_count, uint32_t blendcontrol0, uint32_t depthcontrol);
   // g_Reserved.z for a manga clone's draw: low half = the object id (Rare's drawable instance tag from the record,
   // + 0x4000 when alpha-tested), high half = the view model's depth threshold as this draw's host depth (a half float).
+  // (styles) the 90s preset's rim wants the object ids; this frame's id target (none: {}), its size.
+  bool FxWantsIds();
+  D3D12_CPU_DESCRIPTOR_HANDLE IdsForFx(NativeDevice &dev, uint32_t &w, uint32_t &h);
   uint32_t SystemWord(const shadow::DrawRecord &r, uint8_t manga_flags, float ndc_scale_z, float ndc_offset_z, bool alpha_test,
                       bool skinned);
   // Right before an id draw's Draw call: its targets again with the object-id target as render target 7 (cleared at

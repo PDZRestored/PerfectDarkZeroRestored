@@ -53,6 +53,19 @@ def read_recipes(path):
     return out
 
 
+def read_list(path):
+    """(Fri 18 Dec night) the rows of a list made before, so a new list can be the old one plus new recipes."""
+    out = []
+    for line in open(path, encoding="ascii"):
+        if line.startswith("#") or not line.strip():
+            continue
+        a, b, c = [x.strip() for x in line.split("|")]
+        f = a.split()
+        key = tuple([int(x, 16) for x in f[:11]] + [int(f[11]), int(f[12], 16)] + [int(x, 16) for x in f[13:]])
+        out.append((key, tuple(int(x, 16) for x in b.split()), tuple(tuple(int(v) for v in e.split(":")) for e in c.split(";") if e)))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(REPO, "data", "native_pipeline_list.txt"))
@@ -64,7 +77,7 @@ def main():
         if not os.path.exists(path):
             per_file.append("%s: none" % path)
             continue
-        recs = read_recipes(path)
+        recs = read_list(path) if path.endswith(".txt") else read_recipes(path)
         new = 0
         for key, ids, els in recs:
             k = (key, els)

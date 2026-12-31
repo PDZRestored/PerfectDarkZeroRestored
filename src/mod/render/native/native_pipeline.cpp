@@ -4,6 +4,10 @@
 // two agree, see PIPELINE_NOTES.md for the table.
 #include "native_dxc.h" // NativeCacheDir
 #include "native_pipeline.h"
+#include "native_fx_Tue01Dec.h" // RtAtStart: stream output in the root signature only with an RT effect on at start
+#include "native_fx_rt_Tue01Dec.h" // (Tue 15 Dec, item 6) PrewarmShaders
+#include "native_shaders.h"         // (Mon 21 Dec) ShaderFilesBeingRead
+#include "../../../setup/setup_window.h" // (Mon 21 Dec) the one loading box
 #include "../cpu_placement.h"
 #include "native_clip_gs_dxil.h"
 #include "native_point_gs_dxil.h"
@@ -45,6 +49,7 @@
 #endif
 
 #include <fmt/format.h>
+#include <fmt/xchar.h> // (Mon 21 Dec) wide text in the loading box
 #include <rex/cvar.h>
 #include <rex/graphics/registers.h>
 #include <rex/graphics/xenos.h>
@@ -57,6 +62,17 @@
 #include "native_device.h"
 #include "../frame_timing.h" // pdz_frame_timing_phases: pso.create
 
+// (Sun 20 Dec night, B1) start-up: path tracing prepared before the game's intro, and before Rare's pipeline warm-up
+REXCVAR_DEFINE_BOOL(pdz_pt_prepare_before_intro_Sun20Dec, true, "Render",
+                    "Start-up (Sun 20 Dec night, B1; the tester: 'prepare path tracing before the Microsoft logo begins, otherwise "
+                    "the audio loops'): with path tracing on at the start, its pipelines are made behind the loading bar "
+                    "BEFORE the game runs its first instruction (no intro, no sound yet). false = at the game's first "
+                    "picture, as before (the intro's sound looped behind the bar)");
+REXCVAR_DEFINE_BOOL(pdz_pt_prepare_pt_first_Sun20Dec, true, "Render",
+                    "Start-up (Sun 20 Dec night, B1): path tracing's pipelines are made before Rare's own pipeline warm-up "
+                    "starts, not beside it (they shared the driver: ~10 s more on every start). Rare's warm-up then runs "
+                    "during the intro. false = both at once, as before");
+REXCVAR_DECLARE(bool, pdz_pt_full_Thu03Dec);
 REXCVAR_DEFINE_BOOL(pdz_native_debug_ztest_off, false, "Render",
                     "Native renderer diagnostic: disable the depth test of draws that do not write depth.");
 REXCVAR_DEFINE_BOOL(pdz_native_rectlist, true, "Render",
@@ -87,6 +103,12 @@ REXCVAR_DEFINE_INT32(pdz_native_pso_cap, 1536, "Render",
                      "used PSOs not drawn with for 1800 frames are released (through the frame fence) until three "
                      "quarters of the cap are left; one needed again is created again (a driver compile, usually from "
                      "its shader cache). Never reached within one level. 0 = never released (the old behaviour).");
+REXCVAR_DEFINE_BOOL(pdz_pt_clone_pipelines_Fri18Dec, true, "Render",
+                    "(Fri 18 Dec, start-up) the pipelines of our patched copies of Rare's programs (the path tracer's sites in his sun / "
+                    "light / water programs) are kept across sessions in files of their own (pso_clones*) and made behind the start's "
+                    "loading bar; a new one is made on a worker thread while Rare's own program is drawn, never on the draw thread: the "
+                    "driver, busy with the path tracer's large pipelines in the background, held one up for 7 to 12 s in a level's "
+                    "first seconds. False = made at their first draw, as before. Logged: 'pdz_pt_clone_pipelines'.");
 REXCVAR_DEFINE_BOOL(pdz_native_pso_cache, true, "Render",
                     "Native renderer: keep the PSOs across sessions. Every PSO a draw makes goes into a D3D12 pipeline "
                     "library and its recipe (the cache key, the shaders' DXIL, the input layout) into a list; both are "
@@ -149,6 +171,26 @@ REXCVAR_DEFINE_BOOL(pdz_native_first_use_log, false, "Render",
                     "and total ms in the periodic draws / shader cache lines. Off = none of these lines (stutter "
                     "hunting, pdz_native_pso_cache)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+// (Thu 17 Dec) a pipeline the driver needed long for is always in the log: these are the one-time stops of a first visit
+namespace
+{
+  struct SlowPipeline
+  {
+    const char *what;
+    uint64_t vs, ps;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~SlowPipeline()
+    {
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      static std::atomic<uint32_t> s_lines{0};
+      if (ms > 200.0 && s_lines.fetch_add(1) < 200)
+      {
+        REXLOG_INFO("pdz_native: the driver took {:.0f} ms to make a pipeline ({}; vs {:016x} ps {:016x})", ms, what, vs, ps);
+      }
+    }
+  };
+}
 
 namespace pdz::native
 {
@@ -383,10 +425,10 @@ namespace pdz::native
   // window offset in the EDRAM base (predicated tiling is never active in PDZ), half_pixel_offset on (the SDK
   // default), no MSAA sample-position adjustment and no float24 depth-range remap (native depth is D32).
   // ---------------------------------------------------------------------------
-  void ComputeHostViewport(const shadow::DrawRecord &r, uint32_t scale, bool ps_writes_depth, HostViewport &out)
+  void ComputeHostViewport(const shadow::DrawRecord &r, float scale, bool ps_writes_depth, HostViewport &out)
   {
     using namespace rex::graphics;
-    scale = std::max(scale, 1u);
+    scale = std::max(scale, 1.0f);
     reg::PA_CL_CLIP_CNTL clip;
     clip.value = ReadReg(r, XE_GPU_REG_PA_CL_CLIP_CNTL);
     reg::PA_CL_VTE_CNTL vte;
@@ -415,9 +457,8 @@ namespace pdz::native
       offset_add_xy[0] += 0.5f;
       offset_add_xy[1] += 0.5f;
     }
-    const uint32_t xy_max_unscaled = D3D12_VIEWPORT_BOUNDS_MAX / scale;
-    int32_t xy_offset[2] = {};
-    uint32_t xy_extent[2] = {};
+    const uint32_t xy_max_unscaled = uint32_t(float(D3D12_VIEWPORT_BOUNDS_MAX) / scale);
+    float xy_offset[2] = {}, xy_extent[2] = {};
     float z_min = 0.0f, z_max = 1.0f;
     float ndc_scale[3], ndc_offset[3];
     if (clip.clip_disable)
@@ -426,7 +467,7 @@ namespace pdz::native
       for (uint32_t i = 0; i < 2; ++i)
       {
         const uint32_t extent_unscaled = std::min<uint32_t>(xenos::kTexture2DCubeMaxWidthHeight, xy_max_unscaled);
-        xy_extent[i] = extent_unscaled * scale;
+        xy_extent[i] = float(extent_unscaled) * scale;
         const float extent_f = float(extent_unscaled);
         const float pixels_to_ndc = 2.0f / extent_f;
         ndc_scale[i] = scale_xy[i] * pixels_to_ndc;
@@ -446,8 +487,8 @@ namespace pdz::native
         const int32_t axis_0 =
             int32_t(std::floor(std::clamp(offset_axis - scale_abs, float(axis_1) - max_f, max_f)));
         const uint32_t extent = axis_1 > 0 ? uint32_t(axis_1 - axis_0) : 0;
-        xy_offset[i] = axis_0 * int32_t(scale);
-        xy_extent[i] = extent * scale;
+        xy_offset[i] = float(axis_0) * scale;
+        xy_extent[i] = float(extent) * scale;
         if (extent)
         {
           const float extent_f = float(extent);
@@ -490,10 +531,10 @@ namespace pdz::native
     }
     ndc_scale[1] = -ndc_scale[1]; // origin bottom-left
     ndc_offset[1] = -ndc_offset[1];
-    out.viewport.TopLeftX = float(xy_offset[0]);
-    out.viewport.TopLeftY = float(xy_offset[1]);
-    out.viewport.Width = float(xy_extent[0]);
-    out.viewport.Height = float(xy_extent[1]);
+    out.viewport.TopLeftX = xy_offset[0];
+    out.viewport.TopLeftY = xy_offset[1];
+    out.viewport.Width = xy_extent[0];
+    out.viewport.Height = xy_extent[1];
     out.viewport.MinDepth = z_min;
     out.viewport.MaxDepth = z_max;
     for (uint32_t i = 0; i < 3; ++i)
@@ -535,10 +576,10 @@ namespace pdz::native
     tl_y = std::max(tl_y, 0);
     br_x = std::max(br_x, tl_x);
     br_y = std::max(br_y, tl_y);
-    out.scissor.left = LONG(tl_x) * LONG(scale);
-    out.scissor.top = LONG(tl_y) * LONG(scale);
-    out.scissor.right = LONG(br_x) * LONG(scale);
-    out.scissor.bottom = LONG(br_y) * LONG(scale);
+    out.scissor.left = LONG(float(tl_x) * scale);
+    out.scissor.top = LONG(float(tl_y) * scale);
+    out.scissor.right = LONG(std::ceil(float(br_x) * scale)); // (the same at a whole scale)
+    out.scissor.bottom = LONG(std::ceil(float(br_y) * scale));
   }
 
   // ---------------------------------------------------------------------------
@@ -1284,17 +1325,19 @@ void main(point V input[1], inout TriangleStream<V> stream)
       };
 
       void Start(ID3D12Device *dev, ID3D12RootSignature *root_signature, uint64_t root_signature_id,
-                 bool point_gs_available)
+                 bool point_gs_available, bool clones = false)
       {
+        clones_ = clones;
         device_ = dev;
         root_ = root_signature;
         root_id_ = root_signature_id;
         point_gs_ = point_gs_available;
         // Per user in a release, beside the executable in a developer's build (native_dxc.h NativeCacheDir).
         dir_ = NativeCacheDir();
-        lib_path_ = dir_ + "\\pso.lib";
-        recipe_path_ = dir_ + "\\pso_recipes.bin";
-        seed_path_ = dir_ + "\\pso_seed.bin";
+        // (Fri 18 Dec, item A) the patched copies' pipelines have files of their own: the normal game's stay as it makes them
+        lib_path_ = dir_ + (clones ? "\\pso_clones.lib" : "\\pso.lib");
+        recipe_path_ = dir_ + (clones ? "\\pso_clones_recipes.bin" : "\\pso_recipes.bin");
+        seed_path_ = dir_ + (clones ? "\\pso_clones_seed.bin" : "\\pso_seed.bin");
         prewarm_ = REXCVAR_GET(pdz_native_pso_prewarm);
         warm_state_.store(REXCVAR_GET(pdz_native_pso_warmup) || prewarm_ ? kWarmLoading : kWarmOff);
         std::thread([this]() { Load(); }).detach();
@@ -1712,8 +1755,8 @@ void main(point V input[1], inout TriangleStream<V> stream)
         std::filesystem::create_directories(dir_, ec);
         const std::string recipes_note = LoadRecipes(); // first: the count decides whether the library starts over
         const std::string library_note = OpenLibrary();
-        REXLOG_INFO("pdz_native: PSO cache: {} recipes ({}); pipeline library {}; read in {:.0f} ms from {}",
-                    loaded_.size(), recipes_note, library_note, MsSince(t0), dir_);
+        REXLOG_INFO("pdz_native: PSO cache{}: {} recipes ({}); pipeline library {}; read in {:.0f} ms from {}",
+                    clones_ ? " of the patched copies" : "", loaded_.size(), recipes_note, library_note, MsSince(t0), dir_);
         if (warm_state_.load() == kWarmOff)
         {
           return;
@@ -1811,6 +1854,18 @@ void main(point V input[1], inout TriangleStream<V> stream)
           if (!ok)
           {
             break;
+          }
+          // (path tracing with DLSS) the motion picture beside the HDR scene is 16 bits there, 8 bits otherwise
+          if ((rc.key.rt_count & 0xFFu) >= 2 && rc.key.rt[0] == uint32_t(DXGI_FORMAT_R16G16B16A16_FLOAT) &&
+              (rc.key.rt[1] == uint32_t(DXGI_FORMAT_R8G8B8A8_UNORM) || rc.key.rt[1] == uint32_t(DXGI_FORMAT_R16G16B16A16_UNORM)))
+          {
+            rc.key.rt[1] = uint32_t(fx::FineMotion() ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
+          }
+          // (path tracing) and so are the directions, beside the first pass's 8-bit picture
+          if ((rc.key.rt_count & 0xFFu) >= 2 && rc.key.rt[0] == uint32_t(DXGI_FORMAT_R8G8B8A8_UNORM) &&
+              (rc.key.rt[1] == uint32_t(DXGI_FORMAT_R8G8B8A8_UNORM) || rc.key.rt[1] == uint32_t(DXGI_FORMAT_R16G16B16A16_UNORM)))
+          {
+            rc.key.rt[1] = uint32_t(fx::FineNormals() ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
           }
           // The identity with this build's mapping and root signature (a code change re-keys, never misuses).
           Blob hold[3];
@@ -2134,7 +2189,8 @@ void main(point V input[1], inout TriangleStream<V> stream)
           {
             const uint16_t age = loaded_used_[i] ? 0 : uint16_t(std::min<uint32_t>(loaded_[i].age + 1u, 0xFFFFu));
             // pdz_native_pso_prewarm: the list only grows (the age still orders the warm-up).
-            if ((age <= kRecipeMaxAge || prewarm_) && seen.insert(loaded_[i].identity).second)
+            // (the patched copies': a changed patch leaves dead ones behind, so they do age out)
+            if ((age <= kRecipeMaxAge || (prewarm_ && !clones_)) && seen.insert(loaded_[i].identity).second)
             {
               list.emplace_back(loaded_[i], age);
             }
@@ -2251,6 +2307,7 @@ void main(point V input[1], inout TriangleStream<V> stream)
       }
 
       // Set by Start before any other thread runs.
+      bool clones_ = false;
       ID3D12Device *device_ = nullptr;
       ID3D12Device1 *device1_ = nullptr;
       ID3D12RootSignature *root_ = nullptr;
@@ -2346,6 +2403,135 @@ void main(point V input[1], inout TriangleStream<V> stream)
     // serialized form, part of PsoDescIdentity).
     PsoStore *store = nullptr;
     uint64_t root_id = 0;
+    // (Fri 18 Dec, item A: pdz_pt_clone_pipelines_Fri18Dec) the patched copies' (variant_salt) own store, and their pipelines
+    // being made on worker threads
+    PsoStore *clone_store = nullptr;
+    struct CloneJob
+    {
+      PsoKey key;
+      PsoInputs in;
+      Pipeline flags;
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
+      uint64_t identity = 0;
+      ID3D12PipelineState *pso = nullptr;
+      double ms = 0.0;
+      bool from_library = false;
+      std::mutex mutex;
+      std::condition_variable cv;
+      std::atomic<bool> done{false};
+      bool seen = false; // (draw thread) the memo's generation was raised for it
+    };
+    std::unordered_map<uint64_t, std::shared_ptr<CloneJob>> clone_jobs; // by key hash (draw thread)
+    uint32_t clone_warm = 0, clone_made = 0, clone_late = 0;
+    double clone_ms = 0.0;
+
+    // The pipeline of a patched copy: 1 = there (`out`), 0 = being made (the caller draws the copy's base shader), -1 = failed.
+    // The owner's freeze at a level's first seconds: the driver goes on working on the path tracer's large pipelines in the
+    // background after their first use, and any pipeline made meanwhile waits for it (7 to 12 s for one that takes 12 ms
+    // otherwise). So none of these is made on the draw thread.
+    int ClonePso(ID3D12RootSignature *rs, const PsoKey &key, uint64_t h, const NativeShader *vs, const NativeShader *ps, const void *variant,
+                 size_t variant_size, uint64_t frame, Pipeline &out)
+    {
+      auto it = clone_jobs.find(h);
+      if (it == clone_jobs.end())
+      {
+        auto job = std::make_shared<CloneJob>();
+        CloneJob &j = *job;
+        j.key = key;
+        j.in.vs = vs->dxil.data();
+        j.in.vs_size = vs->dxil.size();
+        j.in.ps = ps->dxil.data();
+        j.in.ps_size = ps->dxil.size();
+        j.in.variant = variant;
+        j.in.variant_size = variant_size;
+        for (const ShaderVertexInput &v : vs->inputs)
+        {
+          j.in.elements.push_back(InputElement(v.attr, v.format, v.stream, v.offset));
+        }
+        j.flags = out;
+        if (!BuildPsoDesc(rs, key, j.in, point_gs != nullptr, j.d, j.flags))
+        {
+          return -1;
+        }
+        j.in.vs_id = BlobId(j.in.vs, j.in.vs_size);
+        j.in.ps_id = BlobId(j.in.ps, j.in.ps_size);
+        j.in.variant_id = BlobId(j.in.variant, j.in.variant_size);
+        j.identity = PsoDescIdentity(j.d, j.in, root_id);
+        double waited = 0.0;
+        PsoStore::Miss miss = PsoStore::Miss::kNotListed;
+        if (clone_store->TakeWarm(h, j.identity, j.flags, waited, miss))
+        {
+          clone_store->MarkUsed(j.identity);
+          out = j.flags;
+          ++clone_warm;
+          return 1;
+        }
+        bool overdue = false;
+        for (const auto &[k, o] : clone_jobs)
+        {
+          overdue |= !o->done.load(std::memory_order_acquire);
+        }
+        it = clone_jobs.emplace(h, job).first;
+        PsoStore *const cs = clone_store;
+        std::thread([job, cs]() {
+          const auto t0 = std::chrono::steady_clock::now();
+          if (FAILED(cs->Create(job->d, job->identity, true, &job->pso, &job->from_library)))
+          {
+            job->pso = nullptr;
+          }
+          job->ms = MsSince(t0);
+          {
+            std::lock_guard lock(job->mutex);
+            job->done.store(true, std::memory_order_release);
+          }
+          job->cv.notify_all();
+        }).detach();
+        if (!overdue) // the usual fraction of a millisecond: no frame with the base shader
+        {
+          std::unique_lock lock(j.mutex);
+          j.cv.wait_for(lock, std::chrono::milliseconds(3), [&j]() { return j.done.load(std::memory_order_acquire); });
+        }
+      }
+      CloneJob &j = *it->second;
+      if (!j.done.load(std::memory_order_acquire))
+      {
+        return 0;
+      }
+      const bool ok = j.pso != nullptr;
+      if (ok)
+      {
+        clone_store->Record(j.key, j.in, j.identity, frame);
+        const Topology topo = out.topology;
+        const uint64_t last = out.last_used_frame;
+        out = j.flags;
+        out.topology = topo;
+        out.last_used_frame = last;
+        out.pso = j.pso;
+        ++clone_made;
+        clone_ms += j.ms;
+        if (j.ms > 100.0)
+        {
+          ++clone_late;
+          REXLOG_INFO("pdz_pt_clone_pipelines: the driver took {:.0f} ms for a patched copy's pipeline, on a worker: Rare's own program was drawn "
+                      "meanwhile, no wait (vs {:016x} ps {:016x})",
+                      j.ms, key.vs_hash, ps->hash);
+        }
+      }
+      clone_jobs.erase(it);
+      return ok ? 1 : -1;
+    }
+    // once a frame: a finished job raises the memo's generation, so the next draw of the copy looks its pipeline up
+    void ClonePoll()
+    {
+      for (auto &[k, j] : clone_jobs)
+      {
+        if (!j->seen && j->done.load(std::memory_order_acquire))
+        {
+          j->seen = true;
+          ++generation;
+        }
+      }
+    }
     // PSOs made at a draw's first use (not ready from the warm-up): NoteFirstUse, the draws line.
     uint32_t first_use = 0, first_use_library = 0, first_use_waited = 0, first_use_logged = 0;
     double first_use_ms = 0.0, first_use_max_ms = 0.0;
@@ -2433,7 +2619,11 @@ void main(point V input[1], inout TriangleStream<V> stream)
       D3D12_ROOT_SIGNATURE_DESC desc = {};
       desc.NumParameters = kRootParamCount;
       desc.pParameters = params;
-      desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT |
+      // (Tue 1 Dec, effects lab) the ray-traced effects capture the scene with stream output, which a root signature
+      // must allow: only when one of them is on at start (fx::RtAtStart); off, the root signature and every PSO's
+      // identity are exactly as before.
+      desc.Flags = (fx::RtAtStart() ? D3D12_ROOT_SIGNATURE_FLAG_ALLOW_STREAM_OUTPUT : D3D12_ROOT_SIGNATURE_FLAGS(0)) |
+                   D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT |
                    D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
                    D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS;
 
@@ -2605,7 +2795,10 @@ void main(point V input[1], inout TriangleStream<V> stream)
         pdz::timing::CountEvent(pdz::timing::Event::kPsoCreate); // pdz_frame_timing_spike_ms
         bool from_library = false;
         const double item_t0 = pdz::timing::SpikeOn() ? pdz::timing::ItemClockMs() : 0.0;
-        hr = store->Create(d, identity, false, &out.pso, &from_library);
+        {
+          const SlowPipeline slow{"first use at a draw", key.vs_hash, key.ps_hash};
+          hr = store->Create(d, identity, false, &out.pso, &from_library);
+        }
         if (SUCCEEDED(hr))
         {
           origin = from_library ? PsoOrigin::kLibrary : PsoOrigin::kCompiled;
@@ -2628,6 +2821,7 @@ void main(point V input[1], inout TriangleStream<V> stream)
       else
       {
         pdz::timing::CountEvent(pdz::timing::Event::kPsoCreate); // pdz_frame_timing_spike_ms
+        const SlowPipeline slow{"first use at a draw, no library", key.vs_hash, key.ps_hash};
         hr = dev.device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&out.pso));
       }
       if (FAILED(hr))
@@ -2759,6 +2953,15 @@ void main(point V input[1], inout TriangleStream<V> stream)
                 "mode {}; 7e3 blend mode {})",
                 impl_->point_gs ? "compiled" : "UNAVAILABLE", REXCVAR_GET(pdz_native_rectlist) ? "on" : "off",
                 depth20e4::CurrentMode(), blend7e3::CurrentMode());
+    // (Sun 20 Dec night, B1: pdz_pt_prepare_pt_first_Sun20Dec) path tracing's pipelines BEFORE Rare's warm-up starts: the
+    // two shared the driver, and a second start spent ~10 s of its wait behind Rare's 7000 (log 043: pass 22 from the disk
+    // cache in 9.8 s, while the same pipeline took 0.2 s alone). Rare's warm-up then runs during the intro, as before.
+    const bool pt_first = REXCVAR_GET(pdz_pt_prepare_pt_first_Sun20Dec);
+    if (pt_first)
+    {
+      fxrt::PrewarmShaders();
+      fxrt::PrewarmPipelines(*dev);
+    }
     if (REXCVAR_GET(pdz_native_pso_cache))
     {
       // Reads the native_cache files and warms up on its own threads; the draws start at once (PsoStore).
@@ -2771,8 +2974,18 @@ void main(point V input[1], inout TriangleStream<V> stream)
                     "warm-up ({} of {} made)",
                     ms, impl_->store->warm_done(), impl_->store->warm_total());
       }
+      if (REXCVAR_GET(pdz_pt_clone_pipelines_Fri18Dec))
+      {
+        impl_->clone_store = new PsoStore();
+        impl_->clone_store->Start(dev->device(), root_signature_, impl_->root_id, impl_->point_gs != nullptr, true);
+      }
       std::atexit([]() {
         PipelineCache &p = PipelineCache::Get();
+        if (p.impl_ && p.impl_->clone_store)
+        {
+          REXLOG_INFO("pdz_pt_clone_pipelines: patched copies' pipelines: {} from the start's warm-up, {} made in play ({:.0f} ms of workers, {} over 100 ms)",
+                      p.impl_->clone_warm, p.impl_->clone_made, p.impl_->clone_ms, p.impl_->clone_late);
+        }
         if (p.impl_ && p.impl_->store)
         {
           p.impl_->LogSummary("exit", p.pso_live());
@@ -2780,7 +2993,79 @@ void main(point V input[1], inout TriangleStream<V> stream)
       });
     }
     depth20e4::PreloadCompiler(); // pdz_native_dxc_preload: the variants' compiler on a worker now, not mid-level
+    // (Tue 15 Dec, item 6: pdz_pt_shader_cache_Tue15Dec) full path tracing on at start: its passes' programs are read from
+    // the disk cache or compiled on worker threads from now on (the menus), not at the first frame of a level
+    if (!pt_first)
+    {
+      fxrt::PrewarmShaders();
+      fxrt::PrewarmPipelines(*dev); // (Wed 16 Dec, A1)
+    }
     return true;
+  }
+
+  void PrepareBeforeGameStarts()
+  {
+    // (Mon 21 Dec) the one loading box: with path tracing off too, and Rare's own pipelines and shader files with it (they
+    // were made during the intro): nothing prepares once the game runs
+    const bool box = setup_ui::LoadingBoxOn() && Enabled();
+    const bool pt_first = REXCVAR_GET(pdz_pt_prepare_before_intro_Sun20Dec) && REXCVAR_GET(pdz_pt_full_Thu03Dec);
+    if (!pt_first && !box)
+    {
+      return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = PipelineCache::Get().Init();
+    if (box && ok)
+    {
+      const auto w0 = std::chrono::steady_clock::now();
+      const auto since = [&w0] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count(); };
+      setup_ui::LoadingBoxStage(pt_first ? 0.95 : 0.42, 0.98, L"Finishing the graphics");
+      uint32_t done = 0, total = 0;
+      double pipelines_s = 0.0;
+      bool files = false;
+      const auto wait = [&](setup_ui::State *s) {
+        while (PipelineCache::Get().StartWarmupsRunning() && since() < 300.0)
+        {
+          PipelineCache::Get().WaitStartWarmups(20.0, done, total);
+          if (s)
+          {
+            std::lock_guard<std::mutex> lock(s->mutex);
+            s->line1 = fmt::format(L"Finishing the graphics: {} of {}", done, total);
+            s->progress = total ? 0.9 * double(done) / double(total) : 0.0;
+          }
+        }
+        PipelineCache::Get().WaitStartWarmups(0.0, done, total);
+        pipelines_s = since();
+        // the shader files' read (into Windows' own file memory: nothing is made): at most 15 s more, it can go on after that
+        while (ShaderFilesBeingRead() && since() < pipelines_s + 15.0)
+        {
+          Sleep(20);
+        }
+        files = !ShaderFilesBeingRead();
+      };
+      if (setup_ui::LoadingBoxIsOpen())
+      {
+        setup_ui::State state;
+        setup_ui::RunWithProgress(L"PDZ Restored: loading", state, [&](setup_ui::State &s) { wait(&s); });
+      }
+      else
+      {
+        wait(nullptr); // (a quiet test run: the same work, no window)
+      }
+      REXLOG_INFO("pdz_one_loading_box: before the game's first instruction: {} of {} of Rare's pipelines made or read{} "
+                  "({:.1f} s), the shader files {} ({:.1f} s more)",
+                  done, total, PipelineCache::Get().StartWarmupsRunning() ? ", STILL RUNNING after 300 s" : ", none left to make",
+                  pipelines_s, files ? "read" : "still being read (reads only)", since() - pipelines_s);
+    }
+    setup_ui::LoadingBoxStage(0.98, 1.0, L"Starting the game");
+    if (!pt_first)
+    {
+      return;
+    }
+    REXLOG_INFO("pdz_pt_prepare: path tracing prepared before the game started (before the intro): {:.1f} s{} "
+                "(pdz_pt_prepare_before_intro_Sun20Dec)",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                ok ? "" : "; the pipeline cache could not start here, the first draw tries again");
   }
 
   void PipelineCache::WaitForWarmupAtLevelStart(const char *level)
@@ -2797,6 +3082,25 @@ void main(point V input[1], inout TriangleStream<V> stream)
                 "pdz_native_pso_level_wait_ms",
                 level ? level : "", ms, before, total, store->warm_done(),
                 store->warm_running() ? "; still running, the rest made in play" : "");
+  }
+
+  bool PipelineCache::StartWarmupsRunning() const
+  {
+    return impl_ && ((impl_->store && impl_->store->warm_running()) || (impl_->clone_store && impl_->clone_store->warm_running()));
+  }
+
+  void PipelineCache::WaitStartWarmups(double max_ms, uint32_t &done, uint32_t &total)
+  {
+    done = total = 0;
+    for (PsoStore *s : {impl_ ? impl_->store : nullptr, impl_ ? impl_->clone_store : nullptr})
+    {
+      if (s)
+      {
+        s->WaitDone(max_ms);
+        done += s->warm_done();
+        total += s->warm_total();
+      }
+    }
   }
 
   void PipelineCache::FirstUseTotals(uint32_t &created, uint32_t &built_at_draw, double &built_ms) const
@@ -2866,6 +3170,11 @@ void main(point V input[1], inout TriangleStream<V> stream)
     if (impl_ && impl_->store)
     {
       impl_->store->MaybeSave(frame); // pdz_native_pso_cache: a few atomic loads unless a save is due
+      if (impl_->clone_store)
+      {
+        impl_->clone_store->MaybeSave(frame);
+        impl_->ClonePoll();
+      }
       // The summary line once a minute while misses keep coming (at 60 fps), and at exit (Init's atexit).
       if (frame % 3600 == 0 && frame != 0 && impl_->first_use != impl_->summary_logged_first_use)
       {
@@ -3114,7 +3423,7 @@ void main(point V input[1], inout TriangleStream<V> stream)
     {
       key.depth_bias = IntegerPolygonOffset(tf.depth_float24, polygon_offset);
       // 1/16 subpixel unit (xenos::kPolygonOffsetScaleSubpixelUnit), scaled with the host resolution.
-      key.slope_bias = polygon_scale * (1.0f / 16.0f) * float(tf.resolution_scale ? tf.resolution_scale : 1);
+      key.slope_bias = polygon_scale * (1.0f / 16.0f) * (tf.resolution_scale > 0.0f ? tf.resolution_scale : 1.0f);
     }
     key.topology_type = uint32_t(topo.type);
     // Primitive reset (native_draw.cpp picks the value for the bound index format): host strips only; expanded
@@ -3151,6 +3460,30 @@ void main(point V input[1], inout TriangleStream<V> stream)
     {
       it->second.last_used_frame = frame_; // pdz_native_pso_cap LRU
       return it->second.pso ? &it->second : nullptr;
+    }
+    // (Fri 18 Dec, item A: pdz_pt_clone_pipelines_Fri18Dec) a patched copy: from the start's warm-up or a worker thread, never
+    // made here; until it is there the draw takes the copy's base shader (Rare's own program)
+    if (impl_->clone_store && ps->variant_salt && ps->variant_base && !topo.points)
+    {
+      Pipeline c;
+      c.topology = topo;
+      c.last_used_frame = frame_;
+      const int got = impl_->ClonePso(root_signature_, key, h, vs, ps, depth_dxil ? depth_dxil : (blend_dxil ? blend_dxil->data() : nullptr),
+                                      depth_dxil ? depth_dxil_size : (blend_dxil ? blend_dxil->size() : 0), frame_, c);
+      if (got == 0)
+      {
+        return Lookup(vs, ps->variant_base, prim, rs, tf, strip_cut);
+      }
+      if (got > 0)
+      {
+        ++impl_->generation;
+        Pipeline &np = impl_->pipelines[h];
+        np = c;
+        ++pso_count_;
+        np.creations = pso_count_;
+        return &np;
+      }
+      // (failed: the normal path below logs it and takes its fallbacks)
     }
     ++impl_->generation; // pdz_native_draw_memo: the map changes (and, below, what a failed variant's key becomes)
     Pipeline &p = impl_->pipelines[h];
@@ -3446,3 +3779,131 @@ void main(point V input[1], inout TriangleStream<V> stream)
   } // namespace pipeline_seed
 } // namespace pdz::native
 
+// (Tue 1 Dec, effects lab) The stream-output capture pipelines (ported from the parked RT prototype ce04c3b; here with
+// w: the main camera is a perspective one). Outside the PSO cache, the pipeline library and the warm-up on purpose.
+namespace pdz::native
+{
+  ID3D12PipelineState *PipelineCache::SoCapturePso(const NativeShader *vs, uint32_t topology_type, uint32_t strip_cut,
+                                                   uint32_t ds_format, bool *has_uv, uint32_t uv_interp)
+  {
+    struct Entry
+    {
+      ID3D12PipelineState *pso;
+      bool uv;
+    };
+    static std::unordered_map<uint64_t, Entry> cache; // draw thread only
+    const uint64_t parts[4] = {uint64_t(reinterpret_cast<uintptr_t>(vs)), vs->input_layout_hash,
+                               uint64_t(topology_type) | (uint64_t(strip_cut) << 8) | (uint64_t(uv_interp) << 16), ds_format};
+    const uint64_t key = XXH3_64bits(parts, sizeof(parts));
+    if (auto it = cache.find(key); it != cache.end())
+    {
+      *has_uv = it->second.uv;
+      return it->second.pso;
+    }
+    NativeDevice *dev = NativeDevice::Existing();
+    ID3D12PipelineState *pso = nullptr;
+    bool uv = false;
+    if (dev && root_signature_ && !vs->dxil.empty())
+    {
+      std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
+      elements.reserve(vs->inputs.size());
+      for (const ShaderVertexInput &v : vs->inputs)
+      {
+        D3D12_INPUT_ELEMENT_DESC e = {};
+        e.SemanticName = "ATTR";
+        e.SemanticIndex = v.attr;
+        e.Format = v.format;
+        e.InputSlot = v.stream;
+        e.AlignedByteOffset = v.offset;
+        e.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+        elements.push_back(e);
+      }
+      // (Wed 2 Dec) the texture coordinate of interpolator uv_interp (path tracing: the mesh UV), else the first
+      // (Fri 4 Dec) bits 8 up: the view-space normal's interpolator + 1 (0 = none)
+      // (Sat 5 Dec, evening) bit 31: the second coordinate alone (8 bytes a vertex: interpolator uv_interp's x and y), for
+      // the traced scene's second per-vertex slot. No fall-back: a program without that interpolator gives no pipeline.
+      const bool only2 = (uv_interp & 0x80000000u) != 0;
+      uv_interp &= 0x7FFFFFFFu;
+      const uint32_t normal_interp = only2 ? 0u : uv_interp >> 8;
+      // (Sun 6 Dec) with bit 31, bit 8: that interpolator's z and w instead (a water program's per-vertex value is its w)
+      const BYTE second_start = only2 && (uv_interp & 0x100u) ? 2 : 0;
+      uv_interp &= 0xFFu;
+      const D3D12_SO_DECLARATION_ENTRY so_two[] = {{0, "TEXCOORD", uv_interp, second_start, 2, 0}};
+      static const UINT strides2[] = {8};
+      const D3D12_SO_DECLARATION_ENTRY so_both[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", uv_interp, 0, 2, 0}, {0, "TEXCOORD", normal_interp - 1u, 0, 2, 0}};
+      const D3D12_SO_DECLARATION_ENTRY so_uv[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", uv_interp, 0, 2, 0}, {0, nullptr, 0, 0, 2, 0}};
+      const D3D12_SO_DECLARATION_ENTRY so_uv0[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 0, 0, 2, 0}, {0, nullptr, 0, 0, 2, 0}};
+      static const D3D12_SO_DECLARATION_ENTRY so_gap[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, nullptr, 0, 0, 4, 0}};
+      static const UINT strides[] = {32};
+      const bool with_normal = normal_interp != 0 && normal_interp - 1u != uv_interp;
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
+      d.pRootSignature = root_signature_;
+      d.VS.pShaderBytecode = vs->dxil.data();
+      d.VS.BytecodeLength = vs->dxil.size();
+      d.StreamOutput.pSODeclaration = only2 ? so_two : with_normal ? so_both : so_uv;
+      d.StreamOutput.NumEntries = only2 ? 1 : 3;
+      d.StreamOutput.pBufferStrides = only2 ? strides2 : strides;
+      d.StreamOutput.NumStrides = 1;
+      d.StreamOutput.RasterizedStream = D3D12_SO_NO_RASTERIZED_STREAM;
+      d.SampleMask = ~0u;
+      d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+      d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+      d.RasterizerState.DepthClipEnable = TRUE;
+      for (D3D12_RENDER_TARGET_BLEND_DESC &rt : d.BlendState.RenderTarget)
+      {
+        rt.SrcBlend = rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+        rt.DestBlend = rt.DestBlendAlpha = D3D12_BLEND_ZERO;
+        rt.BlendOp = rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        rt.LogicOp = D3D12_LOGIC_OP_NOOP;
+        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+      }
+      d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+      d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+      d.DepthStencilState.FrontFace = {D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP,
+                                       D3D12_COMPARISON_FUNC_ALWAYS};
+      d.DepthStencilState.BackFace = d.DepthStencilState.FrontFace;
+      d.InputLayout.pInputElementDescs = elements.empty() ? nullptr : elements.data();
+      d.InputLayout.NumElements = UINT(elements.size());
+      d.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE(strip_cut);
+      d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE(topology_type);
+      d.NumRenderTargets = 0;
+      d.DSVFormat = DXGI_FORMAT(ds_format);
+      d.SampleDesc.Count = 1;
+      const SlowPipeline slow{"the traced scene's capture", uint64_t(d.VS.BytecodeLength), 0};
+      HRESULT hr = dev->device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
+      if (FAILED(hr) && with_normal)
+      {
+        pso = nullptr;
+        d.StreamOutput.pSODeclaration = so_uv;
+        hr = dev->device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
+      }
+      if (FAILED(hr) && uv_interp != 0 && !only2)
+      {
+        pso = nullptr;
+        d.StreamOutput.pSODeclaration = so_uv0; // the VS has no such interpolator
+        hr = dev->device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
+      }
+      uv = SUCCEEDED(hr);
+      if (FAILED(hr) && !only2)
+      {
+        pso = nullptr;
+        d.StreamOutput.pSODeclaration = so_gap;
+        d.StreamOutput.NumEntries = 2;
+        hr = dev->device()->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
+      }
+      static uint32_t logged = 0;
+      if (FAILED(hr))
+      {
+        pso = nullptr;
+        if (!only2 && logged++ < 8) // (a second-coordinate pipeline may fail: the program has no such interpolator)
+        {
+          REXLOG_WARN("pdz_fx_rt: capture pipeline for vs {:016x} failed ({:#x}): its draws are not captured", vs->hash,
+                      uint32_t(hr));
+        }
+      }
+    }
+    cache.emplace(key, Entry{pso, uv});
+    *has_uv = uv;
+    return pso;
+  }
+} // namespace pdz::native

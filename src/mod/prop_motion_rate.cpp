@@ -578,6 +578,10 @@ namespace pdz::camlog
 {
   void Tick(PPCContext &ctx, uint8_t *base); // camera_log_Wed25Nov.cpp
 }
+namespace pdz::native::pt::surf
+{
+  void Tick(PPCContext &ctx, uint8_t *base); // pt_surface_probe_Mon07Dec.cpp
+}
 namespace pdz::lantern
 {
   void Frame(PPCContext &ctx, uint8_t *base); // lantern_fire_Sat28Nov.cpp
@@ -597,6 +601,7 @@ REX_HOOK_RAW(sub_824E8BC8)
   { pdz::spike::Scope s("anim sounds rolls"); pdz::animsnd::Tick(ctx, base); } // Wed 25 Nov: animation sounds, motors, rolls
   { pdz::spike::Scope s("lantern fire"); pdz::lantern::Frame(ctx, base); } // Sat 28 Nov: pdz_snd_lantern_fire_Sat28Nov
   { pdz::spike::Scope s("camera log"); pdz::camlog::Tick(ctx, base); }     // Wed 25 Nov: pdz_camera_frame_log (log only)
+  { pdz::spike::Scope s("pt surface probe"); pdz::native::pt::surf::Tick(ctx, base); } // Mon 7 Dec: path tracing testing tool (read only)
   const double dt = ctx.f1.f64;
   __imp__sub_824E8BC8(ctx, base);
   if (!g_lab_n || !(REXCVAR_GET(pdz_lab_prop_log) || REXCVAR_GET(pdz_lab_grate_log)))

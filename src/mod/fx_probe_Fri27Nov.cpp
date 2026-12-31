@@ -195,9 +195,17 @@ namespace
   }
 } // namespace
 
+namespace pdz::snow
+{
+  void Frame(PPCContext &ctx, uint8_t *base);
+  uint32_t DrawBegin(uint8_t *base); // (part 3) the traced flakes
+  void DrawEnd(uint8_t *base, uint32_t em);
+}
+
 // particleSystemTick: once a game frame.
 REX_HOOK_RAW(sub_82610D50)
 {
+  pdz::snow::Frame(ctx, base); // Mon 21 Dec: pdz_restore_rare_snow_Mon21Dec (rare_snow_Mon21Dec.cpp)
   if (On())
   {
     std::lock_guard lock(g_mu);
@@ -224,7 +232,9 @@ REX_HOOK_RAW(sub_82619100)
     std::lock_guard lock(g_mu);
     ++g_draws_since_tick, ++g_draw_calls;
   }
+  const uint32_t snow = pdz::snow::DrawBegin(base); // Mon 21 Dec, snow job part 3: pdz_pt_snow_traced_Mon21Dec
   __imp__sub_82619100(ctx, base);
+  pdz::snow::DrawEnd(base, snow);
 }
 
 // An emitter's tick (r3 = the emitter, f1 = dt): after it, +0x64 is its world place this frame.

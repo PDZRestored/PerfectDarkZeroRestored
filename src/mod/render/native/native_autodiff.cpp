@@ -57,6 +57,7 @@
 #include <rex/ui/presenter.h>
 
 #include "native.h"
+#include "../../pt_audit_Tue15Dec.h" // (Tue 15 Dec) the switch audit measures a frame
 #include "native_autodiff.h"
 #include "native_device.h"
 #include "native_draw.h"
@@ -1175,6 +1176,11 @@ namespace pdz::native::autodiff
     // The writer thread: 8-bit RGB, PNG, then the mark's one log line with the files.
     void WriteMark(MarkJob job)
     {
+      if (job.request.number == pdz::audit::kMark) // (Tue 15 Dec, testing tool) measured, not written
+      {
+        pdz::audit::Score(job.native_raw, job.native_width, job.native_height);
+        return;
+      }
       std::string files;
       const auto add = [&files](const std::string &text) { files += files.empty() ? text : ", " + text; };
       const auto write = [&add](const std::string &path, const Image &img) {

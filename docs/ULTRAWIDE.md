@@ -66,4 +66,5 @@ The same setting covers screens narrower than 16:9 (a Steam Deck's 1280x800, a 1
 - Menus, loading screens, videos, cutscenes and split screen stay 16:9, with bars above and below.
 - How: the projection is rebuilt with the aspect x 0.9 and a taller vertical angle (its tangent over 0.9), so the
   horizontal angle is exactly the game's; the aim, the HUD's pins and the weapon spread keep the game's own values.
-- The settings window's Display tab row is now "Screen shape": Off / Auto / 16:10 / 21:9 / 32:9.
+- The settings window's Display tab row is "Aspect ratio": Auto / 16:9 / 16:10 / 21:9 / 32:9. 16:9 is the setting's
+  `"off"` (always 16:9); the setting and its values are unchanged.

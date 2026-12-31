@@ -8,8 +8,11 @@
 // list and resources serial. The SDK's presenter and the Xenia plugin submit to the same queue from other
 // threads; D3D12 queues are thread-safe, and our fences only track our own submissions.
 #include "native_device.h"
+#include "native_safe_exit_Wed09Dec.h" // (Wed 9 Dec) safe exit
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <iterator>
@@ -42,6 +45,8 @@ REXCVAR_DEFINE_BOOL(pdz_debug_poison_new_resources, false, "Render",
                     "bright magenta before the game writes it, so anything sampled before it is written shows magenta "
                     "(the AMD garbage hunt)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(pdz_debug_gpu_breadcrumbs_Fri04Dec, false, "Debug",
+                    "After a GPU hang the log says which step of the frame the GPU was in (D3D12's breadcrumbs). Read when the game starts");
 REXCVAR_DEFINE_BOOL(pdz_debug_gpu_validation, false, "Render",
                     "Debug (off, very slow): the D3D12 debug layer with GPU-based validation (uninitialised "
                     "descriptors, resource states, out-of-range reads checked on the GPU); use with --d3d12_debug=true "
@@ -60,11 +65,34 @@ REXCVAR_DEFINE_BOOL(pdz_native_gpu_passes, false, "Render",
                     "Native renderer measurement (performance pass): a GPU timestamp at each pass boundary of the frame "
                     "(new render targets, a clear, a resolve, the present chain), the time to the next boundary "
                     "charged to that pass's kind (shadow-map draws / clears / resolves, main-scene draws, other "
-                    "targets, other clears / resolves, present). Logs a 'pdz_native: gpu passes' line every 600 "
+                    "targets, other clears / resolves, present). Logs a 'pdz_native: gpu passes' line every 120 "
                     "frames: GPU ms per frame and passes per frame of each kind. Off = no extra timestamps.");
+REXCVAR_DEFINE_BOOL(pdz_pt_pass_log_Fri25Dec, true, "Render",
+                    "Path tracing, log only (Fri 25 Dec, the speed fault): while path tracing is on, the GPU time of each "
+                    "pass of the frame is measured (the same timestamps as pdz_native_gpu_passes). The log gets one "
+                    "'pdz_pt_pass_log' line every 10 s (frames, ms a frame, the longest frame, GPU ms a frame by pass) "
+                    "and one line for each run of frames over 30 ms, with the pass that grew against the frames before "
+                    "it. No line per frame. Off = no extra timestamps, no lines")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+extern std::string g_last_passes; // native_fx_rt_Tue01Dec.cpp
+namespace pdz::native::pt
+{
+  bool FullOn(); // native_pt_Wed02Dec.cpp
+}
 namespace pdz::native
 {
+  namespace
+  {
+    std::atomic<bool> g_want_gpu_ms{false};
+    std::atomic<float> g_last_gpu_ms{0.0f};
+    // (Fri 25 Dec, pdz_pt_pass_log_Fri25Dec) the pass timestamps are wanted: by the measuring switch, or by the log while path tracing is on
+    bool PassLogOn() { return REXCVAR_GET(pdz_pt_pass_log_Fri25Dec) && pt::FullOn(); }
+    bool PassesWanted() { return REXCVAR_GET(pdz_native_gpu_passes) || PassLogOn(); }
+  } // namespace
+  void WantGpuMs(bool on) { g_want_gpu_ms.store(on, std::memory_order_relaxed); }
+  float LastGpuMs() { return g_last_gpu_ms.load(std::memory_order_relaxed); }
+
   struct NativeDevice::Impl
   {
     static constexpr uint32_t kFrames = 3;
@@ -235,6 +263,7 @@ namespace pdz::native
       }
       D3D12_RANGE none{0, 0};
       ts_readback->Unmap(0, &none);
+      g_last_gpu_ms.store(float(double(ticks) * 1000.0 / double(ts_frequency)), std::memory_order_relaxed);
       pdz::timing::AddNativeGpuUs(uint64_t(double(ticks) * 1000000.0 / double(ts_frequency)));
     }
 
@@ -345,8 +374,170 @@ namespace pdz::native
       pass_list_first[slot] = n;
     }
 
-    // BeginFrame, after the slot's fence wait.
-    void PassCollect()
+    static const char *PassName(uint32_t kind)
+    {
+      static const char *const kNames[kPassKinds] = {"shadow draws", "shadow clears", "shadow resolves",
+                                                     "main draws",   "main clears",   "main resolves",
+                                                     "other draws",  "other clears",  "other resolves",
+                                                     "present",
+                                                     "manga copy",   "manga style",   "manga sharpen",
+                                                     "fx light",     "fx post",       "fx rt build",   "fx rt trace",
+                                                     "pt full trace", "pt full denoise", "pt full reflections",
+                                                     "pt mirror",    "pt refl filter", "pt glass",      "pt water",
+                                                     "pt rr guides", "pt rr",          "pt composite",  "pt inset",
+                                                     "pt rtxdi tiles", "pt rx initial", "pt rx temporal", "pt rx spatial", "pt rx shade",
+                                                     "pt sharc",       "pt nee cache",
+                                                     "pt expose",      "pt prep"};
+      return kind < kPassKinds ? kNames[kind] : "?";
+    }
+
+    // (Fri 25 Dec, the finish job, item 1d: pdz_pt_pass_log_Fri25Dec) THE SPEED FAULT'S LOG. A frame's time is the time from its
+    // BeginFrame to the next one (kept by frame number until its GPU times have come back, three frames later). Every 10 s one
+    // line: the frames, their mean and longest time, and the GPU time a frame of each pass. A run of frames over 30 ms gets one
+    // line when it ends: the GPU time a frame of the run against the frames before it, and the passes that grew. At most 6 run
+    // lines in 10 s (the rest are counted in the 10 s line). Nothing is written per frame
+    std::chrono::steady_clock::time_point wall_last{};
+    bool wall_have = false;
+    float wall_ms[16] = {};
+    struct PassLog
+    {
+      std::chrono::steady_clock::time_point from{};
+      bool started = false, base_have = false;
+      double sum[kPassKinds] = {}, base[kPassKinds] = {}, run_sum[kPassKinds] = {};
+      double wall_sum = 0.0, wall_most = 0.0, base_wall = 0.0, run_wall_sum = 0.0, run_wall_most = 0.0;
+      uint32_t frames = 0, over30 = 0, run = 0, run_lines = 0, runs_held = 0;
+    } plog;
+
+    void PassLogRunEnd()
+    {
+      PassLog &p = plog;
+      if (p.run_lines < 6 && p.base_have)
+      {
+        ++p.run_lines;
+        double total = 0.0, total_base = 0.0;
+        uint32_t top[3] = {kPassKinds, kPassKinds, kPassKinds};
+        double grew[3] = {0.0, 0.0, 0.0};
+        for (uint32_t k = 0; k < kPassKinds; ++k)
+        {
+          const double now = p.run_sum[k] / p.run, d = now - p.base[k];
+          total += now;
+          total_base += p.base[k];
+          for (uint32_t s = 0; s < 3; ++s)
+          {
+            if (d > grew[s])
+            {
+              for (uint32_t m = 2; m > s; --m)
+              {
+                grew[m] = grew[m - 1];
+                top[m] = top[m - 1];
+              }
+              grew[s] = d;
+              top[s] = k;
+              break;
+            }
+          }
+        }
+        std::string what;
+        for (uint32_t s = 0; s < 3 && top[s] < kPassKinds && grew[s] >= 0.5; ++s)
+        {
+          what += fmt::format("{}{} +{:.1f} ms ({:.1f} against {:.1f})", s ? ", " : "", PassName(top[s]), grew[s],
+                              p.run_sum[top[s]] / p.run, p.base[top[s]]);
+        }
+        const double wall = p.run_wall_sum / p.run;
+        if (what.empty() || total - total_base < 0.4 * (wall - p.base_wall))
+        {
+          what += fmt::format("{}the GPU passes explain {:.1f} ms of the {:.1f} ms the frames grew by: the rest went outside them (the game's "
+                              "own work, a wait, or something else on the PC)",
+                              what.empty() ? "no pass grew by half a millisecond; " : "; ", std::max(total - total_base, 0.0), wall - p.base_wall);
+        }
+        REXLOG_INFO("pdz_pt_pass_log: {} frame(s) in a row over 30 ms (mean {:.1f} ms, longest {:.1f}; the frames before: {:.1f} ms). GPU work a "
+                    "frame {:.1f} ms against {:.1f} before. Grew: {}",
+                    p.run, wall, p.run_wall_most, p.base_wall, total, total_base, what);
+      }
+      else
+      {
+        ++p.runs_held;
+      }
+      p.run = 0;
+      p.run_wall_sum = p.run_wall_most = 0.0;
+      std::fill(std::begin(p.run_sum), std::end(p.run_sum), 0.0);
+    }
+
+    void PassLogFrame(const double *fm, double wall)
+    {
+      PassLog &p = plog;
+      const auto now = std::chrono::steady_clock::now();
+      if (!p.started)
+      {
+        p.started = true;
+        p.from = now;
+      }
+      const bool slow = wall > 30.0;
+      if (slow)
+      {
+        ++p.over30;
+        ++p.run;
+        p.run_wall_sum += wall;
+        p.run_wall_most = std::max(p.run_wall_most, wall);
+        for (uint32_t k = 0; k < kPassKinds; ++k)
+        {
+          p.run_sum[k] += fm[k];
+        }
+      }
+      if (p.run && (!slow || p.run >= 240))
+      {
+        PassLogRunEnd();
+      }
+      if (!slow)
+      {
+        // the frames a run is compared with: a mean over about the last second of frames that were not slow
+        for (uint32_t k = 0; k < kPassKinds; ++k)
+        {
+          p.base[k] = p.base_have ? p.base[k] + (fm[k] - p.base[k]) / 48.0 : fm[k];
+        }
+        p.base_wall = p.base_have ? p.base_wall + (wall - p.base_wall) / 48.0 : wall;
+        p.base_have = true;
+      }
+      for (uint32_t k = 0; k < kPassKinds; ++k)
+      {
+        p.sum[k] += fm[k];
+      }
+      ++p.frames;
+      p.wall_sum += wall;
+      p.wall_most = std::max(p.wall_most, wall);
+      const double seconds = std::chrono::duration<double>(now - p.from).count();
+      if (seconds < 10.0)
+      {
+        return;
+      }
+      uint32_t order[kPassKinds];
+      double total = 0.0;
+      for (uint32_t k = 0; k < kPassKinds; ++k)
+      {
+        order[k] = k;
+        total += p.sum[k];
+      }
+      std::sort(std::begin(order), std::end(order), [&](uint32_t a, uint32_t b) { return p.sum[a] > p.sum[b]; });
+      std::string parts;
+      for (uint32_t k : order)
+      {
+        if (p.sum[k] / p.frames >= 0.05)
+        {
+          parts += fmt::format("{}{} {:.2f}", parts.empty() ? "" : ", ", PassName(k), p.sum[k] / p.frames);
+        }
+      }
+      REXLOG_INFO("pdz_pt_pass_log: last {:.0f} s: {} frames, {:.1f} ms a frame ({:.1f} a second), longest {:.1f} ms, {} over 30 ms ({} run(s) "
+                  "of them not given a line) | GPU ms a frame: total {:.2f} | {}",
+                  seconds, p.frames, p.wall_sum / p.frames, double(p.frames) / seconds, p.wall_most, p.over30, p.runs_held, total / p.frames,
+                  parts);
+      p.from = now;
+      p.frames = p.over30 = p.run_lines = p.runs_held = 0;
+      p.wall_sum = p.wall_most = 0.0;
+      std::fill(std::begin(p.sum), std::end(p.sum), 0.0);
+    }
+
+    // BeginFrame, after the slot's fence wait. wall: that frame's own time (ms; under 0 = not known)
+    void PassCollect(double wall, bool log_on)
     {
       const uint32_t n = pass_count[slot];
       pass_count[slot] = 0;
@@ -364,34 +555,43 @@ namespace pdz::native
       }
       const uint64_t *t = static_cast<const uint64_t *>(mapped) + first;
       const double ms_per_tick = 1000.0 / double(pass_frequency);
+      double frame_ms[kPassKinds] = {};
       for (uint32_t i = 0; i + 1 < n; ++i)
       {
         const uint8_t kind = pass_kind[slot][i];
-        if (kind == kPassEnd)
+        if (kind == kPassEnd || kind >= kPassKinds)
         {
           continue;
         }
-        pass_ms[kind] += t[i + 1] > t[i] ? double(t[i + 1] - t[i]) * ms_per_tick : 0.0;
+        const double ms = t[i + 1] > t[i] ? double(t[i + 1] - t[i]) * ms_per_tick : 0.0;
+        pass_ms[kind] += ms;
+        frame_ms[kind] += ms;
         ++pass_marks[kind];
       }
       D3D12_RANGE none{0, 0};
       pass_readback->Unmap(0, &none);
-      if (++pass_frames < 600)
+      if (log_on && wall >= 0.0)
+      {
+        PassLogFrame(frame_ms, wall);
+      }
+      if (!REXCVAR_GET(pdz_native_gpu_passes))
+      {
+        // (the measuring switch's own line is not asked for: its window does not run)
+        std::fill(std::begin(pass_ms), std::end(pass_ms), 0.0);
+        std::fill(std::begin(pass_marks), std::end(pass_marks), 0);
+        pass_frames = 0;
+        return;
+      }
+      if (++pass_frames < 120)
       {
         return;
       }
-      static const char *const kNames[kPassKinds] = {"shadow draws", "shadow clears", "shadow resolves",
-                                                     "main draws",   "main clears",   "main resolves",
-                                                     "other draws",  "other clears",  "other resolves",
-                                                     "present",
-                                                     "manga copy",   "manga style",   "manga sharpen",
-                                                     "fx light",     "fx post"};
       double total = 0.0;
       std::string parts;
       for (uint32_t k = 0; k < kPassKinds; ++k)
       {
         total += pass_ms[k];
-        parts += fmt::format("{}{} {:.3f} ({:.1f})", k ? ", " : "", kNames[k], pass_ms[k] / pass_frames,
+        parts += fmt::format("{}{} {:.3f} ({:.1f})", k ? ", " : "", PassName(k), pass_ms[k] / pass_frames,
                              double(pass_marks[k]) / pass_frames);
       }
       REXLOG_INFO("pdz_native: gpu passes ({} frames): total {:.3f} ms/frame | ms/frame (passes/frame): {} | marks "
@@ -748,7 +948,18 @@ namespace pdz::native
     }
     ReleaseCompleted(); // deferred releases whose fence has passed
     im.TimestampCollect(); // pdz_frame_timing: the GPU time of this slot's previous frame (complete now)
-    im.PassCollect();      // pdz_native_gpu_passes
+    {
+      // (Fri 25 Dec, pdz_pt_pass_log_Fri25Dec) the last frame's own time, kept by frame number for when its GPU times come back
+      const auto wall_now = std::chrono::steady_clock::now();
+      if (im.wall_have && frame_index_ > 0)
+      {
+        im.wall_ms[(frame_index_ - 1) & 15u] = float(std::chrono::duration<double, std::milli>(wall_now - im.wall_last).count());
+      }
+      im.wall_last = wall_now;
+      const bool known = im.wall_have && frame_index_ >= Impl::kFrames + 1;
+      im.wall_have = true;
+      im.PassCollect(known ? double(im.wall_ms[(frame_index_ - Impl::kFrames) & 15u]) : -1.0, PassLogOn()); // pdz_native_gpu_passes
+    }
 
     // pdz_native_upload_shrink (REVIEW2.md M1): a buffer that grew for a burst is otherwise kept for the session, in
     // each slot that saw one. The slot's earlier frames are complete (the wait above), and this frame has not
@@ -799,11 +1010,11 @@ namespace pdz::native
     rec_.StartIfWanted(frame_index_); // pdz_native_record_workers (once; the list is closed, the replay thread idle)
     list_->Reset(f.allocator, nullptr);
     rec_.SetOpen(true);
-    if (pdz::timing::Enabled() && im.EnsureTimestamps(device_, queue_))
+    if ((pdz::timing::Enabled() || g_want_gpu_ms.load(std::memory_order_relaxed)) && im.EnsureTimestamps(device_, queue_))
     {
       im.TimestampBegin(&rec_);
     }
-    if (REXCVAR_GET(pdz_native_gpu_passes))
+    if (PassesWanted())
     {
       im.EnsurePasses(device_, queue_);
     }
@@ -836,8 +1047,14 @@ namespace pdz::native
     rec_.SetOpen(false);
     list_->Close();
     ID3D12CommandList *lists[1] = {list_};
-    asyncup::BeforeDirectSubmit(queue_); // pdz_native_async_upload: the copies this list samples (GPU-side wait)
-    queue_->ExecuteCommandLists(1, lists);
+    {
+      const safeexit::SubmitScope submit; // (Wed 9 Dec, safe exit) once the exit began the list is not run; the fence moves on
+      if (!submit.skip)
+      {
+        asyncup::BeforeDirectSubmit(queue_); // pdz_native_async_upload: the copies this list samples (GPU-side wait)
+        queue_->ExecuteCommandLists(1, lists);
+      }
+    }
     const uint64_t value = im.next_fence_value++;
     queue_->Signal(im.fence, value);
     f.fence_value = value;
@@ -854,7 +1071,7 @@ namespace pdz::native
   void NativeDevice::GpuMark(GpuPass pass)
   {
     Impl &im = *impl_;
-    if (in_frame_ && im.pass_heap && REXCVAR_GET(pdz_native_gpu_passes))
+    if (in_frame_ && im.pass_heap && PassesWanted())
     {
       im.PassMark(&rec_, uint8_t(pass));
     }
@@ -862,7 +1079,7 @@ namespace pdz::native
 
   bool NativeDevice::GpuPassesOn() const
   {
-    return in_frame_ && impl_->pass_heap && REXCVAR_GET(pdz_native_gpu_passes);
+    return in_frame_ && impl_->pass_heap && PassesWanted();
   }
 
   void NativeDevice::Flush() { SubmitOpenList(true); }
@@ -884,8 +1101,14 @@ namespace pdz::native
     rec_.SetOpen(false);
     list_->Close();
     ID3D12CommandList *lists[1] = {list_};
-    asyncup::BeforeDirectSubmit(queue_); // pdz_native_async_upload: the copies this list samples (GPU-side wait)
-    queue_->ExecuteCommandLists(1, lists);
+    {
+      const safeexit::SubmitScope submit; // (Wed 9 Dec, safe exit)
+      if (!submit.skip)
+      {
+        asyncup::BeforeDirectSubmit(queue_); // pdz_native_async_upload: the copies this list samples (GPU-side wait)
+        queue_->ExecuteCommandLists(1, lists);
+      }
+    }
     const uint64_t value = im.next_fence_value++;
     queue_->Signal(im.fence, value);
     f.fence_value = value;
@@ -903,7 +1126,7 @@ namespace pdz::native
     // allowed (no other list records into the allocator), only the allocator's own Reset needs the GPU done.
     list_->Reset(f.allocator, nullptr);
     rec_.SetOpen(true);
-    if (pdz::timing::Enabled() && im.EnsureTimestamps(device_, queue_))
+    if ((pdz::timing::Enabled() || g_want_gpu_ms.load(std::memory_order_relaxed)) && im.EnsureTimestamps(device_, queue_))
     {
       im.TimestampBegin(&rec_); // the rest of the frame: another timed list
     }
@@ -1344,10 +1567,91 @@ namespace pdz::native
     rec_.ResourceBarrier(1, &b);
   }
 
+  // (Fri 4 Dec) Once, after the device was lost: the command lists the GPU had begun and not ended, the step each was in
+  // (with the markers round it), and the memory a page fault was at.
+  void GpuBreadcrumbReport(ID3D12Device *device)
+  {
+    static std::atomic<bool> done{false};
+    if (!device || !REXCVAR_GET(pdz_debug_gpu_breadcrumbs_Fri04Dec) || done.exchange(true))
+    {
+      return;
+    }
+    REXLOG_ERROR("pdz_debug_gpu_breadcrumbs: device removed, reason 0x{:08X}", uint32_t(device->GetDeviceRemovedReason()));
+    ID3D12DeviceRemovedExtendedData1 *dred = nullptr;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dred))) || !dred)
+    {
+      return;
+    }
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 out{};
+    if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&out)))
+    {
+      for (const D3D12_AUTO_BREADCRUMB_NODE1 *n = out.pHeadAutoBreadcrumbNode; n; n = n->pNext)
+      {
+        const uint32_t at = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
+        const uint32_t marks = uint32_t(std::count(n->pCommandHistory, n->pCommandHistory + std::min(at + 1, n->BreadcrumbCount), D3D12_AUTO_BREADCRUMB_OP_SETMARKER));
+        if (at == 0 || at >= n->BreadcrumbCount)
+        {
+          continue; // not begun, or ended
+        }
+        std::string text;
+        for (uint32_t i = at >= 40 ? at - 40 : 0; i < std::min(at + 24, n->BreadcrumbCount); ++i)
+        {
+          text += fmt::format(" {}{}", i == at ? ">>" : "", int(n->pCommandHistory[i]));
+          for (uint32_t c = 0; c < n->BreadcrumbContextsCount; ++c)
+          {
+            if (n->pBreadcrumbContexts[c].BreadcrumbIndex == i && n->pBreadcrumbContexts[c].pContextString)
+            {
+              text += "(";
+              for (const wchar_t *w = n->pBreadcrumbContexts[c].pContextString; *w; ++w)
+              {
+                text += char(*w);
+              }
+              text += ")";
+            }
+          }
+        }
+        REXLOG_ERROR("pdz_debug_gpu_breadcrumbs: list {}: step {} of {}, tracing pass {} of the list:{}", n->pCommandListDebugNameA ? n->pCommandListDebugNameA : "?", at,
+                     n->BreadcrumbCount, marks, text);
+        REXLOG_ERROR("pdz_debug_gpu_breadcrumbs: passes recorded last (frame:pass):{}", g_last_passes);
+      }
+    }
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 pf{};
+    if (SUCCEEDED(dred->GetPageFaultAllocationOutput1(&pf)) && pf.PageFaultVA)
+    {
+      REXLOG_ERROR("pdz_debug_gpu_breadcrumbs: page fault at {:016X}", uint64_t(pf.PageFaultVA));
+      uint32_t left = 12;
+      for (const D3D12_DRED_ALLOCATION_NODE1 *a = pf.pHeadRecentFreedAllocationNode; a && left; a = a->pNext, --left)
+      {
+        REXLOG_ERROR("pdz_debug_gpu_breadcrumbs:   freed lately there: {} (type {})", a->ObjectNameA ? a->ObjectNameA : "?", int(a->AllocationType));
+      }
+      left = 12;
+      for (const D3D12_DRED_ALLOCATION_NODE1 *a = pf.pHeadExistingAllocationNode; a && left; a = a->pNext, --left)
+      {
+        REXLOG_ERROR("pdz_debug_gpu_breadcrumbs:   there now: {} (type {})", a->ObjectNameA ? a->ObjectNameA : "?", int(a->AllocationType));
+      }
+    }
+    dred->Release();
+  }
+
   // pdz_debug_gpu_validation: before the SDK creates the device (the app's OnPreSetup). The debug layer is process
   // wide, so the provider's own EnableDebugLayer (d3d12_debug) later finds it on.
   void EnableGpuValidationEarly()
   {
+    if (REXCVAR_GET(pdz_debug_gpu_breadcrumbs_Fri04Dec))
+    {
+      HMODULE lib = LoadLibraryW(L"d3d12.dll");
+      using GetDebugFn = HRESULT(WINAPI *)(REFIID, void **);
+      const auto get_dred = lib ? reinterpret_cast<GetDebugFn>(reinterpret_cast<void *>(GetProcAddress(lib, "D3D12GetDebugInterface"))) : nullptr;
+      ID3D12DeviceRemovedExtendedDataSettings1 *set = nullptr;
+      if (get_dred && SUCCEEDED(get_dred(IID_PPV_ARGS(&set))) && set)
+      {
+        set->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        set->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        set->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        set->Release();
+        REXLOG_INFO("pdz_debug_gpu_breadcrumbs: on");
+      }
+    }
     if (!REXCVAR_GET(pdz_debug_gpu_validation))
     {
       return;
@@ -1560,6 +1864,7 @@ namespace pdz::native
     }
     if (FAILED(hr))
     {
+      GpuBreadcrumbReport(device_);
       REXLOG_ERROR("pdz_native: CreateCommittedResource({}, {}x{}x{}, format {}) failed: 0x{:08X}", debug_name,
                    desc.Width, desc.Height, desc.DepthOrArraySize, uint32_t(desc.Format), uint32_t(hr));
       return nullptr;
@@ -1599,6 +1904,7 @@ namespace pdz::native
     }
     if (FAILED(hr))
     {
+      GpuBreadcrumbReport(device_);
       REXLOG_ERROR("pdz_native: CreateCommittedResource(buffer {}, {} bytes) failed: 0x{:08X}", debug_name, size,
                    uint32_t(hr));
       return nullptr;

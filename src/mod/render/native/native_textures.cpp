@@ -1161,7 +1161,7 @@ namespace pdz::native
 
     // `array_view`: a 1D / 2D texture as a TEXTURE2DARRAY of its slices (one for a plain texture), LookupArray.
     D3D12_CPU_DESCRIPTOR_HANDLE CreateSrv(NativeDevice &dev, HostTexture &t, DXGI_FORMAT view_format,
-                                          uint32_t fetch_swizzle, uint16_t host_swizzle, bool array_view = false)
+                                          uint32_t fetch_swizzle, uint16_t host_swizzle, bool array_view = false, bool soft = false)
     {
       D3D12_SHADER_RESOURCE_VIEW_DESC d{};
       d.Format = view_format;
@@ -1187,6 +1187,16 @@ namespace pdz::native
         {
           d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
           d.Texture2D.MipLevels = t.mips;
+          if (soft)
+          {
+            uint32_t m = 0;
+            while (m + 1 < t.mips && (std::max(t.width, t.height) >> m) > 4u)
+            {
+              ++m;
+            }
+            d.Texture2D.MostDetailedMip = m;
+            d.Texture2D.MipLevels = t.mips - m;
+          }
         }
         break;
       }
@@ -1201,6 +1211,8 @@ namespace pdz::native
 
     // SRV variants are keyed by the fetch swizzle (12 bits); kArrayVariant marks LookupArray's TEXTURE2DARRAY ones.
     constexpr uint32_t kArrayVariant = 0x1000u;
+    // (Sun 20 Dec, path tracing part A) kSoftVariant: the sizes of 4 x 4 and less alone (Textures::soft_view)
+    constexpr uint32_t kSoftVariant = 0x2000u;
 
     D3D12_CPU_DESCRIPTOR_HANDLE SrvFor(NativeDevice &dev, HostTexture &t, uint32_t fetch_swizzle,
                                        uint16_t host_swizzle)
@@ -1212,8 +1224,8 @@ namespace pdz::native
           return t.srvs[i].srv;
         }
       }
-      D3D12_CPU_DESCRIPTOR_HANDLE h = CreateSrv(dev, t, t.resource_format, fetch_swizzle & ~kArrayVariant, host_swizzle,
-                                                (fetch_swizzle & kArrayVariant) != 0);
+      D3D12_CPU_DESCRIPTOR_HANDLE h = CreateSrv(dev, t, t.resource_format, fetch_swizzle & 0xFFFu, host_swizzle,
+                                                (fetch_swizzle & kArrayVariant) != 0, (fetch_swizzle & kSoftVariant) != 0);
       if (!h.ptr)
       {
         return h; // not cached: the next lookup tries again
@@ -2537,7 +2549,7 @@ namespace pdz::native
     // with pdz_debug_poison_new_resources.
     HostTexture *GetMirrorView(NativeDevice &dev, Textures::Impl &im, const FetchDecoded &f, HostTexture &src)
     {
-      const uint64_t key = MirrorKey(f);
+      const uint64_t key = MirrorKey(f) ^ (src.versions ? uint64_t(src.scale * 8.0f) * 0x9E3779B97F4A7C15ull : 0ull); // (one per scale)
       HostTexture *v = nullptr;
       if (auto it = im.mirror_views.find(key); it != im.mirror_views.end())
       {
@@ -2556,8 +2568,8 @@ namespace pdz::native
         v->mirror_view = true;
         v->scale = src.scale;
         v->dimension = 1;
-        v->width = f.width * src.scale;
-        v->height = f.height * src.scale;
+        v->width = uint32_t(float(f.width) * src.scale);
+        v->height = uint32_t(float(f.height) * src.scale);
         v->depth = 1;
         v->array_size = 1;
         v->mips = 1;
@@ -2774,12 +2786,40 @@ namespace pdz::native
     return it == impl_->mirrors.end() || it->second->stale ? nullptr : it->second;
   }
 
-  HostTexture *Textures::GetMirror(const FetchDecoded &f)
+  HostTexture *Textures::GetMirror(const FetchDecoded &f, float want)
   {
     Impl &im = *impl_;
+    HostTexture *other_scale = nullptr;
+    auto replace = [&](HostTexture *old, HostTexture *now) {
+      im.mirrors[MirrorKey(f)] = now;
+      std::vector<HostTexture *> &same = im.mirrors_by_base[old->base_address];
+      std::replace(same.begin(), same.end(), old, now);
+      ForgetFast(im, old);
+      now->table_segment = std::max(now->table_segment, old->table_segment);
+      now->stencil_alias_wanted |= old->stencil_alias_wanted;
+      now->depth_resolve_frame = old->depth_resolve_frame;
+      now->depth_resolves = old->depth_resolves;
+      now->last_used_frame = std::max(now->last_used_frame, old->last_used_frame);
+    };
+    if (auto it = im.mirrors.find(MirrorKey(f)); want && it != im.mirrors.end() && it->second->scale != want)
+    {
+      // (DLSS upscaling) the surface resolved now has another scale than the last one: that version of the mirror
+      HostTexture *old = it->second, *v = old->versions;
+      for (; v && v != old && v->scale != want; v = v->versions)
+      {
+      }
+      if (v && v != old)
+      {
+        replace(old, v);
+      }
+      else
+      {
+        other_scale = old;
+      }
+    }
     // Called by Surfaces::Resolve right before every resolve into the mirror: note when, and what guest memory
     // held then (alias lookups only serve the mirror while that is unchanged).
-    if (auto it = im.mirrors.find(MirrorKey(f)); it != im.mirrors.end())
+    if (auto it = im.mirrors.find(MirrorKey(f)); !other_scale && it != im.mirrors.end())
     {
       HostTexture *existing = it->second;
       if (existing->stale)
@@ -2813,13 +2853,13 @@ namespace pdz::native
       return nullptr;
     }
     // Scale(); the 1344 x 1344 shadow-map textures x pdz_shadow_map_scale, as their source surface (SurfaceScale).
-    const uint32_t scale = SurfaceScale(f.width, f.height);
+    const float scale = want != 0.0f ? want : SurfaceScale(f.width, f.height);
     HostTexture *t = new HostTexture();
     t->mirror = true;
     t->scale = scale;
     t->dimension = 1;
-    t->width = f.width * scale;
-    t->height = f.height * scale;
+    t->width = uint32_t(float(f.width) * scale);
+    t->height = uint32_t(float(f.height) * scale);
     t->depth = 1;
     t->array_size = 1;
     t->mips = 1;
@@ -2870,8 +2910,17 @@ namespace pdz::native
       const FLOAT magenta[4] = {1.0f, 0.0f, 1.0f, 1.0f};
       dev->list()->ClearRenderTargetView(t->rtv, magenta, 0, nullptr);
     }
-    im.mirrors.emplace(MirrorKey(f), t);
-    im.mirrors_by_base[f.base_address].push_back(t);
+    if (other_scale)
+    {
+      t->versions = other_scale->versions ? other_scale->versions : other_scale;
+      other_scale->versions = t;
+      replace(other_scale, t);
+    }
+    else
+    {
+      im.mirrors.emplace(MirrorKey(f), t);
+      im.mirrors_by_base[f.base_address].push_back(t);
+    }
     REXLOG_INFO("pdz_native: resolve mirror {}x{} (guest {:08X} {} {}x{} pitch {} {} {} bytes) host format {}",
                 t->width, t->height, f.base_address, kFormats[f.format & 63].name, f.width, f.height, t->key_pitch,
                 f.tiled ? "tiled" : "linear", t->range_bytes, uint32_t(t->resource_format));
@@ -3242,7 +3291,7 @@ namespace pdz::native
     t->last_used_frame = im.frame;
     dev->Transition(t->resource, t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    view.srv = SrvFor(*dev, *t, f.swizzle,
+    view.srv = SrvFor(*dev, *t, f.swizzle | (soft_view && t->dimension <= 1 && t->array_size == 1 ? kSoftVariant : 0u),
                       t->mirror || t->mirror_view ? (fi.supported ? fi.host_swizzle : kSwzRGBA) : fi.host_swizzle);
     if (!view.srv.ptr)
     {
@@ -3348,7 +3397,7 @@ namespace pdz::native
     t->last_used_frame = im.frame;
     dev->Transition(t->resource, t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    view.srv = SrvFor(*dev, *t, f.swizzle, fi.host_swizzle);
+    view.srv = SrvFor(*dev, *t, f.swizzle | (soft_view && t->dimension <= 1 && t->array_size == 1 ? kSoftVariant : 0u), fi.host_swizzle);
     if (!view.srv.ptr)
     {
       return TextureView{};
@@ -4225,7 +4274,7 @@ namespace pdz::native
     }
   }
 
-  void Textures::WriteGuestLevel0(const FetchDecoded &f, const uint8_t *rgba, uint32_t row_pitch_bytes, uint32_t scale)
+  void Textures::WriteGuestLevel0(const FetchDecoded &f, const uint8_t *rgba, uint32_t row_pitch_bytes, float scale)
   {
     const FormatInfo &fi = kFormats[f.format & 63];
     if (fi.bytes_per_block != 4 || fi.block_w != 1 || !f.base_address || f.dimension == 2)
@@ -4245,11 +4294,11 @@ namespace pdz::native
     }
     for (uint32_t y = 0; y < f.height; ++y)
     {
-      const uint8_t *src_row = rgba + uint64_t(y) * scale * row_pitch_bytes;
+      const uint8_t *src_row = rgba + uint64_t(float(y) * scale) * row_pitch_bytes;
       for (uint32_t x = 0; x < f.width; ++x)
       {
         uint8_t texel[4];
-        std::memcpy(texel, src_row + uint64_t(x) * scale * 4, 4);
+        std::memcpy(texel, src_row + uint64_t(float(x) * scale) * 4, 4);
         EndianSwap(texel, 4, f.endian);
         const uint64_t offset = f.tiled ? uint64_t(uint32_t(Tiled2D(int32_t(x), int32_t(y), l.pitch_blocks, 2)))
                                         : uint64_t(y) * l.pitch_blocks * 4 + uint64_t(x) * 4;
@@ -4468,9 +4517,16 @@ namespace pdz::native
         }
         ForgetFast(im, t); // its fast cache entries and those of its alias views
         Surfaces::Get().ForgetMirror(t);
+        std::vector<HostTexture *> versions; // the same mirror at other scales goes with it
+        for (HostTexture *o = t->versions; o && o != t; o = o->versions)
+        {
+          versions.push_back(o);
+          ForgetFast(im, o);
+          Surfaces::Get().ForgetMirror(o);
+        }
         for (auto v = im.mirror_views.begin(); v != im.mirror_views.end();)
         {
-          if (v->second->view_source == t)
+          if (v->second->view_source == t || std::find(versions.begin(), versions.end(), v->second->view_source) != versions.end())
           {
             DestroyTexture(*dev, v->second);
             v = im.mirror_views.erase(v);
@@ -4489,6 +4545,10 @@ namespace pdz::native
           {
             im.mirrors_by_base.erase(b);
           }
+        }
+        for (HostTexture *o : versions)
+        {
+          DestroyTexture(*dev, o);
         }
         DestroyTexture(*dev, t);
         it = im.mirrors.erase(it);

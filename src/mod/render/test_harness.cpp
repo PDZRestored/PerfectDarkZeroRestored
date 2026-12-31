@@ -107,9 +107,11 @@
 // in scripted runs.
 REXCVAR_DECLARE(bool, pdz_scenario_log);
 #include "test_harness.h"
+#include "../motion_test_Mon14Dec.h" // (Mon 14 Dec) pdz_test_motion_Mon14Dec
 #include "../zoom_steps.h"
-#include "../squad_cross_Mon30Nov.h"
 #include "latency_log.h"
+#include "../pt_inspector_Mon07Dec.h" // (Mon 7 Dec, p25)
+#include "native/native_pt_Wed02Dec.h" // (Sun 20 Dec night, B2) OnPadR3
 
 REXCVAR_DEFINE_STRING(pdz_input_script, "", "Render",
                       "Test harness: a controller script fed into the game's XInputGetState for user 0, and user 1 "
@@ -734,6 +736,10 @@ namespace pdz::test
         }
       }
     }
+    if (pad_index == 0)
+    {
+      pdz::motion::PadOverride(out.sticks, out.buttons); // (Mon 14 Dec, testing tool) pdz_test_motion_Mon14Dec
+    }
 #if PDZ_COUNTEROP
     {
       // pdz_counterop_test_seek: sticks / trigger worked out by the Counter-Op tick, out through this pad.
@@ -832,6 +838,12 @@ namespace
         }
       }
     }
+    if (user == 0)
+    {
+      const uint16_t before = buttons;
+      pdz::motion::PadOverride(sticks, buttons); // (Mon 14 Dec, testing tool) pdz_test_motion_Mon14Dec's walk and crouch
+      scripted |= uint16_t(buttons & ~before);
+    }
     const uint64_t key = (uint64_t(buttons) << 48) ^ (uint64_t(lt) << 40) ^ (uint64_t(rt) << 32) ^
                          (uint64_t(uint16_t(sticks[0])) << 16) ^ uint64_t(uint16_t(sticks[1])) ^
                          (uint64_t(uint16_t(sticks[2])) << 24) ^ (uint64_t(uint16_t(sticks[3])) << 8);
@@ -885,6 +897,11 @@ REX_HOOK_RAW(sub_82AD4A18)
   const uint32_t user = ctx.r3.u32, state = ctx.r4.u32;
   __imp__sub_82AD4A18(ctx, base);
   ApplyPadScript(ctx, base, user, state);
+  if (ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
+  {
+    pdz::inspector::OnPadState(base, user, state); // (Mon 7 Dec, p25) the material inspector's controller combo (both stick clicks)
+    pdz::native::pt::OnPadR3(base, user, state); // (Sun 20 Dec night, B2) R3 switches path tracing, as Delete
+  }
   if (const double turn = REXCVAR_GET(pdz_test_pad_turn_Fri27Nov);
       user == 0 && ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
   {
@@ -923,10 +940,6 @@ REX_HOOK_RAW(sub_82AD4A18)
   if (ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
   {
     pdz::zoom::OnPadButtons(user, pdz::test::Load16BE(base, state + 4)); // zoom_steps.cpp: R3 for step zoom
-  }
-  if (ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
-  {
-    pdz::squadcross::OnPadState(base, user, state); // squad_cross_Mon30Nov.h: a D-pad hold is a squad order
   }
   if (user == 0 && ctx.r3.u32 == 0 && pdz::shadow::IsGuestPointer(state))
   {

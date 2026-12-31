@@ -1,6 +1,8 @@
 // Native renderer switches (pattern: src\game_cvars.cpp, REXCVAR_DEFINE_*). Declared in native.h.
 #include "../../../setup/screens_Fri04Dec.h"
 #include "native.h"
+#include "native_dxc.h"         // ExeDir (the path tracing files)
+#include "pt_card_Tue22Dec.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,6 +14,9 @@
 #endif
 #include <windows.h>
 #include <dxgi1_2.h>
+#include <d3d12.h> // (Tue 22 Dec) the path tracing card check asks for the ray tracing tier
+#include <chrono>
+#include <filesystem>
 
 #include <rex/logging.h>
 #include <rex/cvar.h>
@@ -366,8 +371,26 @@ namespace pdz::native
     return g_output_scale ? g_output_scale : scale;
   }
 
-  uint32_t SurfaceScale(uint32_t width, uint32_t height)
+  namespace
   {
+    float g_scene_scale = 0.0f; // render thread
+    bool g_scene_scale_used = false;
+  } // namespace
+
+  void SetSceneScale(float scale)
+  {
+    g_scene_scale = scale;
+    g_scene_scale_used |= scale != 0.0f;
+  }
+  float SceneScale() { return g_scene_scale; }
+  bool SceneScaleUsed() { return g_scene_scale_used; }
+
+  float SurfaceScale(uint32_t width, uint32_t height)
+  {
+    if (g_scene_scale != 0.0f && ((width == 1216 && height == 640) || (width == 1280 && height == 720)))
+    {
+      return g_scene_scale;
+    }
     const uint32_t scale = Scale();
     if (width != kShadowMapSize || height != kShadowMapSize)
     {
@@ -385,9 +408,9 @@ namespace pdz::native
                       "scale {} for surfaces of that size",
                       width, height, scale, fits);
         }
-        return fits;
+        return float(fits);
       }
-      return scale;
+      return float(scale);
     }
     // 0 = not latched yet; the first shadow surface or mirror latches it (render mutex held, like Scale()). The product
     // is capped at kMaxShadowScale: 1344 x 12 = 16128, the largest multiple under D3D12's 16384 texture limit.
@@ -411,7 +434,7 @@ namespace pdz::native
                     scale, scale * k > kMaxShadowScale ? ", the product capped at 12" : "");
       }
     }
-    return shadow_scale;
+    return float(shadow_scale);
   }
 
   float ShadowMapRelativeScale()
@@ -482,5 +505,206 @@ namespace pdz::native
     }
     LogScaleDetail(g_scale);
     ApplySupersample();
+  }
+} // namespace pdz::native
+
+// (Tue 22 Dec, T4 gold; the owner 22:40: a Path tracing row in the settings window, greyed out with the reason on a card that cannot
+// run it, and the game must never fail to start because of it.)
+REXCVAR_DEFINE_STRING(pdz_test_pt_card_Tue22Dec, "", "Testing",
+                      "TESTING TOOL: the path tracing card check answers as it would on another PC: 'amd' (no NVIDIA card), 'nodxr' "
+                      "(an NVIDIA card without hardware ray tracing), 'nofiles' (the path tracing files are not in the game's "
+                      "folder) or 'nofg' (a card that runs path tracing but not frame generation: an RTX 30). Empty = this PC's "
+                      "real answer");
+
+namespace pdz::native
+{
+  namespace
+  {
+    // The check runs before the log file is open (the settings window, the start guard): its lines are kept and written by
+    // PathTracingLogStart once logging is ready.
+    std::string g_pt_card_lines;
+
+    PtCard CheckPathTracingCard()
+    {
+      PtCard r;
+      const auto t0 = std::chrono::steady_clock::now();
+      const std::string test = REXCVAR_GET(pdz_test_pt_card_Tue22Dec);
+      // The graphics cards, as GuessHardware lists them: the NVIDIA card with the most memory of its own, and the largest of all.
+      std::string best_name = "none found", nvidia_name;
+      uint64_t best_mem = 0, nvidia_mem = 0;
+      IDXGIAdapter1 *nvidia = nullptr;
+      using CreateFactoryFn = HRESULT(WINAPI *)(REFIID, void **);
+      HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+      auto create = dxgi ? reinterpret_cast<CreateFactoryFn>(reinterpret_cast<void *>(GetProcAddress(dxgi, "CreateDXGIFactory1")))
+                         : nullptr;
+      IDXGIFactory1 *factory = nullptr;
+      if (create && SUCCEEDED(create(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))) && factory)
+      {
+        IDXGIAdapter1 *adapter = nullptr;
+        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i)
+        {
+          DXGI_ADAPTER_DESC1 desc{};
+          bool keep = false;
+          if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+          {
+            const std::wstring w(desc.Description);
+            const std::string name(w.begin(), w.end());
+            if (desc.DedicatedVideoMemory >= best_mem)
+            {
+              best_mem = desc.DedicatedVideoMemory;
+              best_name = name;
+            }
+            if (desc.VendorId == 0x10DE && test != "amd" && (!nvidia || desc.DedicatedVideoMemory > nvidia_mem))
+            {
+              if (nvidia)
+              {
+                nvidia->Release();
+              }
+              nvidia = adapter;
+              nvidia_mem = desc.DedicatedVideoMemory;
+              nvidia_name = name;
+              keep = true;
+            }
+          }
+          if (!keep)
+          {
+            adapter->Release();
+          }
+        }
+        factory->Release();
+      }
+      int tier = -1; // Direct3D's ray tracing tier of the NVIDIA card (10 = DXR 1.0, 11 = DXR 1.1), -1 = not asked or no answer
+      if (nvidia)
+      {
+        using CreateDeviceFn = HRESULT(WINAPI *)(IUnknown *, D3D_FEATURE_LEVEL, REFIID, void **);
+        HMODULE d3d12 = LoadLibraryW(L"d3d12.dll");
+        auto create_device = d3d12 ? reinterpret_cast<CreateDeviceFn>(reinterpret_cast<void *>(GetProcAddress(d3d12, "D3D12CreateDevice")))
+                                   : nullptr;
+        ID3D12Device *device = nullptr;
+        if (create_device && SUCCEEDED(create_device(nvidia, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), reinterpret_cast<void **>(&device))) &&
+            device)
+        {
+          D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
+          if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof(o5))))
+          {
+            tier = int(o5.RaytracingTier);
+          }
+          device->Release();
+        }
+        nvidia->Release();
+      }
+      if (test == "nodxr")
+      {
+        tier = 0;
+      }
+      std::error_code ec;
+      const std::filesystem::path dir = std::filesystem::u8path(ExeDir());
+      const bool files = test != "nofiles" && std::filesystem::is_directory(dir / "pt_data", ec) &&
+                         std::filesystem::exists(dir / "nvngx_dlssd.dll", ec);
+      r.card = nvidia_name.empty() ? best_name : nvidia_name;
+      if (nvidia_name.empty())
+      {
+        r.reason = fmt::format("it needs an NVIDIA RTX graphics card (this PC's card: {})", best_name);
+      }
+      else if (tier < int(D3D12_RAYTRACING_TIER_1_1))
+      {
+        r.reason = fmt::format("this graphics card has no hardware ray tracing ({})", nvidia_name);
+      }
+      else if (!files)
+      {
+        r.reason = "the path tracing files are not in the game's folder (pt_data, nvngx_dlssd.dll)";
+      }
+      else
+      {
+        r.ok = true;
+      }
+      // (Tue 29 Dec) frame generation: an RTX 40 card or newer (the number after "RTX": 4000 and up; the workstation cards
+      // by their "Ada" name), Windows' hardware-accelerated GPU scheduling not switched off, and NVIDIA's files in the folder.
+      if (!r.ok)
+      {
+        r.fg_reason = "path tracing can't be used on this PC";
+      }
+      else
+      {
+        std::string name = test == "nofg" ? std::string("NVIDIA GeForce RTX 3080") : nvidia_name;
+        int number = 0;
+        if (const size_t rtx = name.find("RTX"); rtx != std::string::npos)
+        {
+          size_t i = rtx + 3;
+          while (i < name.size() && name[i] == ' ')
+          {
+            ++i;
+          }
+          while (i < name.size() && name[i] >= '0' && name[i] <= '9')
+          {
+            number = number * 10 + (name[i] - '0');
+            ++i;
+          }
+        }
+        const bool quadro = name.find("Quadro") != std::string::npos; // (the Quadro RTX 4000 / 5000 / 6000 are RTX 20 cards)
+        const bool new_enough = (!quadro && number >= 4000) || name.find(" Ada") != std::string::npos;
+        DWORD hags = 0, size = sizeof(hags);
+        const bool hags_off = RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers", L"HwSchMode",
+                                           RRF_RT_REG_DWORD, nullptr, &hags, &size) == ERROR_SUCCESS && hags == 1;
+        const bool fg_files = std::filesystem::exists(dir / "sl.interposer.dll", ec) && std::filesystem::exists(dir / "sl.dlss_g.dll", ec) &&
+                              std::filesystem::exists(dir / "nvngx_dlssg.dll", ec);
+        if (!new_enough)
+        {
+          r.fg_reason = fmt::format("it needs an RTX 40 graphics card or newer (this PC's card: {})", name);
+        }
+        else if (!fg_files)
+        {
+          r.fg_reason = "the frame generation files are not in the game's folder (sl.interposer.dll, sl.dlss_g.dll, nvngx_dlssg.dll)";
+        }
+        else if (hags_off)
+        {
+          r.fg_reason = "hardware-accelerated GPU scheduling is switched off in Windows (Settings, System, Display, Graphics)";
+        }
+        else
+        {
+          r.fg_ok = true;
+        }
+      }
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      g_pt_card_lines += fmt::format("pdz_pt_card: path tracing {} on this PC: card {} ({} MB), ray tracing tier {}, files {}{}{} | asked in {:.0f} ms{}\n",
+                                     r.ok ? "CAN run" : "can NOT run", r.card, (nvidia_name.empty() ? best_mem : nvidia_mem) / (1024 * 1024), tier,
+                                     files ? "there" : "missing", r.ok ? "" : ": ", r.reason, ms,
+                                     test.empty() ? "" : " | TEST ANSWER (pdz_test_pt_card_Tue22Dec = " + test + ")");
+      g_pt_card_lines += fmt::format("pdz_pt_card: frame generation {} on this PC{}{}\n", r.fg_ok ? "CAN be used" : "can NOT be used",
+                                     r.fg_ok ? "" : ": ", r.fg_reason);
+      return r;
+    }
+  } // namespace
+
+  const PtCard &PathTracingCard()
+  {
+    static const PtCard card = CheckPathTracingCard();
+    return card;
+  }
+
+  void PathTracingStartGuard()
+  {
+    if (rex::cvar::GetFlagByName("pdz_pt_full_Thu03Dec") != "true")
+    {
+      return; // off: nothing is asked, nothing is prepared (the start is the one without path tracing)
+    }
+    const PtCard &card = PathTracingCard();
+    if (!card.ok)
+    {
+      rex::cvar::SetFlagByName("pdz_pt_full_Thu03Dec", "false");
+      g_pt_card_lines += fmt::format("pdz_pt_card: path tracing is ON in the settings but can NOT run here ({}): OFF for this session, "
+                                     "Rare's own picture. The settings file is left as it is\n",
+                                     card.reason);
+    }
+  }
+
+  void PathTracingLogStart()
+  {
+    size_t from = 0;
+    for (size_t to = g_pt_card_lines.find('\n'); to != std::string::npos; from = to + 1, to = g_pt_card_lines.find('\n', from))
+    {
+      REXLOG_INFO("{}", g_pt_card_lines.substr(from, to - from));
+    }
+    g_pt_card_lines.clear();
   }
 } // namespace pdz::native

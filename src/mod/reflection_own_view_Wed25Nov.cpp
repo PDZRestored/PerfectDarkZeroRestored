@@ -26,6 +26,7 @@
 // camera's view-projection matrix. Nothing is changed by it.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -251,9 +252,30 @@ namespace pdz::reflview
   // Round 2: hold the per-room rectangles off while the drawer draws the reflection with our own set.
   bool NoRects() { return OwnSet() != 0 && REXCVAR_GET(pdz_fix_reflection_rects); }
 
+  // (Fri 4 Dec, path tracing) The height of the plane the game mirrors its reflection view at, as of its last reflection
+  // pass: halfway between the eye and the mirrored eye. False when no pass came for a second. Only read from the game.
+  namespace
+  {
+    std::atomic<float> g_plane_y{0.0f};
+    std::atomic<int64_t> g_plane_at{-1};
+  } // namespace
+  bool PlaneY(float &y)
+  {
+    const int64_t at = g_plane_at.load(std::memory_order_acquire);
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    y = g_plane_y.load(std::memory_order_relaxed);
+    return at >= 0 && now - at < 1000;
+  }
+
   // From the scene bucket hook (transparency_water.cpp) while the reflection byte is set.
   void OnReflectionBucket(PPCContext &ctx, uint8_t *base)
   {
+    if (const uint32_t v = Load32(base, kViews); Guest(v) && Guest(ctx.r8.u32))
+    {
+      g_plane_y.store(0.5f * (LoadF(base, v + 952) + LoadF(base, ctx.r8.u32 + 52)), std::memory_order_relaxed);
+      g_plane_at.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                       std::memory_order_release);
+    }
     // Thu 26 Nov: on a water-line level (1) the game's reflection; where the original all-ones fix acts (2) it
     // replaces this one. Either way no own set is built.
     const int mode = Mode(base);

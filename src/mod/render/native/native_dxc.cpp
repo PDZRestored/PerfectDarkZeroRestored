@@ -25,8 +25,14 @@ namespace pdz::native
   {
     std::mutex g_mutex;
     std::string g_cache_root;
-    constexpr const char *kResearchCache = "C:\\Games\\PDZRenderResearch\\native\\cache\\hlsl";
-    constexpr const char *kResearchDxc = "C:\\Games\\PDZRenderResearch\\native\\tools\\XenosRecomp\\thirdparty\\dxc-bin\\bin\\x64";
+    // (Mon 28 Dec, the last job, B3) a developer's research folder is named by the environment (PDZ_RENDER_RESEARCH_DIR), not by
+    // the program: no folder of anybody's PC is written into the exe. Not set = no research folder
+    std::string ResearchRoot()
+    {
+      char buf[512] = {};
+      const DWORD n = GetEnvironmentVariableA("PDZ_RENDER_RESEARCH_DIR", buf, DWORD(sizeof(buf)));
+      return n && n < sizeof(buf) ? std::string(buf, n) : std::string();
+    }
 
     std::wstring Widen(const std::string &s) { return std::filesystem::path(s).wstring(); }
   } // namespace
@@ -75,7 +81,11 @@ namespace pdz::native
     return dev;
   }
 
-  std::string ResearchCacheDefault() { return DeveloperBuild() ? std::string(kResearchCache) : std::string(); }
+  std::string ResearchCacheDefault()
+  {
+    const std::string root = DeveloperBuild() ? ResearchRoot() : std::string();
+    return root.empty() ? std::string() : root + "\\native\\cache\\hlsl";
+  }
 
   std::string NativeCacheDir()
   {
@@ -108,9 +118,9 @@ namespace pdz::native
       else
       {
         dirs.push_back(ExeDir());
-        if (DeveloperBuild())
+        if (const std::string root = DeveloperBuild() ? ResearchRoot() : std::string(); !root.empty())
         {
-          dirs.push_back(kResearchDxc);
+          dirs.push_back(root + "\\native\\tools\\XenosRecomp\\thirdparty\\dxc-bin\\bin\\x64");
         }
       }
       std::string tried;

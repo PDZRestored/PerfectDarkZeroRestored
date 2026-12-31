@@ -59,6 +59,9 @@
 #include "guest_function.h"
 #include "restored_voice_Wed18Nov.h"
 #include "guest_readable_Sat21Nov.h" // Sat 21 Nov: pdz_fix_readable_cache
+#include "pt_inspector_Mon07Dec.h" // (Mon 7 Dec) the material inspector reads the pointer's answer
+#include "render/game_pace.h"
+#include <mutex>
 
 REXCVAR_DECLARE(bool, pdz_restored_sounds);
 REXCVAR_DECLARE(double, pdz_snd_fluor_buzz_range_m);
@@ -900,6 +903,10 @@ namespace
 
   // --- the F12 pointer ---
   std::atomic<uint32_t> g_presses{0};
+  std::atomic<uint32_t> g_inspect_asks{0}; // (Mon 7 Dec) the material inspector's asks (answered quietly, no log lines)
+  std::mutex g_inspect_mutex;
+  pdz::inspector::RarePoint g_inspect_answer;
+  bool g_quiet = false;
 
   void Pointer(PPCContext &ctx, uint8_t *base)
   {
@@ -908,7 +915,18 @@ namespace
     constexpr uint32_t kPhysicsWorld = 0x82E3C2F4; // sub_82259B80 reads [82E3C2F4] and [82E3C2F0]
     if (!Guest(jo) || !Guest(world) || !Guest(Load32(base, kPhysicsWorld)) || !Guest(Load32(base, kPhysicsWorld - 4)))
     {
-      REXLOG_INFO("pdz_pointer: F12: no player in a level: nothing to point at");
+      {
+        pdz::inspector::RarePoint none;
+        none.have = true;
+        none.level = "not in a level";
+        none.serial = g_inspect_asks.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(g_inspect_mutex);
+        g_inspect_answer = none;
+      }
+      if (!g_quiet)
+      {
+        REXLOG_INFO("pdz_pointer: F12: no player in a level: nothing to point at");
+      }
       return;
     }
     float from[3], to[3];
@@ -917,6 +935,59 @@ namespace
       from[k] = LoadF(base, jo + 0x1FA0 + 4 * k);
       to[k] = LoadF(base, jo + 0x1FAC + 4 * k);
     }
+    pdz::inspector::RarePoint ans;
+    for (int k = 0; k < 3; ++k)
+    {
+      ans.eye[k] = from[k];
+      ans.jo[k] = LoadF(base, jo + 48 + 4 * k);
+    }
+    ans.yaw = LoadF(base, jo + 0x1670);
+    ans.pitch = LoadF(base, jo + 0x1674);
+    // (p25) the gameplay state's fingerprint: the game clock, Jo's health, every object's place and health
+    ans.clock = std::bit_cast<double>((uint64_t(Load32(base, kGame + 128)) << 32) | Load32(base, kGame + 132));
+    ans.jo_health = LoadF(base, jo + 120);
+    {
+      const uint32_t wend = Load32(base, world + kWorldEnd);
+      uint32_t wn = Load32(base, world + kWorldFirst);
+      for (int i = 0; Guest(wn) && wn != wend && i < 16384; ++i, wn = Load32(base, wn + 12))
+      {
+        const uint32_t o = Load32(base, wn + 4);
+        if (!Guest(o) || !pdz::guestmem::Ok(base, o, 124))
+        {
+          continue;
+        }
+        ++ans.objects;
+        {
+          pdz::inspector::RarePoint::Obj ob;
+          ob.addr = o;
+          ob.cls = Load32(base, o);
+          ob.kind = Load32(base, o + 12);
+          for (int k = 0; k < 3; ++k)
+          {
+            ob.p[k] = LoadF(base, o + 48 + 4 * k);
+          }
+          ans.each.push_back(ob);
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+          const float v = LoadF(base, o + 48 + 4 * k);
+          ans.pos_sum += v == v ? double(v) * double(k + 1) : 0.0;
+        }
+        const float h = LoadF(base, o + 120);
+        ans.health_sum += h == h && std::fabs(h) < 1e6f ? double(h) : 0.0;
+      }
+    }
+    {
+      std::string raw;
+      const std::string sp = pdz::pace::SpLevelName(base, &raw);
+      ans.level = !sp.empty() ? (raw.empty() ? sp : sp + " (" + raw + ")") : raw;
+    }
+    auto store = [&]() {
+      ans.have = true;
+      ans.serial = g_inspect_asks.load(std::memory_order_relaxed);
+      std::lock_guard<std::mutex> lock(g_inspect_mutex);
+      g_inspect_answer = ans;
+    };
     // Guest stack scratch below the caller's frame (as the stealth layer's ray): from +0, to +16, the collector +32.
     const uint32_t buf = (ctx.r1.u32 - 0x600) & ~0xFu;
     std::memset(base + buf, 0, 0x180);
@@ -1003,6 +1074,27 @@ namespace
       near.swap(named);
     }
     const bool object = hit && !near.empty() && near[0].d <= 150.0f;
+    ans.hit = hit;
+    if (hit)
+    {
+      for (int k = 0; k < 3; ++k)
+      {
+        ans.at[k] = at[k];
+      }
+      ans.dist_cm = aim;
+      ans.surface = int32_t(surface);
+      ans.impact = name_at(140);
+      ans.ricochet = name_at(144);
+      if (object)
+      {
+        ans.object = ModelOf(base, near[0].o);
+      }
+    }
+    store();
+    if (g_quiet)
+    {
+      return;
+    }
     if (!hit)
     {
       REXLOG_INFO("pdz_pointer: F12: the crosshair's line hit nothing within its 250 m (the sky, or beyond): Jo at ({:.0f} {:.0f} "
@@ -1039,6 +1131,19 @@ namespace pdz::r3
   {
     BuzzTick(ctx, base);
     PigeonTick(ctx, base); // (Thu 19 Nov)
+    // (Mon 7 Dec) the material inspector: Rare's own crosshair ray, answered without log lines (works with tracing off)
+    if (g_inspect_asks.load(std::memory_order_relaxed) && !g_presses.load(std::memory_order_relaxed))
+    {
+      static uint32_t s_done = 0;
+      const uint32_t want = g_inspect_asks.load(std::memory_order_relaxed);
+      if (want != s_done)
+      {
+        s_done = want;
+        g_quiet = true;
+        Pointer(ctx, base);
+        g_quiet = false;
+      }
+    }
     if (g_presses.load(std::memory_order_relaxed))
     {
       g_presses.store(0, std::memory_order_relaxed);
@@ -1092,3 +1197,13 @@ REX_HOOK_RAW(sub_8254C5A0)
                 after ? "on" : "off", after ? "GUNS_TORCH_ON" : "GUNS_TORCH_OFF", pdz::snd::Text(r), n);
   }
 }
+
+namespace pdz::inspector
+{
+  uint32_t AskRarePoint() { return g_inspect_asks.fetch_add(1, std::memory_order_relaxed) + 1; }
+  RarePoint LastRarePoint()
+  {
+    std::lock_guard<std::mutex> lock(g_inspect_mutex);
+    return g_inspect_answer;
+  }
+} // namespace pdz::inspector

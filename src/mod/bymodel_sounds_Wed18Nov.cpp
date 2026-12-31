@@ -84,6 +84,10 @@
 
 REXCVAR_DECLARE(bool, pdz_restored_sounds);
 REXCVAR_DECLARE(double, pdz_snd_fusebox_hum_range_m);
+REXCVAR_DEFINE_BOOL(pdz_prop_census_Thu03Dec, false, "Debug",
+                    "Testing: every prop of a level is logged when its body is made (at level load): its model name and "
+                    "position (lines \"pdz_prop_census: <model> at (x y z)\"). For finding test spots")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_snd_metal_doors, true, "Gameplay",
                     "Restored sound: metal swinging doors (the Nightclub's red and double doors, the blue "
                     "doors of Rooftops and Subway) open and close with the game's own metal door "
@@ -868,6 +872,15 @@ namespace bymodel_sounds
 
   void OnPropBody(uint8_t *base, uint32_t prop)
   {
+    if (REXCVAR_GET(pdz_prop_census_Thu03Dec) && Readable(base, prop, 96))
+    {
+      const uint32_t setup = Load32(base, prop + 84);
+      if (Readable(base, setup, 16))
+      {
+        REXLOG_INFO("pdz_prop_census: {} at ({:.0f} {:.0f} {:.0f})", ModelKey(base, prop), LoadF(base, setup + 4), LoadF(base, setup + 8),
+                    LoadF(base, setup + 12));
+      }
+    }
     if (!Readable(base, prop, 96) || !Guest(Load32(base, kGame)) ||
         ModelKey(base, prop).find(kFuseboxModel) == std::string::npos)
     {

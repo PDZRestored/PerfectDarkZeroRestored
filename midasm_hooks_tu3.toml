@@ -424,6 +424,71 @@ address = 0x825067C4
 name = "PdzCoverCrouchDive_Wed02Dec"
 registers = ["f0", "f13", "r31"]
 
+# Thu 3 Dec, full path tracing (transparency_water.cpp; off unless pdz_pt_full_whole_level_Thu03Dec): Rare's mesh drawer
+# sub_82710CC0 runs a command list. 82710F54: a room-visibility test (r31 = the command: +4 the room's bit, +8 where the
+# room's block ends). 82710D30: the loop head, before every command. Draws inside the block of a room we added to the
+# set are marked capture-only (they feed the traced scene and draw no pixels).
+[[midasm_hook]]
+address = 0x82710F54
+name = "PdzPtRoomTest_Thu03Dec"
+registers = ["r31"]
+
+[[midasm_hook]]
+address = 0x82710D30
+name = "PdzPtRoomLoop_Thu03Dec"
+registers = ["r31"]
+
+# Thu 3 Dec, full path tracing (pt_objects_Thu03Dec.cpp; off unless pdz_pt_full_Thu03Dec): the object renderer
+# sub_824119A0's per-object loop, after it loaded r30 = the model instance about to be drawn. The draws that follow
+# carry the object's pool slot: an unmoving object is kept in the static level scene, and the player's own body in
+# first person is captured for the traced scene only.
+[[midasm_hook]]
+address = 0x82411C74
+name = "PdzPtPlayerObject_Thu03Dec"
+registers = ["r30"]
+
+# Fri 4 Dec, path tracing part 3: the tracer writes nothing into the game's memory any more. The mesh drawer's two
+# visibility tests, where the part's bit number is in a register: true = the part was added for the traced scene for
+# this call (transparency_water.cpp): 82710F64 jumps into the room's block without a rectangle, 82710DF4 draws the part.
+[[midasm_hook]]
+address = 0x82710F64
+name = "PdzPtRoomForce_Fri04Dec"
+registers = ["r11"]
+jump_address_on_true = 0x8271152C
+
+[[midasm_hook]]
+address = 0x82710DF4
+name = "PdzPtRoomForce_Fri04Dec"
+registers = ["r10"]
+jump_address_on_true = 0x82710E0C
+
+# Sat 5 Dec, path tracing part 5: the mesh drawer's single part (a draw with its room's bit at command + 12, outside a
+# room's block), before its visibility test: its draws are marked with their room for the static level scene
+# (transparency_water.cpp). Nothing is written into the game's memory.
+[[midasm_hook]]
+address = 0x82710DE8
+name = "PdzPtPartTest_Sat05Dec"
+registers = ["r31"]
+
+# (Sat 5 Dec, testing) the frame census: which of the drawer's other draws a draw came from (transparency_water.cpp)
+[[midasm_hook]]
+address = 0x82710E34
+name = "PdzPtCensusUncond_Sat05Dec"
+registers = ["r31"]
+
+[[midasm_hook]]
+address = 0x82710ED8
+name = "PdzPtCensusMulti_Sat05Dec"
+registers = ["r31"]
+
+# The object renderer's loop over the instance pool, after it loaded an instance's view-mask word into r11
+# (pt_objects_Thu03Dec.cpp): in a main pass the player's hidden body (first person) and Rare's off-picture shadow
+# casters get their main bit in the register only, so they are listed for the traced scene; Rare's table is not written.
+[[midasm_hook]]
+address = 0x82411B84
+name = "PdzPtObjectMask_Fri04Dec"
+registers = ["r11", "r16", "r22", "r23"]
+
 # Spanish on the US discs (latam_spanish_Fri04Dec.cpp). 8239B628: Rare's language pick, right after XGetGameRegion (r3 =
 # the region, r31 = the console language).
 [[midasm_hook]]

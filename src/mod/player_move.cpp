@@ -49,6 +49,11 @@
 
 #include "render/game_pace.h" // EffectiveHz
 
+namespace pdz::hifps
+{
+  bool InStep(); // hifps_movement_Mon14Dec.cpp: a 1/30 s step of pdz_fix_hifps_movement_Mon14Dec runs (Rare's 30 fps move)
+}
+
 REXCVAR_DEFINE_BOOL(pdz_step_log, false, "Diagnostics",
                     "Log player 1's movement every frame (intended move, ground probe, wall sweep, achieved move, "
                     "ground normal, crouch height): for step-up and slope reports")
@@ -395,7 +400,7 @@ REX_HOOK_RAW(sub_8269C8F0)
     // pdz_fix_ramp_step_start: after a low-edge touch, sweep from where Jo was 1/30 s ago (Rare's 30 fps start), so the
     // sweep sees a 1/30 s move against the same geometry; the probe has already put this frame's feet on the ground.
     const uint32_t hz = pdz::pace::EffectiveHz();
-    if (REXCVAR_GET(pdz_fix_ramp_step) && hz > 31 && hz <= 480 && f.dt < 1.0f / 31.0f && IsGuestPointer(previous))
+    if (REXCVAR_GET(pdz_fix_ramp_step) && hz > 31 && hz <= 480 && f.dt < 1.0f / 31.0f && IsGuestPointer(previous) && !pdz::hifps::InStep())
     {
       back = StaleStartBack(*m, f, REXCVAR_GET(pdz_fix_ramp_step_start));
       if (back > 0)
@@ -470,7 +475,7 @@ REX_HOOK_RAW(sub_8269C580)
   // tries is up to what one 1/30 s frame would try at the current speed (Rare's 30 fps).
   const float dt = f.dt;
   const uint32_t hz = pdz::pace::EffectiveHz();
-  const bool fix = REXCVAR_GET(pdz_fix_ramp_step) && hz > 31 && hz <= 480 && dt > 0.0f && dt < 1.0f / 31.0f;
+  const bool fix = REXCVAR_GET(pdz_fix_ramp_step) && hz > 31 && hz <= 480 && dt > 0.0f && dt < 1.0f / 31.0f && !pdz::hifps::InStep();
   float mx = f.target.x - f.previous.x, mz = f.target.z - f.previous.z;
   const float len = std::hypot(mx, mz);
   if (!fix || len < 0.01f || mx * m->pending[0] + mz * m->pending[1] < 0.0f)

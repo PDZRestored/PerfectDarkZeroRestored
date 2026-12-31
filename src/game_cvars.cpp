@@ -685,8 +685,8 @@ REXCVAR_DEFINE_INT32(pdz_test_mp_snapshot_s, 0, "Testing",
                      "every N seconds of match time (the game's own match clock), at match end and at test exit, one "
                      "'pdz_test_mp: snapshot' line with every participant's position, kills, deaths and score plus "
                      "a short hash; a 'pdz_test_mp: SUMMARY' line (totals and the hash chain) at match end and at "
-                     "test exit (--pdz_test_exit_s). Compare two logs with PDZRenderResearch "
-                     "native/tools/mpsnap_compare.py. 0 (default) = off. See src/mod/test_mp_setup.cpp")
+                     "test exit (--pdz_test_exit_s). Compare two logs with the research tools' "
+                     "mpsnap_compare.py. 0 (default) = off. See src/mod/test_mp_setup.cpp")
     .range(0, 3600)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 

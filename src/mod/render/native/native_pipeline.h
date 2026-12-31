@@ -125,7 +125,7 @@ namespace pdz::native
     bool depth_clip = true;
     bool empty_viewport = false;
   };
-  void ComputeHostViewport(const shadow::DrawRecord &r, uint32_t resolution_scale, bool ps_writes_depth,
+  void ComputeHostViewport(const shadow::DrawRecord &r, float resolution_scale, bool ps_writes_depth,
                            HostViewport &out);
 
   // User clip planes (PA_CL_CLIP_CNTL ucp_ena, honoured as in the SDK's pipeline_cache only without clip_disable):
@@ -156,7 +156,7 @@ namespace pdz::native
     DXGI_FORMAT rt[4] = {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN};
     DXGI_FORMAT ds = DXGI_FORMAT_UNKNOWN;
     bool depth_float24 = false; // guest depth format kD24FS8 (bias units)
-    uint32_t resolution_scale = 1;
+    float resolution_scale = 1.0f;
     // Render target 0 is a 7e3 surface (k_2_10_10_10_FLOAT / _AS_16_16_16_16), and it was created UAV-capable
     // (native_blend7e3.h: the blend variants).
     bool rt0_7e3 = false;
@@ -211,6 +211,13 @@ namespace pdz::native
   public:
     static PipelineCache &Get();
 
+    // (Tue 1 Dec, effects lab; ported from the parked RT prototype ce04c3b) A pipeline with this vertex shader, no
+    // pixel shader and no rasteriser, whose SV_Position (x, y, z, w) and TEXCOORD0 (x, y) go to stream-output slot 0
+    // (24 bytes a vertex; `has_uv` false: no TEXCOORD0 output, the two floats are a gap). Made at first use, kept;
+    // nullptr when creation failed. Needs the root signature's stream-output flag (fx::RtAtStart).
+    ID3D12PipelineState *SoCapturePso(const NativeShader *vs, uint32_t topology_type, uint32_t strip_cut,
+                                      uint32_t ds_format, bool *has_uv, uint32_t uv_interp = 0);
+
     // Creates the root signature, the point-expansion geometry shader and the null descriptor blocks.
     // False (logged once) = the draw path stays off.
     bool Init();
@@ -246,6 +253,9 @@ namespace pdz::native
     std::string CacheStatsText() const;
     // The level-start summary (native_textures.cpp, record thread): PSOs created so far (pso_count) and, of those,
     // the ones made at a draw's first use (not ready from the warm-up) with their total cost in ms.
+    // (Fri 18 Dec, item A: pdz_pt_clone_pipelines_Fri18Dec) the start's loading bar: waits for the warm-ups (the patched copies' too)
+    void WaitStartWarmups(double max_ms, uint32_t &done, uint32_t &total);
+    bool StartWarmupsRunning() const; // (Mon 21 Dec) either of them still making pipelines
     void FirstUseTotals(uint32_t &created, uint32_t &built_at_draw, double &built_ms) const;
     // A level starting (native_textures.cpp OnLevelChange, game thread): with the startup warm-up still running, waits
     // for it (pdz_native_pso_level_wait_ms), so the level's pipelines are made before its first frame. Logged.
@@ -336,4 +346,9 @@ namespace pdz::native
     void NotePixelShaderCreated(uint64_t hash, const uint8_t *container_be, uint32_t header_bytes, uint32_t ucode_bytes);
     void PrepareStep(double budget_ms);
   } // namespace pipeline_seed
+
+  // (Sun 20 Dec night, B1: pdz_pt_prepare_before_intro_Sun20Dec) the owner: "prepare path tracing before the Microsoft logo
+  // begins, otherwise the audio loops". Called from OnPreLaunchModule, before the game's first instruction: the pipeline
+  // cache (and with it path tracing's pipelines, behind the loading bar) is made here instead of at the first draw.
+  void PrepareBeforeGameStarts();
 } // namespace pdz::native

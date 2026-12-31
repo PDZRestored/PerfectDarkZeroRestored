@@ -139,6 +139,8 @@ REXCVAR_DEFINE_DOUBLE(pdz_manga_glow_Tue01Dec, 1.0, "Render",
                       "look, 0..1. 1 = Rare's (default: the glow survives every preset); the round-1 reference used 0.15")
     .range(0.0, 1.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DECLARE(double, pdz_fx_cg90_spec_boost_Tue01Dec);
+REXCVAR_DECLARE(double, pdz_fx_cg90_spec_tightness_Tue01Dec);
 REXCVAR_DEFINE_BOOL(pdz_manga_cel_probe_Tue01Dec, false, "Debug",
                     "Manga look, cel lighting (testing): count every draw's pixel shader while cel lighting is on and "
                     "log the coverage of the patched shaders every 10 s")
@@ -151,6 +153,7 @@ namespace pdz::native::manga
     namespace T = cel_tables;
 
     constexpr uint64_t kSunShader = 0xA95C4B61C177A282ull; // Rare's deferred sun / ambient light pass (our extension)
+    constexpr uint64_t kSunPatternShader = 0xEF56EE41A2906E05ull; // (part 5) the same with a moving pattern on the sun
     constexpr uint64_t kSaltBase = 0x6D616E6761434C00ull;  // "mangaCL"
 
     template <size_t N>
@@ -422,8 +425,8 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
       }
       // Specular exponent stores (the scalar EXP's destination).
       std::vector<std::string> spec;
-      // the deferred light passes' Blinn term (local lights; the sun's too for the toon highlight)
-      if ((kind & kLocal) || (light_spec && toon.gain > 0.0f && kind != kNone))
+      // the deferred light passes' Blinn term (local lights; the sun's too for the toon highlight and the boost)
+      if ((kind & kLocal) || (light_spec && (toon.gain > 0.0f && kind != kNone || (fx & 8u))))
       {
         spec.push_back("r1.w = ps;");
       }
@@ -451,11 +454,11 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
       enum
       {
         cCombine, cNormal, cParallax, cFwdCombine, cAmbBlend, cAmbColour, cDiffR12, cDiffC28, cDiffLocal, cGlowAdd,
-        cGlowMad, cSpec, cSun, cFxAo, cFxCs, cFxLight, cCount
+        cGlowMad, cSpec, cSun, cFxAo, cFxCs, cFxLight, cFxPhoto, cCount
       };
       Count c[cCount] = {{"combine"}, {"normal"}, {"parallax"}, {"forward combine"}, {"ambient blend"},
                          {"ambient colour"}, {"diffuse r12.z"}, {"diffuse c28"}, {"diffuse local"}, {"glow add"},
-                         {"glow mad"}, {"specular"}, {"sun N.L"}, {"fx ambient"}, {"fx contact"}, {"fx light"}};
+                         {"glow mad"}, {"specular"}, {"sun N.L"}, {"fx ambient"}, {"fx contact"}, {"fx light"}, {"fx photo"}};
       c[cCombine].wanted = mat != nullptr;
       c[cNormal].wanted = normal_regs != 0;
       c[cNormal].lo = c[cNormal].hi = uint32_t(__builtin_popcount(normal_regs));
@@ -471,9 +474,10 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
       c[cSpec].lo = 0;
       c[cSpec].hi = uint32_t(spec.size());
       c[cSun].wanted = (kind & kSun) != 0;
-      c[cFxAo].wanted = (fx & 1u) != 0;
+      c[cFxAo].wanted = (fx & 0x21u) != 0; // (Wed 2 Dec) the same site: AO and / or the bounce
       c[cFxCs].wanted = (fx & 2u) != 0;
       c[cFxLight].wanted = (fx & 4u) != 0;
+      c[cFxPhoto].wanted = (fx & 0x40u) != 0;
 
       // Split into lines.
       std::vector<Line> lines;
@@ -619,10 +623,49 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
           }
         }
         // (Tue 1 Dec, effects lab) the sun / ambient pass: our texture at table slot 31 (r = AO, g = contact light)
-        if ((fx & 1u) && t == "r0.xyz = r0.xyz * r2.yyy;")
+        // (effects lab) a local light: its whole output times the ray-traced visibility (slot 31), before the alpha test
+        // (Wed 2 Dec, path tracing photo) Rare's diffuse light replaced: the sun / ambient draw writes the photo's light
+        // (slot 30), a local light adds no colour (its specular, alpha, kept)
+        if ((fx & 0x40u) && t == "alphaTest(oC0.w);")
+        {
+          ++c[cFxPhoto].n;
+          // (Mon 7 Dec, track A chunk 4, pdz_pt_rare_highlight_Mon07Dec: fx 0x80) the highlight amount (alpha) scaled so that the
+          // material's highlight (light colour x amount) has Rare's own light's strength: the traced light's alpha carries 1 +
+          // (Rare's light / the traced light) there (kPfExpose); 1 or less = no factor
+          const bool sun_draw = (kind & kSun) || hash == kSunShader || hash == kSunPatternShader;
+          out.push_back(Line{l.indent, (fx & 0x80u) ? (sun_draw ? "{ float4 pdzPt = g_Texture2D[30].Load(int3(iPos.xy, 0)); if (pdzPt.w >= 0.0) { oC0.w *= pdzPt.w > 1.0 ? pdzPt.w - 1.0 : 1.0; oC0.xyz = pdzPt.xyz; } } // path tracing: Rare's diffuse light replaced, its highlight at Rare's strength"
+                                                                    : "{ float4 pdzPt = g_Texture2D[30].Load(int3(iPos.xy, 0)); if (pdzPt.w >= 0.0) { oC0.w *= pdzPt.w > 1.0 ? pdzPt.w - 1.0 : 1.0; oC0.xyz = 0.0; } } // path tracing: this light's colour is in the traced light, its highlight at Rare's strength")
+                                        : sun_draw
+                                           ? "{ float4 pdzPt = g_Texture2D[30].Load(int3(iPos.xy, 0)); if (pdzPt.w >= 0.0) oC0.xyz = pdzPt.xyz; } // path tracing photo: Rare's diffuse light replaced (not the sky or the gun)"
+                                           : "if (g_Texture2D[30].Load(int3(iPos.xy, 0)).w >= 0.0) oC0.xyz = 0.0; // path tracing photo: this light's colour is in the photo's own light",
+                             l.eol});
+          if (!(fx & 4u))
+          {
+            out.push_back(l);
+            continue;
+          }
+        }
+        if ((fx & 4u) && t == "alphaTest(oC0.w);")
+        {
+          ++c[cFxLight].n;
+          out.push_back(Line{l.indent, "oC0 = oC0 * g_Texture2D[31].Load(int3(iPos.xy, 0)).x; // fx lab: ray-traced shadow of this light", l.eol});
+          out.push_back(l);
+          continue;
+        }
+        if ((fx & 0x21u) && t == "r0.xyz = r0.xyz * r2.yyy;")
         {
           ++c[cFxAo].n;
-          after(l, "r0.xyz = r0.xyz * g_Texture2D[31].Load(int3(iPos.xy, 0)).x; // fx lab: ambient occlusion (the ambient term only)");
+          std::string add;
+          if (fx & 1u)
+          {
+            add += "r0.xyz = r0.xyz * g_Texture2D[31].Load(int3(iPos.xy, 0)).x; ";
+          }
+          if (fx & 0x20u)
+          {
+            add += "r0.xyz = r0.xyz + g_Texture2D[30].Load(int3(iPos.xy, 0)).xyz; ";
+          }
+          // fx lab: ambient occlusion (the ambient term only); (Wed 2 Dec) path tracing: the bounce added to it
+          after(l, add + "// fx lab: the ambient term");
           continue;
         }
         if ((fx & 2u) && StartsWith(t, "r2.xyz = tfetch2D(g_Texture2D[3], "))
@@ -666,7 +709,17 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
             e.pop_back();
           }
           const std::string arg = e.size() > 6 ? e.substr(5, e.size() - 6) : std::string(); // exp2(<arg>)
-          if (light_spec && toon.gain > 0.0f && kind != kNone)
+          if (light_spec && (fx & 8u) && !arg.empty())
+          {
+            // (styles) the late-90s CG look: Rare's highlight tighter (the power times T) and brighter (times B)
+            const double b = REXCVAR_GET(pdz_fx_cg90_spec_boost_Tue01Dec), tt = REXCVAR_GET(pdz_fx_cg90_spec_tightness_Tue01Dec);
+            // only glossy materials: Rare's exponent (r3.w, 0..255) below 8 = matt (wood, cloth, stone, no gloss
+            // entry = 0) gets Rare's own specular unchanged; the boost and tightness fade in up to 24
+            out[last_ps].text = fmt::format("ps = exp2(({0}) * lerp(1.0, {1:.4f}, smoothstep(8.0, 24.0, r3.w))) * "
+                                            "lerp(1.0, {2:.4f}, smoothstep(8.0, 24.0, r3.w)); // cg90: glossy specular boosted",
+                                            arg, std::max(tt, 0.1), std::max(b, 0.0));
+          }
+          else if (light_spec && toon.gain > 0.0f && kind != kNone)
           {
             out[last_ps].text = "ps = MangaToonSpec_Tue01Dec(" + e + "); // toon highlight";
           }
@@ -905,6 +958,7 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
       c->coissue_hlsl = e.source; // the 7e3 / 20e4 variants of the clone start from the cel source
       c->coissue_checked = true;
       c->variant_salt = salt;
+      c->variant_base = ps;
       c->load_ms = 0.0f;
       e.clone = std::move(c);
       e.state = kReady;
@@ -1005,7 +1059,10 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
   // output (the draw is one of the scene's opaque draws and round 2 wants ids).
   const NativeShader *DrawVariant(const NativeShader *ps, bool id_draw, uint8_t fx, bool effect, bool character, bool flash_site)
   {
-    fx = uint8_t((fx & 15u) | (effect ? 0x10u : 0u)); // (overnight C4) 0x10: the clone writes Comic's effect mask
+    // (Tue 15 Dec day, item 2) 0xEF, was 0x6F: the mask cut bit 0x80 off, so the highlight factor of the light clones (fx 0x80:
+    // pdz_pt_rare_highlight_Mon07Dec, pdz_pt_highlight_shadow_Tue15Dec) never reached a clone and those switches did nothing.
+    // 0x80 is only ever passed with one of the two switches on, so nothing changes with both off
+    fx = uint8_t((fx & 0xEFu) | (effect ? 0x10u : 0u)); // (overnight C4) 0x10: the clone writes Comic's effect mask
     if (!ps || !ps->usable || ps->dxil.empty() || ps->variant_salt != 0 || depth20e4::batch::Collecting())
     {
       return ps;
@@ -1018,15 +1075,17 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
     const int32_t bands = character ? bands_char : bands_world;
     const bool sun = REXCVAR_GET(pdz_manga_cel_sun_Tue01Dec);
     const bool vm_setting = !REXCVAR_GET(pdz_manga_cel_viewmodel_Tue01Dec);
-    // (styles) the toon highlight is baked into the clones: its numbers are part of the salt
+    // (styles) the toon highlight and the cg90 boost are baked into the clones: their numbers are part of the salt
     Toon toon = cel_on ? ToonSettings() : Toon{};
     if (cel_on && character)
     {
       const double f = REXCVAR_GET(pdz_manga_char_shadow_Wed02Dec);
       toon.char_floor = float(f >= 0.0 ? f : (IsComicPreset(REXCVAR_GET(pdz_manga_preset_Tue01Dec)) ? 0.14 : 0.0));
     }
+    const double boost = REXCVAR_GET(pdz_fx_cg90_spec_boost_Tue01Dec), tight = REXCVAR_GET(pdz_fx_cg90_spec_tightness_Tue01Dec);
     const uint64_t styles = uint64_t(int64_t(toon.gain * 1000.0f)) * 0x9E3779B1ull ^ uint64_t(int64_t(toon.threshold * 1000.0f)) * 0x85EBCA77ull ^
-                            uint64_t(int64_t(toon.soft * 1000.0f)) * 0xC2B2AE3Dull ^
+                            uint64_t(int64_t(toon.soft * 1000.0f)) * 0xC2B2AE3Dull ^ uint64_t(int64_t(boost * 1000.0)) * 0x27D4EB2Full ^
+                            uint64_t(int64_t(tight * 1000.0)) * 0x165667B1ull ^
                             uint64_t(int64_t(EffectiveGlow() * 1000.0f)) * 0xD3A2646Cull ^
                             uint64_t(int64_t(toon.shadow_edge * 1000.0f)) * 0x9E3779B97F4A7C15ull ^
                             uint64_t(int64_t(toon.char_floor * 1000.0f)) * 0x7FEB352Dull ^
@@ -1042,8 +1101,10 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
     // (Wed 2 Dec fix) the flash steps only at Rare's flash call sites (FlashShader's shaders also draw the docks'
     // crates and Datacore's doors: they came out flat orange with black blotches)
     const bool flash = flash_site && FlashShader(ps->hash) && FlashOn();
-    const uint64_t done_key = (uint64_t(reinterpret_cast<uintptr_t>(ps)) << 8) | (id_draw ? 1u : 0u) | (uint64_t(fx & 31u) << 1) |
-                              (character ? 0x40u : 0u) | (flash ? 0x80u : 0u);
+    // (Wed 2 Dec, path tracing) every fx bit in the key: the bounce (0x20) and photo (0x40) bits were cut off by "fx & 31",
+    // so a shader first seen without them kept its stock version after they came on
+    const uint64_t done_key = (uint64_t(reinterpret_cast<uintptr_t>(ps)) << 16) | (id_draw ? 1u : 0u) | (uint64_t(fx) << 1) |
+                              (character ? 0x200u : 0u) | (flash ? 0x400u : 0u);
     if (const auto d = g.done.find(done_key); d != g.done.end())
     {
       return d->second;
@@ -1086,7 +1147,7 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
       if (e.state == kReady)
       {
         e.clone->manga_flags = flags;
-        e.clone->fx_flags = uint8_t(fx & 15u);
+        e.clone->fx_flags = uint8_t(fx & 0x6Fu);
       }
       const NativeShader *r = e.state == kReady ? e.clone.get() : ps;
       g.done.emplace(done_key, r);
@@ -1146,7 +1207,7 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
       e.from_disk = true;
       MakeReady(e, ps, salt, std::move(dxil));
       e.clone->manga_flags = flags;
-      e.clone->fx_flags = uint8_t(fx & 15u);
+      e.clone->fx_flags = uint8_t(fx & 0x6Fu);
       g.done.emplace(done_key, e.clone.get());
       return e.clone.get();
     }
@@ -1172,7 +1233,7 @@ float3 MangaCombine_Tue01Dec(float3 albedo, float3 light, float3 add)
       ++g.compiled;
       MakeReady(e, ps, salt, std::move(dxil));
       e.clone->manga_flags = flags;
-      e.clone->fx_flags = uint8_t(fx & 15u);
+      e.clone->fx_flags = uint8_t(fx & 0x6Fu);
       g.done.emplace(done_key, e.clone.get());
       return e.clone.get();
     }

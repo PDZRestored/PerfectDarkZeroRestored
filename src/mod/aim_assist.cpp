@@ -407,6 +407,10 @@ REX_HOOK_RAW(sub_825AC080)
 }
 
 bool PdzCoverKeepAimAfterAim_Tue01Dec(uint8_t *base, uint32_t player, uint32_t autoaim); // cover4_Tue01Dec.cpp
+namespace pdz::snap
+{
+  void AimStep(PPCContext &ctx, uint8_t *base, uint32_t player, uint32_t autoaim); // snap_aim_Sat19Dec.cpp (round 3: in cover)
+}
 
 // sub_824EF078 [824E2028](autoaim, f1 = dt, f2 = range, &aim_reticle, &aim_origin).
 REX_HOOK_RAW(sub_824EF078)
@@ -427,6 +431,9 @@ REX_HOOK_RAW(sub_824EF078)
 
   const uint32_t target = LoadBe32(base, autoaim + kTarget);
   const float zoom = LoadBeFloat(base, owner + kPlayerZoom);
+
+  // (Sat 19 Dec, snap aim round 3) in cover the enemies' points are asked from here (the look step does not run there)
+  pdz::snap::AimStep(ctx, base, owner, autoaim);
 
   // (overnight Tue 1 Dec, cover4_Tue01Dec.cpp) leaning out of cover with the aim point kept: the captured point wins,
   // no bend until the lean is over (and the crosshair is measured against the point)

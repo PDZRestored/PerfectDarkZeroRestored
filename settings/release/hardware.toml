@@ -576,12 +576,6 @@ pdz_restore_brothers_flashbang_Sun29Nov = false
 pdz_taunt_button_lines_Sun29Nov = false
 # The Magsec's secondary shot: the unused laser ricochet on every bounce (off = the surface's ricochet).
 pdz_snd_magsec_laser_ricochet_Sun29Nov = true
-# Outpost, Trinity Escape, the Bridge: squad orders for Jonathan and the Institute troopers (COVER / FOLLOW / STORM
-# with Jo's crosshair green on one of them; Jonathan passes the order on to his men). Off until heard and played.
-pdz_squad_orders_Sun29Nov = false
-pdz_squad_orders_outpost_Sun29Nov = false
-pdz_squad_orders_escape_Sun29Nov = false
-pdz_squad_orders_bridge_Sun29Nov = false
 
 # --- Fixes (Sun 29 Nov) ---
 # Stealth: the characters a mission objective depends on (the Nightclub's audioscope enforcers and their partners,

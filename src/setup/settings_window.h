@@ -37,4 +37,8 @@ namespace pdz::settings_ui
   Choice MaybeShow(const Context &context, bool after_first_setup);
   // After logging starts: what the window did (it runs before the log exists).
   void LogSummary();
+  // (Sun 6 Dec) one line of settings\hardware.toml set to `toml_value` (already TOML: "\"x\"", "true"), in place with
+  // its comment kept (else in the window's own section), everything else as it was; nothing when the file has no such
+  // file or already holds that value. For a choice made in the game (F4) that should outlive a restart.
+  void SaveSettingLine(const std::string &key, const std::string &toml_value);
 } // namespace pdz::settings_ui

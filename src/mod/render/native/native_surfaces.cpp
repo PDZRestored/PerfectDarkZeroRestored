@@ -28,6 +28,7 @@
 #include "native_manga_Tue01Dec.h"
 #include "native_fx_Tue01Dec.h"
 #include "native_passdump.h"
+#include "native_pt_Wed02Dec.h"
 #include "native_recthread.h"
 #include "native_textures.h"
 #include "native_view.h"
@@ -72,6 +73,52 @@ REXCVAR_DEFINE_BOOL(pdz_native_depth_stencil_alias, true, "Render",
 
 namespace pdz::native
 {
+  namespace
+  {
+    // (Wed 9 Dec, TRACK B) the last colour resolves (by destination address; render thread only)
+    struct ResolveSlot
+    {
+      uint32_t dst = 0;
+      ColourResolveNote note;
+    };
+    ResolveSlot g_resolve_slots[16];
+    uint32_t g_resolve_next = 0;
+    void NoteColourResolve(uint32_t dst_base, uint32_t src_guest, const passes::BlitDesc &b)
+    {
+      ResolveSlot *slot = nullptr;
+      for (ResolveSlot &x : g_resolve_slots)
+      {
+        if (x.dst == dst_base)
+        {
+          slot = &x;
+          break;
+        }
+      }
+      if (!slot)
+      {
+        slot = &g_resolve_slots[g_resolve_next++ & 15u];
+        slot->dst = dst_base;
+      }
+      static uint32_t s_serial = 0;
+      slot->note.serial = ++s_serial;
+      slot->note.src_guest = src_guest;
+      slot->note.exp_scale = b.exp_scale;
+      slot->note.source_7e3 = b.source_7e3;
+      slot->note.source_fixed16 = b.source_fixed16;
+    }
+  } // namespace
+  bool ColourResolveOf(uint32_t dst_base, ColourResolveNote &out)
+  {
+    for (const ResolveSlot &x : g_resolve_slots)
+    {
+      if (dst_base != 0 && x.dst == dst_base)
+      {
+        out = x.note;
+        return true;
+      }
+    }
+    return false;
+  }
   namespace
   {
     using pdz::shadow::dev::kDepthStencil;
@@ -267,6 +314,12 @@ namespace pdz::native
     }
   } // namespace
 
+  namespace
+  {
+    // "does not move", its third channel a hair off the first: a pixel no program wrote (theirs are always equal)
+    constexpr float kNoMotion[4] = {0.5f, 0.5f, 0.501f, 0.5f};
+  } // namespace
+
   struct Surfaces::Impl
   {
     std::unordered_map<uint32_t, HostSurface *> surfaces;
@@ -281,6 +334,7 @@ namespace pdz::native
     std::vector<HostSurface *> retired;
     uint32_t recreated_logged = 0;
     HostSurface *last_bound[5] = {};
+    std::vector<HostSurface *> motion, normals; // MotionSurface, one per scale (kept)
     uint64_t inherit_copies = 0, inherit_skipped = 0;
     uint32_t inherit_logged = 0;
     uint32_t split_skip_logged = 0; // split screen: stacked colour overlaps logged (InheritEdram), pairs below
@@ -421,6 +475,7 @@ namespace pdz::native
       return nullptr;
     }
     Impl &im = *impl_;
+    HostSurface *other_scale = nullptr;
     auto it = im.surfaces.find(guest);
     if (it != im.surfaces.end())
     {
@@ -441,8 +496,25 @@ namespace pdz::native
         {
           cached->last_used_frame = dev->frame_index();
         }
-        return cached;
+        const float want = SceneScaleUsed() ? SurfaceScale(cached->width, cached->height) : cached->scale;
+        if (cached->scale == want)
+        {
+          return cached;
+        }
+        // (DLSS upscaling) this part of the frame is drawn at another scale: that version of the surface
+        for (HostSurface *v = cached->versions; v && v != cached; v = v->versions)
+        {
+          if (v->scale == want)
+          {
+            v->last_used_frame = cached->last_used_frame;
+            it->second = v;
+            return v;
+          }
+        }
+        other_scale = cached;
       }
+      else
+      {
       if (im.recreated_logged++ < 8)
       {
         REXLOG_INFO("pdz_native: surface {:08X} re-created by the game ({}x{} fmt {} info {:08X} -> {}x{} fmt {} info "
@@ -450,17 +522,22 @@ namespace pdz::native
                     guest, cached->width, cached->height, cached->tex_format, cached->info_word, (d2 & 0x1FFF) + 1,
                     ((d2 >> 13) & 0x1FFF) + 1, d1 & 0x3F, info);
       }
-      if (NativeDevice *dev = NativeDevice::Get(); dev && cached->resource)
+      for (HostSurface *v = cached, *next = nullptr; v; v = next)
       {
-        dev->ReleaseLater(cached->resource);
-        cached->resource = nullptr;
+        next = v->versions != cached ? v->versions : nullptr;
+        if (NativeDevice *dev = NativeDevice::Get(); dev && v->resource)
+        {
+          dev->ReleaseLater(v->resource);
+          v->resource = nullptr;
+        }
+        im.retired.push_back(v); // other holders (bound sets) may still point at it this frame
       }
-      im.retired.push_back(cached); // other holders (bound sets) may still point at it this frame
       for (HostSurface *&b : im.last_bound)
       {
         b = nullptr;
       }
       im.surfaces.erase(it);
+      }
     }
     NativeDevice *dev = NativeDevice::Get();
     if (!dev)
@@ -495,8 +572,8 @@ namespace pdz::native
       REXLOG_WARN("pdz_native: surface {:08X} has texture format {} (unmapped); using R8G8B8A8", guest, s->tex_format);
     }
     s->scale = SurfaceScale(s->width, s->height); // Scale(); the shadow maps x pdz_shadow_map_scale
-    s->host_width = s->width * s->scale;
-    s->host_height = s->height * s->scale;
+    s->host_width = uint32_t(float(s->width) * s->scale);
+    s->host_height = uint32_t(float(s->height) * s->scale);
     s->resource_format = fm.resource;
     s->view_format = fm.view;
     s->srv_format = fm.srv;
@@ -594,12 +671,89 @@ namespace pdz::native
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Texture2D.MipLevels = 1;
     dev->device()->CreateShaderResourceView(s->resource, &srv, s->srv);
-    im.surfaces.emplace(guest, s);
+    if (other_scale)
+    {
+      s->versions = other_scale->versions ? other_scale->versions : other_scale;
+      other_scale->versions = s;
+      s->write_stamp = other_scale->write_stamp;
+    }
+    im.surfaces[guest] = s;
     REXLOG_INFO("pdz_native: surface {:08X}: {}x{} texture format {} {} (format {}, EDRAM base {}) -> host {}x{} DXGI {}{}",
                 guest, s->width, s->height, s->tex_format, s->depth ? "depth" : "colour",
                 s->depth ? s->depth_format : s->color_format, s->edram_base, s->host_width, s->host_height,
                 uint32_t(fm.view), // the typed format, as before the TYPELESS depth resources (same log line)
                 s->uav_7e3 ? " (UAV-capable: 7e3 blend mode 2)" : "");
+    return s;
+  }
+
+  HostSurface *Surfaces::MotionSurface(const HostSurface &like, bool normals)
+  {
+    Impl &im = *impl_;
+    NativeDevice *dev = NativeDevice::Get();
+    if (!dev || !dev->in_frame())
+    {
+      return nullptr;
+    }
+    HostSurface *s = nullptr;
+    const FLOAT none[4] = {};
+    const FLOAT *const empty = normals ? none : kNoMotion;
+    for (HostSurface *m : normals ? im.normals : im.motion)
+    {
+      s = m->scale == like.scale ? m : s;
+    }
+    if (!s)
+    {
+      s = new HostSurface(like);
+      s->versions = nullptr;
+      s->edram_base = 0xFFFF; // (takes part in no EDRAM sharing)
+      s->resource_format = s->view_format = s->srv_format = DXGI_FORMAT_R16G16B16A16_UNORM;
+      s->host_bytes = 0;
+      s->last_used_frame = ~0ull;
+      s->view = dev->AllocRtv();
+      s->srv = s->view.ptr ? dev->AllocStagingSrv() : D3D12_CPU_DESCRIPTOR_HANDLE{};
+      D3D12_RESOURCE_DESC desc{};
+      desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+      desc.Width = s->host_width;
+      desc.Height = s->host_height;
+      desc.DepthOrArraySize = 1;
+      desc.MipLevels = 1;
+      desc.Format = s->resource_format;
+      desc.SampleDesc.Count = 1;
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+      D3D12_CLEAR_VALUE clear{};
+      clear.Format = desc.Format;
+      std::copy(empty, empty + 4, clear.Color);
+      s->state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+      s->resource = s->srv.ptr ? dev->CreateTexture(desc, s->state, &clear, normals ? "pdz_native fine normals surface" : "pdz_native motion surface") : nullptr;
+      if (!s->resource)
+      {
+        if (s->srv.ptr)
+        {
+          dev->FreeStagingSrv(s->srv);
+        }
+        if (s->view.ptr)
+        {
+          dev->FreeRtv(s->view);
+        }
+        delete s;
+        return nullptr;
+      }
+      dev->device()->CreateRenderTargetView(s->resource, nullptr, s->view);
+      D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+      srv.Format = s->srv_format;
+      srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+      srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      srv.Texture2D.MipLevels = 1;
+      dev->device()->CreateShaderResourceView(s->resource, &srv, s->srv);
+      (normals ? im.normals : im.motion).push_back(s);
+      REXLOG_INFO("pdz_native: the {} picture is drawn in 16 bits ({}x{})", normals ? "directions" : "motion", s->host_width, s->host_height);
+    }
+    if (s->last_used_frame != dev->frame_index())
+    {
+      s->last_used_frame = dev->frame_index();
+      Transition(*s, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      dev->list()->ClearRenderTargetView(s->view, empty, 0, nullptr);
+    }
     return s;
   }
 
@@ -615,6 +769,26 @@ namespace pdz::native
       b.rt[i] = Lookup(base, view::Load32(base, device + kRenderTargets + 4 * i)); // the record thread's mirror
     }
     b.ds = Lookup(base, view::Load32(base, device + kDepthStencil));
+    // (path tracing part 5) beside the HDR scene the game draws how far every pixel moved since the last frame, 8 bits a
+    // channel: for DLSS that picture is drawn into a surface of its own, 16 bits a channel (the game's copy stays 8 bits)
+    if (b.rt[0] && b.rt[1] && (b.rt[0]->color_format == 3 || b.rt[0]->color_format == 12) && b.rt[1]->tex_format == 6 &&
+        b.rt[1]->width == 1216 && b.rt[1]->height == 640 && fx::FineMotion())
+    {
+      if (HostSurface *m = MotionSurface(*b.rt[1]))
+      {
+        b.rt[1] = m;
+      }
+    }
+    // (path tracing part 5) the surfaces' directions, the second picture of the game's first pass over the scene: 8 bits a
+    // component are steps of half a degree, which a mirror shows as waves that run as the camera turns
+    else if (b.rt[0] && b.rt[1] && b.rt[0]->tex_format == 6 && b.rt[1]->tex_format == 6 && b.rt[0]->width == 1216 && b.rt[0]->height == 640 &&
+             b.rt[1]->width == 1216 && b.rt[1]->height == 640 && fx::FineNormals())
+    {
+      if (HostSurface *m = MotionSurface(*b.rt[1], true))
+      {
+        b.rt[1] = m;
+      }
+    }
     return b;
   }
 
@@ -867,10 +1041,10 @@ namespace pdz::native
 
     auto clamp_rects = [&](const HostSurface &s, std::vector<D3D12_RECT> &out) {
       out.clear();
-      const LONG k = LONG(s.scale);
+      const float k = s.scale;
       for (const D3D12_RECT &g : guest_rects)
       {
-        const D3D12_RECT r{g.left * k, g.top * k, g.right * k, g.bottom * k};
+        const D3D12_RECT r{LONG(float(g.left) * k), LONG(float(g.top) * k), LONG(std::ceil(float(g.right) * k)), LONG(std::ceil(float(g.bottom) * k))};
         D3D12_RECT c{std::max<LONG>(r.left, 0), std::max<LONG>(r.top, 0), std::min<LONG>(r.right, LONG(s.host_width)),
                      std::min<LONG>(r.bottom, LONG(s.host_height))};
         if (c.right > c.left && c.bottom > c.top)
@@ -985,7 +1159,7 @@ namespace pdz::native
     {
       return;
     }
-    HostTexture *dst = Textures::Get().GetMirror(dst_fetch);
+    HostTexture *dst = Textures::Get().GetMirror(dst_fetch, SceneScaleUsed() ? src->scale : 0.0f);
     if (!dst)
     {
       return;
@@ -1024,18 +1198,18 @@ namespace pdz::native
       exp_bias -= 0x40;
     }
 
-    const uint32_t scale = src->scale;
+    const float scale = src->scale;
     passes::BlitDesc blit;
     blit.dst = dst->resource;
     blit.dst_rtv = dst->rtv;
     blit.rtv_format = dst->resource_format;
     blit.src_srv = src->srv;
-    blit.src_x = sx * int32_t(scale);
-    blit.src_y = sy * int32_t(scale);
-    blit.dst_x = dx * int32_t(dst->scale);
-    blit.dst_y = dy * int32_t(dst->scale);
-    blit.width = uint32_t(w) * scale;
-    blit.height = uint32_t(h) * scale;
+    blit.src_x = int32_t(float(sx) * scale);
+    blit.src_y = int32_t(float(sy) * scale);
+    blit.dst_x = int32_t(float(dx) * dst->scale);
+    blit.dst_y = int32_t(float(dy) * dst->scale);
+    blit.width = uint32_t(std::ceil(float(w) * scale)); // (the same at a whole scale)
+    blit.height = uint32_t(std::ceil(float(h) * scale));
     if (depth)
     {
       // The resolve copies the EDRAM depth bits unconverted (the SDK resolves depth as the source's own k_24_8 /
@@ -1065,6 +1239,17 @@ namespace pdz::native
                               dst_fetch.format == 27 || dst_fetch.format == 30 || dst_fetch.format == 36);
       blit.swap_rb = swap && rgb_dest;
       blit.exp_scale = std::ldexp(1.0f, exp_bias);
+      if (pt::SkyProbeOn()) // (Fri 4 Dec, testing) the scale of Rare's colour resolves
+      {
+        static std::vector<uint64_t> s_seen;
+        const uint64_t id = (uint64_t(dst_fetch.width) << 32) | (uint32_t(dst_fetch.height) << 16) | (uint32_t(exp_bias & 0x3F) << 8) | src->color_format;
+        if (std::find(s_seen.begin(), s_seen.end(), id) == s_seen.end() && s_seen.size() < 60)
+        {
+          s_seen.push_back(id);
+          REXLOG_INFO("pdz_pt_full sky probe: resolve to {:08X} {}x{} format {} from colour format {}: 2^{}", dst_fetch.base_address, dst_fetch.width,
+                      dst_fetch.height, dst_fetch.format, src->color_format, exp_bias);
+        }
+      }
       // xenos::ColorRenderTargetFormat 3 = k_2_10_10_10_FLOAT, 12 = k_2_10_10_10_FLOAT_AS_16_16_16_16 (host float16:
       // values past 31.875 from additive passes are clamped like the 7e3 EDRAM storage would; Nightclub reached
       // 124.8 natively against 31.875 emulated, pass dump m2_run1).
@@ -1082,6 +1267,7 @@ namespace pdz::native
       }
       // 4 = k_16_16, 5 = k_16_16_16_16 (fixed point -32..32; host float16, pdz_native_fixed16_clamp).
       blit.source_fixed16 = REXCVAR_GET(pdz_native_fixed16_clamp) && (src->color_format == 4 || src->color_format == 5);
+      NoteColourResolve(dst_fetch.base_address, src->guest, blit);
     }
     passdump::BeforeResolve(*src);
     Transition(*src, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -1090,7 +1276,7 @@ namespace pdz::native
     // pdz_native_scale > 1 only (the fill is scale / 2 = 0 at scale 1): the SDK's half-pixel offset fill, on the
     // resolve area's 8-pixel-aligned left / top edges, while PA_SU_VTX_CNTL.pix_center is kD3DZero (as D3D wrote it).
     uint32_t fill_x = 0, fill_y = 0; // also used by the depth-stencil pack below
-    if (const uint32_t fill = scale >> 1; fill && REXCVAR_GET(pdz_native_scale_fill_half_pixel) &&
+    if (const uint32_t fill = uint32_t(scale) >> 1; fill && REXCVAR_GET(pdz_native_scale_fill_half_pixel) &&
                                           (view::Load32(base, device + kPA_SU_VTX_CNTL) & 1) == 0)
     {
       const uint32_t fx = (sx & 7) == 0 ? fill : 0, fy = (sy & 7) == 0 ? fill : 0;
@@ -1104,6 +1290,18 @@ namespace pdz::native
                     "{},{} {}x{}, fill x {} y {}; pdz_native_scale_fill_half_pixel)",
                     scale, fill - 1, fill, src->guest, dst_fetch.base_address, sx, sy, w, h, fx, fy);
       }
+    }
+    if (!depth && src->resource_format == DXGI_FORMAT_R16G16B16A16_UNORM && (flags & 3) == 1 && b.rt[0] && b.rt[0]->color_format == 3 && sx == 0 && sy == 0)
+    {
+      fx::OnMotionResolve(*dev, *src);
+    }
+    else if (!depth && src->resource_format == DXGI_FORMAT_R16G16B16A16_UNORM && (flags & 3) == 1)
+    {
+      fx::OnNormalResolve(*dev, *dst, dst_fetch.base_address, blit);
+    }
+    else if (!depth)
+    {
+      fx::OnColourResolve(*dev, *src, *dst, sx, sy, w, h, blit.dst_x, blit.dst_y, dst->scale, blit.exp_scale == 1.0f && !blit.swap_rb); // (Sat 5 Dec, night) the inset's reflections
     }
     passdump::AfterResolve(*src, *dst, dst_fetch, flags, dx, dy, w, h);
     ++dst->generation;
@@ -1121,7 +1319,7 @@ namespace pdz::native
     {
       FetchDecoded alias_fetch = dst_fetch;
       alias_fetch.format = 6; // k_8_8_8_8; the mirror key is (base, format, width, height)
-      HostTexture *packed = Textures::Get().GetMirror(alias_fetch);
+      HostTexture *packed = Textures::Get().GetMirror(alias_fetch, SceneScaleUsed() ? dst->scale : 0.0f);
       if (packed && packed->resource_format == DXGI_FORMAT_R8G8B8A8_UNORM && packed->scale == dst->scale)
       {
         passes::BlitDesc pack = blit;
@@ -1156,6 +1354,10 @@ namespace pdz::native
     }
 
     // The optional manga look (native_manga_Tue01Dec.h, off by default): its own copy of the scene depth of each view.
+    if (depth && fx::On())
+    {
+      fx::OnDepthResolve(*dev, *dst, dst_fetch); // the effects lab: the final scene depth
+    }
     if (depth && manga::On())
     {
       manga::OnDepthResolve(*dev, *src, *dst, dst_fetch, sx, sy, dx, dy, w, h);
@@ -1208,8 +1410,8 @@ namespace pdz::native
     const int32_t ax1 = (sx + sw + 7) & ~7, ay1 = (sy + sh + 7) & ~7;
     auto host_rect = [&](const HostSurface &s, D3D12_RECT &r) {
       const int32_t x1 = std::min<int32_t>(ax1, int32_t(s.width)), y1 = std::min<int32_t>(ay1, int32_t(s.height));
-      const int32_t k = int32_t(s.scale);
-      r = {LONG(ax0 * k), LONG(ay0 * k), LONG(x1 * k), LONG(y1 * k)};
+      const float k = s.scale;
+      r = {LONG(float(ax0) * k), LONG(float(ay0) * k), LONG(std::ceil(float(x1) * k)), LONG(std::ceil(float(y1) * k))};
       return x1 > ax0 && y1 > ay0;
     };
     D3D12_RECT r{};
@@ -1308,7 +1510,7 @@ namespace pdz::native
         FetchDecoded dest;
         uint64_t offset = 0; // footprint offset, row pitch and scale for WriteGuestLevel0
         uint32_t row_pitch = 0;
-        uint32_t scale = 1;
+        float scale = 1.0f;
         uint64_t total = 0;
         int64_t start_us = 0;
         uint64_t start_frame = 0;
@@ -1714,6 +1916,7 @@ namespace pdz::native
   void Surfaces::EndFrame(uint64_t frame_index)
   {
     // pdz_native_async_readback: snapshot copies the GPU has finished are written into guest memory now (no wait).
+    SetSceneScale(fx::NextSceneScale(frame_index)); // DLSS upscaling: the size the next frame's scene is drawn at
     asyncrb::g.frames.store(frame_index + 1, std::memory_order_relaxed);
     asyncrb::CompleteReady(asyncrb::kFrameEnd);
     Impl &im = *impl_;
@@ -1758,7 +1961,11 @@ namespace pdz::native
                       s->guest, s->width, s->height, s->depth ? "depth" : "colour", s->edram_base, s->last_used_frame,
                       frame_index);
         }
-        DestroySurface(*dev, s);
+        for (HostSurface *v = s, *next = nullptr; v; v = next)
+        {
+          next = v->versions != s ? v->versions : nullptr;
+          DestroySurface(*dev, v);
+        }
         it = im.surfaces.erase(it);
         ++evicted;
       }

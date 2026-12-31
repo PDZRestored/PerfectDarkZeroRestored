@@ -92,6 +92,7 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/cut_scenarios.cpp
     src/mod/cover_round_Tue01Dec.cpp
     src/mod/cover4_Tue01Dec.cpp
+    src/mod/snap_aim_Sat19Dec.cpp
     src/mod/bot_turrets.cpp
     src/mod/minigame_log.cpp
     src/mod/objective_bots.cpp
@@ -105,6 +106,9 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/lab_cut_content.cpp
     src/mod/lab_stealth.cpp
     src/mod/cover_log_tu3.cpp
+    src/mod/press_log_Wed16Dec.cpp
+    src/mod/pt_r3_toggle_Sun20Dec.cpp
+    src/mod/developer_Sun20Dec.cpp
     src/mod/voice_volume.cpp
     src/mod/lab_light_shot_log.cpp
     src/mod/lab_light_level.cpp
@@ -131,6 +135,7 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/render/step_log_Fri27Nov.cpp
     src/mod/render/fixed_steps_Sat28Nov.cpp
     src/mod/lantern_fire_Sat28Nov.cpp
+    src/mod/rare_snow_Mon21Dec.cpp
     src/mod/carroll_orders_Sat28Nov.cpp
     src/mod/camera_roll_Sun29Nov.cpp
     src/mod/audioscope_fixes_Sun29Nov.cpp
@@ -166,20 +171,22 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/boss_taunts_Sun29Nov.cpp
     src/mod/speech_polish_Sun29Nov.cpp
     src/mod/magsec_ricochet_Sun29Nov.cpp
-    src/mod/squad_bank_Sun29Nov.cpp
     src/mod/test_board_Mon30Nov.cpp
     src/mod/magsec_path_log_Mon30Nov.cpp
     src/mod/squad_cross_Mon30Nov.cpp
-    src/mod/squad_orders_Sun29Nov.cpp
     src/mod/rumble_Mon30Nov.cpp
     src/mod/unarmed_log.cpp
     src/mod/prop_motion_rate.cpp
     src/mod/player_move.cpp
     src/mod/move_stop_Mon30Nov.cpp
+    src/mod/hifps_movement_Mon14Dec.cpp
     src/mod/rate_fixes.cpp
     src/mod/file_read_log.cpp
     src/mod/stream_bank_warm.cpp
     src/mod/transparency_water.cpp
+    src/mod/pt_objects_Thu03Dec.cpp
+    src/mod/pt_surface_probe_Mon07Dec.cpp
+    src/mod/pt_inspector_Mon07Dec.cpp
     src/mod/distant_lights.cpp
     src/mod/native_memcpy.cpp
     src/mod/hook_profile.cpp
@@ -192,11 +199,21 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/render/shadow_dump.cpp
     src/mod/render/native/native_cvars.cpp
     src/mod/render/native/native_device.cpp
+    src/mod/render/native/native_safe_exit_Wed09Dec.cpp
     src/mod/render/native/native_passes.cpp
     src/mod/render/native/native_labdark.cpp
     src/mod/render/native/native_manga_Tue01Dec.cpp
     src/mod/render/native/native_manga_tag_Tue01Dec.cpp
     src/mod/render/native/native_fx_Tue01Dec.cpp
+    src/mod/render/native/native_fx_rt_Tue01Dec.cpp
+    src/mod/render/native/native_pt_Wed02Dec.cpp
+    src/mod/render/native/native_pt_sky_Fri04Dec.cpp
+    src/mod/render/native/native_dlss_Fri04Dec.cpp
+    src/mod/render/native/native_streamline_Sat05Dec.cpp
+    src/mod/render/native/native_pt_lights_Fri04Dec.cpp
+    src/mod/render/native/native_pt_data_Mon07Dec.cpp
+    src/mod/render/native/native_pt_glow_objects_Mon07Dec.cpp
+    src/mod/render/native/native_pt_chars_Tue08Dec.cpp
     src/mod/render/native/native_manga_cel_Tue01Dec.cpp
     src/mod/render/native/native_postfx.cpp
     src/mod/render/native/native_textures.cpp
@@ -212,6 +229,7 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/render/native/native_binder.cpp
     src/mod/render/native/native_pipeline.cpp
     src/mod/render/native/native_depth20e4.cpp
+    src/mod/render/native/native_pt_shader_cache_Tue15Dec.cpp
     src/mod/render/native/native_coissue.cpp
     src/mod/render/native/native_blend7e3.cpp
     src/mod/render/native/native_draw.cpp
@@ -235,6 +253,8 @@ list(APPEND PERFECTDARKZERORECOMP_SOURCES
     src/mod/render/guest_ip_profile.cpp
     src/mod/player_limit.cpp
     src/mod/test_mp_setup.cpp
+    src/mod/motion_test_Mon14Dec.cpp
+    src/mod/pt_audit_Tue15Dec.cpp
     src/build_info.cpp
     src/mod/render/native/native_dxc.cpp
     src/mod/render/native/native_generate.cpp
@@ -296,6 +316,86 @@ target_include_directories(perfectdarkzerorecomp PRIVATE ${CMAKE_CURRENT_BINARY_
 if(WIN32)
     target_link_libraries(perfectdarkzerorecomp PRIVATE dbghelp)
     target_link_options(perfectdarkzerorecomp PRIVATE "LINKER:/MAP")
+endif()
+# NVIDIA DLSS Ray Reconstruction for path tracing (optional; docs: native_dlss_Fri04Dec.h). NVIDIA's SDK
+# (github.com/NVIDIA/DLSS) is not part of this repository: point PDZ_DLSS_SDK at a copy of it. Without it the game's own
+# denoiser is used.
+set(PDZ_DLSS_SDK "" CACHE PATH "A copy of NVIDIA's DLSS SDK (optional)")
+if(WIN32 AND PDZ_DLSS_SDK AND EXISTS "${PDZ_DLSS_SDK}/include/nvsdk_ngx.h")
+    target_include_directories(perfectdarkzerorecomp SYSTEM PRIVATE "${PDZ_DLSS_SDK}/include")
+    target_compile_definitions(perfectdarkzerorecomp PRIVATE PDZ_HAVE_DLSS=1)
+    target_link_libraries(perfectdarkzerorecomp PRIVATE "${PDZ_DLSS_SDK}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+endif()
+# NVIDIA Streamline for path tracing: Reflex and DLSS Frame Generation (optional; docs: native_streamline_Sat05Dec.h).
+# Only the headers are used here (github.com/NVIDIA-RTX/Streamline); its DLLs are read from beside the game.
+set(PDZ_STREAMLINE_SDK "" CACHE PATH "A copy of NVIDIA's Streamline SDK (optional)")
+if(WIN32 AND PDZ_STREAMLINE_SDK AND EXISTS "${PDZ_STREAMLINE_SDK}/include/sl_dlss_g.h")
+    target_include_directories(perfectdarkzerorecomp SYSTEM PRIVATE "${PDZ_STREAMLINE_SDK}/include")
+    target_compile_definitions(perfectdarkzerorecomp PRIVATE PDZ_HAVE_STREAMLINE=1)
+endif()
+# NVIDIA RTXDI for path tracing's direct light (optional; docs: PLAN in the path tracing notes). Not part of this
+# repository: point PDZ_RTXDI_SDK at a copy of RTXDI's library (github.com/NVIDIA-RTX/RTXDI-Library). The programs that
+# include its shader headers are compiled here at build time (src/mod/render/native/offline/pt_dxil_Sun06Dec.py) and
+# only their DXIL goes into the game. Without it the path tracing keeps its own direct light.
+set(PDZ_RTXDI_SDK "" CACHE PATH "A copy of NVIDIA's RTXDI library (optional)")
+if(WIN32 AND PDZ_RTXDI_SDK AND EXISTS "${PDZ_RTXDI_SDK}/Include/Rtxdi/RtxdiUtils.h")
+    set(_pdz_rx "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/rtxdi_passes_Sun06Dec.hlsl")
+    set(_pdz_programs "rx_ris=${_pdz_rx}:main_ris:ps_6_5" "rx_initial=${_pdz_rx}:main_initial:ps_6_5"
+        "rx_temporal=${_pdz_rx}:main_temporal:ps_6_5" "rx_spatial=${_pdz_rx}:main_spatial:ps_6_5" "rx_shade=${_pdz_rx}:main_shade:ps_6_5")
+    # (Mon 7 Dec, part 6) ReSTIR DI done properly (pdz_pt_restir_di2_Mon07Dec): the same passes with NVIDIA's light cells
+    set(_pdz_rx2 "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/rtxdi2_passes_Mon07Dec.hlsl")
+    list(APPEND _pdz_programs "rx2_ris=${_pdz_rx2}:main_ris:ps_6_5" "rx2_cells=${_pdz_rx2}:main_cells:ps_6_5"
+        "rx2_initial=${_pdz_rx2}:main_initial:ps_6_5" "rx2_temporal=${_pdz_rx2}:main_temporal:ps_6_5"
+        "rx2_spatial=${_pdz_rx2}:main_spatial:ps_6_5" "rx2_shade=${_pdz_rx2}:main_shade:ps_6_5"
+        # (TRACK B, the ReSTIR check) NVIDIA's boiling filter as two passes
+        "rx2_boil_a=${_pdz_rx2}:main_boil_a:ps_6_5" "rx2_boil_b=${_pdz_rx2}:main_boil_b:ps_6_5")
+    list(APPEND _pdz_off_includes "${PDZ_RTXDI_SDK}/Include")
+    list(APPEND _pdz_off_deps "${_pdz_rx}" "${_pdz_rx2}")
+    target_include_directories(perfectdarkzerorecomp SYSTEM PRIVATE "${PDZ_RTXDI_SDK}/Include")
+    target_sources(perfectdarkzerorecomp PRIVATE "${PDZ_RTXDI_SDK}/Source/RtxdiUtils.cpp")
+    # (Mon 7 Dec, part 6) NVIDIA's light cells (ReGIR): the cells' layout is worked out by its own code
+    target_sources(perfectdarkzerorecomp PRIVATE "${PDZ_RTXDI_SDK}/Source/ReGIR.cpp" "${PDZ_RTXDI_SDK}/Source/RISBufferSegmentAllocator.cpp")
+    target_compile_definitions(perfectdarkzerorecomp PRIVATE PDZ_HAVE_RTXDI=1)
+endif()
+# (Mon 7 Dec) NVIDIA SHaRC, the radiance cache the path tracing's paths end into (optional; pdz_pt_sharc_Mon07Dec). Not part of
+# this repository: point PDZ_SHARC_SDK at a copy of it (github.com/NVIDIA-RTX/SHARC). Its shader headers are included only by
+# programs compiled here at build time (offline/sharc_glue_Mon07Dec.hlsli joins them to our text); only their DXIL goes into
+# the game. '@kPfTrace' = that string of the renderer's source, compiled with the cache in it.
+set(PDZ_SHARC_SDK "" CACHE PATH "A copy of NVIDIA's SHaRC (optional)")
+if(WIN32 AND PDZ_SHARC_SDK AND EXISTS "${PDZ_SHARC_SDK}/include/SharcCommon.h")
+    set(_pdz_sh "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/sharc_passes_Mon07Dec.hlsl")
+    set(_pdz_sh_opt "PDZ_SHARC=1,-enable-16bit-types")
+    list(APPEND _pdz_programs "sh_update=${_pdz_sh}:main_update:ps_6_6#SHARC_UPDATE=1,SHARC_ENABLE_CACHE_RESAMPLING=0,${_pdz_sh_opt}" "sh_resolve=${_pdz_sh}:main_resolve:ps_6_6#${_pdz_sh_opt}"
+        "sh_trace=@kPfTrace:main:ps_6_6#${_pdz_sh_opt}" "sh_reflect=@kPfReflect:main:ps_6_6#${_pdz_sh_opt}" "sh_mirror=@kPfMirror:main:ps_6_6#${_pdz_sh_opt}"
+        "sh_glass=@kPfGlass:main:ps_6_6#${_pdz_sh_opt}" "sh_water=@kPfWater:main:ps_6_6#${_pdz_sh_opt}")
+    list(APPEND _pdz_off_includes "${PDZ_SHARC_SDK}/include")
+    list(APPEND _pdz_off_deps "${_pdz_sh}" "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/sharc_glue_Mon07Dec.hlsli")
+    # (Fri 11 Dec, p43) only the file that reads it: a definition on the whole target recompiles every file when the SDK is
+    # switched on (the game's code is the same either way)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/native_fx_rt_Tue01Dec.cpp" APPEND PROPERTY COMPILE_DEFINITIONS PDZ_HAVE_SHARC=1)
+endif()
+# the programs of the optional SDKs above, compiled at build time (DXIL only)
+if(_pdz_programs)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(_pdz_pf86 "ProgramFiles(x86)")
+    file(TO_CMAKE_PATH "$ENV{${_pdz_pf86}}" _pdz_pf86_dir)
+    file(GLOB _pdz_kits LIST_DIRECTORIES true "${_pdz_pf86_dir}/Windows Kits/10/bin/10.*")
+    list(SORT _pdz_kits ORDER DESCENDING)
+    find_program(PDZ_DXC dxc PATHS ${_pdz_kits} PATH_SUFFIXES x64 NO_DEFAULT_PATH)
+    set(_pdz_off_dir "${CMAKE_BINARY_DIR}/pdz_offline")
+    set(_pdz_off_h "${_pdz_off_dir}/pt_offline_dxil.h")
+    add_custom_command(OUTPUT "${_pdz_off_h}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_pdz_off_dir}"
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/pt_dxil_Sun06Dec.py"
+                "${PDZ_DXC}" "${_pdz_off_h}" --strings "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native"
+                ${_pdz_off_includes} "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline"
+                -- ${_pdz_programs}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/pt_dxil_Sun06Dec.py" ${_pdz_off_deps}
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/native_fx_rt_Tue01Dec.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/native_pt_full_Thu03Dec.inc.h"
+        COMMENT "Path tracing: compiling the programs that use NVIDIA's SDKs (RTXDI, SHaRC; DXIL only)")
+    target_sources(perfectdarkzerorecomp PRIVATE "${_pdz_off_h}")
+    target_include_directories(perfectdarkzerorecomp PRIVATE "${_pdz_off_dir}")
 endif()
 if(PDZ_NO_MODS)
     target_compile_definitions(perfectdarkzerorecomp PRIVATE PDZ_NO_MODS=1)

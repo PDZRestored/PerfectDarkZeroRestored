@@ -8,8 +8,11 @@
 // group 2 (Fri 4 Dec) = a row of the Graphics tab has the same switch: Original sets it, Restored leaves it as the row says.
 // (Fri 4 Dec) No row here = the same in both columns. Decided on Thu 3 Dec: kept in Original too (Rare's own
 // title-update fixes, the reload guards, the character hit sound, the camera kick, the main menu's Quit); off in both:
-// pdz_fix_character_hit_flesh_only_Mon30Nov. Cover and squad orders play as in 1.0.4 in both: everything added since
-// is off by default and in no column (cover_squad_104_Fri04Dec.h lists it).
+// pdz_fix_character_hit_flesh_only_Mon30Nov. Cover played as in 1.0.4 in both columns until 2.0: everything added since
+// was off by default and in no column (cover_squad_104_Fri04Dec.h lists it). (Wed 30 Dec, 2.0, the owner 13:24) eight
+// cover rows are Restored's now: the snappier timings, the kept fire and aim, the look in the leans, the rolls' camera
+// and crouch, the lighter push to change ends. Original keeps 1.0.4's values; every other cover setting added since
+// 1.0.4 is still off in both.
 #pragma once
 
 namespace pdz::gameplay_preset
@@ -33,6 +36,12 @@ namespace pdz::gameplay_preset
       {"pdz_bot_turrets", "false", "true"},
       {"pdz_controls_fixes", "false", "true"},
       {"pdz_counterop_menu", "false", "true", 1},
+      {"pdz_cover_aim_anchor_Wed02Dec", "false", "true"},            // (Wed 30 Dec, 2.0) the eight cover rows
+      {"pdz_cover_keep_aim_point_Tue01Dec", "false", "true"},
+      {"pdz_cover_look_in_leans_Tue01Dec", "false", "true"},
+      {"pdz_cover_queued_fire_Tue01Dec", "false", "true"},
+      {"pdz_cover_side_switch_threshold_Tue01Dec", "0.9", "0.7"},
+      {"pdz_cover_snappy_Tue01Dec", "false", "true"},
       {"pdz_far_lighting", "false", "true", 2}, // the Graphics tab's Far lighting row
       {"pdz_far_lighting_beams", "false", "true", 2}, // the Graphics tab's Far lighting row
       {"pdz_dlc_maps", "false", "true", 1}, // Rare's map packs (if installed): with the modes and maps row
@@ -82,6 +91,12 @@ namespace pdz::gameplay_preset
       {"pdz_ptf_objective_focus", "false", "true", 1},
       {"pdz_restore_grate_sound", "false", "true"},
       {"pdz_restore_light_speech", "false", "true"},
+      // (Fri 25 Dec, 2.0) Rare's own unused snowfall on the winter levels (found by Perfect Dark Zero: Reinstated): off in Original
+      {"pdz_restore_rare_snow_Mon21Dec", "false", "true"},
+      {"pdz_restore_rare_snow_gasplant_Mon21Dec", "false", "true"},
+      {"pdz_restore_rare_snow_mansion_Mon21Dec", "false", "true"},
+      {"pdz_restore_rare_snow_river_Mon21Dec", "false", "true"},
+      {"pdz_restore_rare_snow_tower_Mon21Dec", "false", "true"},
       {"pdz_restored_sounds", "false", "true"},
       {"pdz_sabotage_bots", "false", "true", 1},
       {"pdz_sabotage_desert_nav", "false", "true", 1},
@@ -148,5 +163,15 @@ namespace pdz::gameplay_preset
       {"pdz_stealth_mansion", "false", "true"},
       {"pdz_stealth_nightclub", "false", "true"},
       {"pdz_stealth_subway", "false", "true"},
+      // (Sun 20 Dec) group 2 for these too: the Custom rows "Snap aim" and "Cover rolls". Original = Rare's (off); Restored leaves them as set
+      // (Wed 30 Dec, 2.0, the owner 15:27) the rolls are ON by default, so Restored has them for a player who never chose; a
+      // settings file whose own line says false keeps them off. The row's two companions (camera, keep crouch) are group 2
+      // as well, so they stay in step with the row: the settings window writes all five lines together.
+      {"pdz_cover_roll_camera_Tue01Dec", "false", "true", 2},
+      {"pdz_cover_roll_keep_crouch_Wed02Dec", "false", "true", 2},
+      {"pdz_cover_roll_into_cover_Wed02Dec", "false", "true", 2},
+      {"pdz_cover_roll_out_Tue01Dec", "false", "true", 2},
+      {"pdz_cover_roll_chain_Wed02Dec", "false", "true", 2},
+      {"pdz_snap_aim_Sat19Dec", "false", "true", 2},
   };
 } // namespace pdz::gameplay_preset

@@ -165,6 +165,8 @@ namespace pdz::shadow
     uint8_t fetch_be[dev::kFetchConstantCount * dev::kFetchConstantBytes]; // raw copy of +1152..+1920
     uint32_t bools_be[dev::kBoolConstantCount]; // raw copy of +10112..+10144
     uint32_t clip_planes_be[dev::kClipPlaneCount * 4]; // raw copy of +12848..+12944 (PA_CL_UCP_0..5 X/Y/Z/W)
+    uint32_t pt_info; // (Thu 3 Dec) full path tracing: the model object being drawn (native_manga_tag_Tue01Dec.h), 0 = none
+    uint32_t census;  // (Sat 5 Dec, testing) the mesh drawer's model (bit 0: the level's own), pdz_pt_full_frame_census_Sat05Dec
   };
 
   constexpr uint32_t kRingSize = 4096; // power of two: the storage; the ring in use may be smaller (RingMask)

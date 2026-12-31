@@ -62,6 +62,7 @@
 #include "native/native_textures.h"  // pdz_native_texture_prewarm: OnLevelChange (log 315)
 #include "../guest_readable_Sat21Nov.h" // Sun 22 Nov night (audit): pdz::guestmem::Ok
 #include "latency_log.h"              // Sun 22 Nov night (audit): LevelReset at a level change
+#include "../../setup/settings_window.h" // (Sun 6 Dec) SaveSettingLine
 
 #include <algorithm>
 #include <chrono>
@@ -92,6 +93,8 @@
 #include <rex/runtime.h>
 
 #include "../../game_cvars.h"   // pdz_fps60_unlock
+#include "native/pt_card_Tue22Dec.h" // (Wed 30 Dec) frame generation's default
+#include "../level_only_Wed30Dec.h" // (Wed 30 Dec) the running campaign level, for the changes that act on named levels only
 #include "../../game_patches.h" // the presentation interval patch (pdz_fps60_unlock or the pacing)
 
 namespace pdz::gameplay_preset
@@ -250,7 +253,39 @@ REXCVAR_DEFINE_BOOL(pdz_cutscene_audio_sync, true, "Render",
 
 REXCVAR_DECLARE(bool, pdz_vrr_present_thread_Fri27Nov); // step_log_Fri27Nov.cpp
 
-REXCVAR_DEFINE_STRING(pdz_present_pacing, "fixed", "Render",
+REXCVAR_DEFINE_BOOL(pdz_pt_fg_pacing_Sun06Dec, true, "Graphics",
+                    "Path tracing with NVIDIA frame generation on at the start: Reflex and frame generation pace the "
+                    "pictures and the game's own pacing stands aside (each frame handed over as soon as it is ready, "
+                    "as pdz_present_pacing vrr does, capped below the refresh), whatever pdz_present_pacing says. "
+                    "Measured (club, x2): the game's frames 3x steadier than with the fixed pacing's vblank lock. "
+                    "Off = pdz_present_pacing as set. Read at the start")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(pdz_pt_pacing_Wed16Dec, true, "Graphics",
+                    "Path tracing on at the start with frame generation OFF: the game's own 120 Hz display lock stands "
+                    "aside as it does with frame generation (pdz_pt_fg_pacing_Sun06Dec): each frame handed over as soon "
+                    "as it is ready, capped below the refresh. With the lock a frame waited 22 to 26 ms for the card "
+                    "before it was drawn (press to picture at Datacore 76 ms with it, 42 without). Off = "
+                    "pdz_present_pacing as set (f31). Read at the start")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(pdz_perf_frontend_wait_Mon21Dec, true, "Performance",  // (Tue 22 Dec, gold: ON, a proposal for the owner)
+                    "CPU (Mon 21 Dec, performance job; ON since the gold build of Tue 22 Dec): the menu pacing (pdz_fix_frontend_pacing) and the paced 30 / 60 "
+                    "fps level wait (pdz_fix_pacing) ask in a loop whether the next guest vblank has come "
+                    "(SwitchToThread): one whole core in the menus on f65. With this on the thread first sleeps on a "
+                    "high-resolution timer until 0.5-2.5 ms before the vblank is expected (the last vblank's time + "
+                    "the vblanks' own rhythm; the margin follows how late the timer wakes on this PC), and the same "
+                    "loop does the rest: the Swap follows the same vblank at the same moment. false = the loop alone");
+REXCVAR_DEFINE_BOOL(pdz_perf_video_wait_Mon21Dec, true, "Performance",  // (Tue 22 Dec, gold: ON, a proposal for the owner)
+                    "CPU (Mon 21 Dec, performance job; ON since the gold build of Tue 22 Dec): Rare's video player (title screen, logos, credits) waits for "
+                    "each video frame's time in a loop of his own, 'while (BinkWait(video));' at 8240B5F8: one whole "
+                    "core for as long as a video plays. With this on the thread sleeps on a high-resolution timer "
+                    "until about 1 ms before the frame is expected (the shortest of the last eight frame gaps after "
+                    "the previous frame; more margin if the timer proves late on this PC) and Rare's loop does the "
+                    "rest, so the frame is taken at the same moment as before. false = his loop alone");
+REXCVAR_DEFINE_BOOL(pdz_perf_wait_log_Mon21Dec, false, "Debug",
+                    "Log only: one line every 10 s for each of the performance job's waits (pdz_perf_frontend_wait, "
+                    "pdz_perf_video_wait): how many sleeps, the time asleep, how late the timer woke at worst and the "
+                    "margin in use");
+REXCVAR_DEFINE_STRING(pdz_present_pacing, "fixed", "Graphics", // (Sun 6 Dec: in F4 beside frame generation; was Render)
                       "How pdz_sp_120 times frames on the display (log 272). fixed (the default since log 279: in-level "
                       "frames p99 8.8-8.9 ms, no hitch) = guest vblanks phase-locked to the display's real refresh, "
                       "each frame presented once at its vblank; single player runs at the refresh itself up to 120 Hz, "
@@ -500,6 +535,10 @@ namespace
   }
 } // namespace
 
+REXCVAR_DEFINE_DOUBLE(pdz_test_cutscene_hold_Fri25Dec, 0.0, "Testing",
+                      "TESTING TOOL (Fri 25 Dec): a cutscene's picture stands still once its own time reaches this many seconds "
+                      "(its step becomes a millionth of a second; its sound runs on). 0 = off; back to 0 lets it run on")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 // Mid-function hook (midasm_hooks_tu3.toml), before T 8221EE2C (lwz r11,84(r31)) in the cutscene update
 // sub_8221ED68, state 3: f31 = this frame's step (s), r3 = the cutscene's clock (ms), r27 = the picture's time (ms),
 // r31 = the cutscene player. Once per frame while a cutscene plays; atomics only.
@@ -686,6 +725,11 @@ void PdzCutsceneStep(PPCRegister &f31, PPCRegister &r3, PPCRegister &r27, PPCReg
   else
   {
     SetDivider(g_mode_divider.load(std::memory_order_relaxed));
+  }
+  // (Fri 25 Dec, pdz_test_cutscene_hold_Fri25Dec, testing) the cutscene's picture stands still from that second of its own time
+  if (const double hold = REXCVAR_GET(pdz_test_cutscene_hold_Fri25Dec); hold > 0.0 && double(picture) * 0.001 >= hold)
+  {
+    f31.f64 = 1e-6;
   }
   g_prev_this = player;
   g_prev_wall = wall;
@@ -1052,6 +1096,356 @@ namespace
 // sub_82141788, after the presentation gate's packets are written and before the front end's spin; every frame that
 // goes through the present step. Returns true to jump to the Swap (82141908, the li r4,3 before sub_8239E738) with
 // the front-end wait done here; false runs Rare's code (state 21: no spin; or the spin until 82D3DB00+104 >= 2).
+// The performance job's sleeps (Mon 21 Dec). One rule for all of them: sleep on a high-resolution timer until a
+// margin BEFORE the awaited moment, and leave the last stretch to the loop that was there before (it asks in a loop,
+// so it sees the moment as early as it always did). The margin follows how late the timer has woken on this PC: 1.25
+// x the worst lateness of the last two windows of 512 sleeps + 0.1 ms, at least 0.5 ms. A timer that wakes too late
+// for a 2.5 ms margin (a busy PC, an old Windows, a translation layer) is not used: the old loop alone for 30 s, then
+// it is tried again.
+namespace
+{
+  struct PerfTimer // one per waiting thread
+  {
+    HANDLE timer = nullptr;
+    bool tried = false;
+    double late_win[2] = {0.0, 0.0007}; // seconds: this window's worst lateness, the previous window's
+    uint32_t win_n = 0;
+    int64_t off_until_qpc = 0;          // too late for the largest margin: no sleeps until then
+    uint64_t sleeps = 0, times_off = 0; // the log
+    double slept_ms = 0.0, late_max_ms = 0.0;
+    int64_t log_qpc = 0;
+
+    int64_t MarginTicks(int64_t f) const
+    {
+      const double m = std::clamp(1.25 * std::max(late_win[0], late_win[1]) + 0.0001, 0.0005, 0.0025);
+      return int64_t(m * double(f));
+    }
+    // Sleeps `ticks` (QPC ticks; nothing under 0.3 ms or over 100 ms). false = did not sleep.
+    bool Sleep(int64_t ticks)
+    {
+      const int64_t f = QpcFrequency();
+      if (ticks < f * 3 / 10000 || ticks > f / 10)
+      {
+        return false;
+      }
+      if (off_until_qpc)
+      {
+        if (QpcNow() < off_until_qpc)
+        {
+          return false; // the timer proved too late: the caller's loop as before
+        }
+        off_until_qpc = 0; // tried again, from the first margin
+        late_win[0] = 0.0;
+        late_win[1] = 0.0007;
+        win_n = 0;
+      }
+      if (!tried)
+      {
+        tried = true;
+        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (0x2): Windows 10 1803 and later; null on older systems
+        timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
+      }
+      LARGE_INTEGER due;
+      due.QuadPart = -(ticks * 10'000'000 / f);
+      if (!timer || !SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+      {
+        return false; // no such timer on this Windows: the caller's loop as before
+      }
+      const int64_t t0 = QpcNow();
+      WaitForSingleObject(timer, 200);
+      const int64_t t1 = QpcNow();
+      const double late = double(t1 - t0 - ticks) / double(f);
+      late_win[0] = std::max(late_win[0], late);
+      if (1.25 * late + 0.0001 > 0.0025)
+      {
+        off_until_qpc = t1 + 30 * f; // this wake needed more than the largest margin
+        ++times_off;
+      }
+      if (++win_n >= 512)
+      {
+        win_n = 0;
+        late_win[1] = late_win[0];
+        late_win[0] = 0.0;
+      }
+      ++sleeps;
+      slept_ms += double(t1 - t0) * 1000.0 / double(f);
+      late_max_ms = std::max(late_max_ms, late * 1000.0);
+      return true;
+    }
+    // (pdz_perf_wait_log_Mon21Dec) every 10 s
+    void Log(const char *what)
+    {
+      const int64_t now = QpcNow(), f = QpcFrequency();
+      if (now - log_qpc < 10 * f)
+      {
+        return;
+      }
+      if (log_qpc)
+      {
+        REXLOG_INFO("pdz_perf: {}, last {:.1f} s: {} sleeps ({:.0f} ms asleep in all), the timer at worst {:.2f} ms "
+                    "late, margin now {:.2f} ms; too late for the largest margin {} times so far (30 s of the old "
+                    "loop each time{})",
+                    what, double(now - log_qpc) / double(f), sleeps, slept_ms, late_max_ms,
+                    double(MarginTicks(f)) * 1000.0 / double(f), times_off, off_until_qpc ? "; in one now" : "");
+      }
+      log_qpc = now;
+      sleeps = 0;
+      slept_ms = late_max_ms = 0.0;
+    }
+  };
+
+  // pdz_perf_frontend_wait_Mon21Dec. The game's vblank callback (sub_82140438: [82D3DB00+0]++, the counter the paced
+  // waits read) notes each vblank's count and time; the pair is published under a sequence number so a reader never
+  // mixes one vblank's count with another's time.
+  std::atomic<uint32_t> g_perf_vb_seq{0};
+  uint32_t g_perf_vb_count = 0;   // the counter's value after the callback
+  int64_t g_perf_vb_qpc = 0;      // when
+  int64_t g_perf_vb_gap = 0;      // the shortest of the last eight gaps between callbacks (0 = not known)
+  int64_t g_perf_vb_gaps[8] = {}; // (the callback's thread only)
+  uint32_t g_perf_vb_gap_n = 0;
+  thread_local PerfTimer t_perf_vb_timer;
+
+  // The paced waits' sleep: true = slept (the caller reads the counter again); false = too close to the vblank, or
+  // its time is not known: the caller yields as it always did (SwitchToThread).
+  bool PerfWaitVblank(uint32_t target)
+  {
+    uint32_t count = 0, seq = 0;
+    int64_t qpc = 0, gap = 0;
+    for (int tries = 0;; ++tries)
+    {
+      seq = g_perf_vb_seq.load(std::memory_order_acquire);
+      count = g_perf_vb_count;
+      qpc = g_perf_vb_qpc;
+      gap = g_perf_vb_gap;
+      if (!(seq & 1) && g_perf_vb_seq.load(std::memory_order_acquire) == seq)
+      {
+        break;
+      }
+      if (tries > 8)
+      {
+        return false;
+      }
+    }
+    const int64_t f = QpcFrequency(), now = QpcNow();
+    const int32_t ahead = int32_t(target - count); // vblanks from the noted one to the awaited one
+    if (!qpc || !gap || ahead < 1 || ahead > 8 || now - qpc > 2 * gap)
+    {
+      return false; // not known, or the notes are stale (the callback did not run lately): as before
+    }
+    PerfTimer &t = t_perf_vb_timer;
+    const bool slept = t.Sleep(qpc + int64_t(ahead) * gap - t.MarginTicks(f) - now);
+    if (REXCVAR_GET(pdz_perf_wait_log_Mon21Dec))
+    {
+      t.Log("vblank wait (menus, 60 fps levels)");
+    }
+    return slept;
+  }
+} // namespace
+
+REX_EXTERN(__imp__sub_82140438);
+REX_HOOK_RAW(sub_82140438)
+{
+  __imp__sub_82140438(ctx, base);
+  // (two clock reads and a few stores, 120 times a second, on the vblank thread; no system call)
+  const int64_t now = QpcNow();
+  const int64_t gap = g_perf_vb_qpc ? now - g_perf_vb_qpc : 0;
+  g_perf_vb_seq.fetch_add(1, std::memory_order_acq_rel); // odd: being written
+  if (gap > 0 && gap < QpcFrequency() / 20)
+  {
+    g_perf_vb_gaps[g_perf_vb_gap_n++ & 7] = gap;
+    g_perf_vb_gap = g_perf_vb_gap_n >= 8 ? *std::min_element(std::begin(g_perf_vb_gaps), std::end(g_perf_vb_gaps)) : 0;
+  }
+  else
+  {
+    g_perf_vb_gap_n = 0; // the first, or after a stall: the rhythm is learnt again
+    g_perf_vb_gap = 0;
+  }
+  g_perf_vb_count = GuestU32(base, kVblankCount);
+  g_perf_vb_qpc = now;
+  g_perf_vb_seq.fetch_add(1, std::memory_order_release);
+}
+
+// pdz_perf_video_wait_Mon21Dec. sub_82CDDE70 = BinkWait(video): 0 when the next video frame is due. Rare's player
+// (sub_8240B528) calls it in a loop with nothing else in it (8240B5F8-8240B604: lr 8240B600). The hook sleeps inside
+// that loop while the frame is still far off, by the player's own rhythm: the time of the last "due" answer plus the
+// shortest of the last eight gaps between such answers, less the timer's margin. Close to that time, and whenever
+// the rhythm is not known (a new video, a pause), it returns at once and Rare's loop spins exactly as before.
+namespace
+{
+  struct VideoWait // the player's thread only
+  {
+    int64_t last_due = 0; // QPC of the last BinkWait == 0 in the loop
+    int64_t gaps[8] = {}; // the last eight gaps between them (QPC ticks)
+    uint32_t gap_count = 0;
+    PerfTimer timer;
+  };
+  VideoWait g_video_wait;
+} // namespace
+
+REX_EXTERN(__imp__sub_82CDDE70);
+REX_HOOK_RAW(sub_82CDDE70)
+{
+  const bool in_loop = uint32_t(ctx.lr) == 0x8240B600u;
+  __imp__sub_82CDDE70(ctx, base);
+  if (!in_loop || !REXCVAR_GET(pdz_perf_video_wait_Mon21Dec))
+  {
+    return;
+  }
+  VideoWait &v = g_video_wait;
+  const int64_t f = QpcFrequency();
+  const int64_t now = QpcNow();
+  if (ctx.r3.u32 == 0)
+  {
+    // The frame is due: learn the gap. A gap of 100 ms or more is not a rhythm (a new video, a stall): forget.
+    const int64_t gap = v.last_due ? now - v.last_due : 0;
+    if (gap > 0 && gap < f / 10)
+    {
+      v.gaps[v.gap_count++ & 7] = gap;
+    }
+    else
+    {
+      v.gap_count = 0;
+    }
+    v.last_due = now;
+    return;
+  }
+  if (v.gap_count < 8)
+  {
+    return; // the rhythm is not known yet: Rare's loop
+  }
+  const int64_t least = *std::min_element(std::begin(v.gaps), std::end(v.gaps));
+  v.timer.Sleep(v.last_due + least - v.timer.MarginTicks(f) - now); // (false: too close: Rare's loop from here)
+  if (REXCVAR_GET(pdz_perf_wait_log_Mon21Dec))
+  {
+    v.timer.Log("video wait (Rare's BinkWait loop)");
+  }
+}
+
+// TESTING TOOL (Wed 23 Dec, FIXES item 7): Rare starts a cutscene with sub_8221F310(the cutscene player r3, its name r4,
+// byte r5 -> player +8, byte r6 -> player +9): state +12 = 2 (asked for), the name copied to +124 (512 characters at
+// most), +4880 = 0; the update sub_8221ED68 then loads and plays it. 36 places in the level tasks call it with a name
+// in the program's own strings (lis 820A, addi: the offsets below) and r5 = sub_8250E300(a number 0-55), r6 = 0 or 1.
+// The tool does the same writes on the game thread: nothing of Rare's is changed while the switch is empty.
+REXCVAR_DEFINE_STRING(pdz_test_cutscene_Wed23Dec, "", "Testing",
+                      "TESTING TOOL (Wed 23 Dec): once per new value: list = log the names Rare's level tasks start cutscenes with; "
+                      "play:NAME[,a[,b]] = ask Rare's cutscene player for that cutscene as a level task does (a, b = the two bytes, "
+                      "0 or 1). While not empty every change of the player's state is logged with its name")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+namespace
+{
+  void TestCutsceneTick(uint8_t *base, bool level)
+  {
+    static std::string done;
+    static uint32_t last_state = ~0u;
+    const std::string want = REXCVAR_GET(pdz_test_cutscene_Wed23Dec);
+    if (want.empty())
+    {
+      done.clear();
+      return;
+    }
+    const uint32_t player = GuestU32(base, kClock + 68);
+    if (player < 0x10000u || !pdz::guestmem::Ok(base, player, 4884))
+    {
+      return;
+    }
+    auto text = [&](uint32_t at, uint32_t most) {
+      std::string s;
+      for (uint32_t i = 0; i < most && pdz::guestmem::Ok(base, at + i, 1) && base[at + i] >= 32 && base[at + i] < 127; ++i)
+      {
+        s.push_back(char(base[at + i]));
+      }
+      return s;
+    };
+    const uint32_t state = GuestU32(base, player + 12);
+    if (state != last_state)
+    {
+      REXLOG_INFO("pdz_test_cutscene: player {:08X} state {} -> {}, name '{}', bytes +8 {} +9 {}", player, int32_t(last_state), state, text(player + 124, 512),
+                  base[player + 8], base[player + 9]);
+      last_state = state;
+    }
+    if (want == done)
+    {
+      return;
+    }
+    if (want == "list")
+    {
+      done = want;
+      static const int kNames[] = {-15792, 23792, 20248, 25408, -16004, -13148, -13116, 10892, 28252, 5128, -12844, 17676, 16992, -20068, -6476, -21480, -6160,
+                                   13388,  13420, 14212, 22716, 7336,   28212,  -4440,  25592, 5444,  -3860, 20736, 16944, 7632,   9772};
+      std::vector<std::string> names;
+      for (const int off : kNames)
+      {
+        names.push_back(text(uint32_t(0x820A0000 + off), 200));
+        REXLOG_INFO("pdz_test_cutscene: a level task's name at {:08X}: '{}'", uint32_t(0x820A0000 + off), names.back());
+      }
+      // every other string of the program's that starts as one of them does (8 characters) or holds "cut": a table of names, if there is one
+      uint32_t found = 0;
+      for (uint32_t a = 0x82090000u; a < 0x820B0000u && found < 400;)
+      {
+        if (!pdz::guestmem::Ok(base, a, 256))
+        {
+          a += 256;
+          continue;
+        }
+        const std::string s = text(a, 200);
+        if (s.size() >= 8)
+        {
+          std::string low = s;
+          for (char &c : low)
+          {
+            c = char(std::tolower(static_cast<unsigned char>(c)));
+          }
+          bool like = low.find("cut") != std::string::npos;
+          for (const std::string &n : names)
+          {
+            like = like || (n.size() >= 8 && s.compare(0, 8, n, 0, 8) == 0);
+          }
+          if (like)
+          {
+            REXLOG_INFO("pdz_test_cutscene: string at {:08X}: '{}'", a, s);
+            ++found;
+          }
+        }
+        a += uint32_t(s.size()) + 1;
+      }
+      REXLOG_INFO("pdz_test_cutscene: list done ({} strings)", found);
+      return;
+    }
+    if (want.rfind("play:", 0) == 0 && level && state != 2 && state != 3)
+    {
+      done = want;
+      std::string name = want.substr(5);
+      uint8_t a = 0, b = 0;
+      const size_t c1 = name.find(',');
+      if (c1 != std::string::npos)
+      {
+        const size_t c2 = name.find(',', c1 + 1);
+        a = uint8_t(std::atoi(name.c_str() + c1 + 1));
+        b = c2 != std::string::npos ? uint8_t(std::atoi(name.c_str() + c2 + 1)) : 0;
+        name.resize(c1);
+      }
+      while (!name.empty() && name.back() == ' ')
+      {
+        name.pop_back();
+      }
+      if (name.empty() || name.size() > 511)
+      {
+        return;
+      }
+      base[player + 8] = a;
+      base[player + 9] = b;
+      std::memcpy(base + player + 124, name.c_str(), name.size() + 1);
+      base[player + 4880] = 0;
+      base[player + 12] = 0;
+      base[player + 13] = 0;
+      base[player + 14] = 0;
+      base[player + 15] = 2; // asked for: written last
+      REXLOG_INFO("pdz_test_cutscene: asked Rare's cutscene player {:08X} for '{}' (bytes {} {}; its state was {})", player, name, a, b, state);
+    }
+  }
+} // namespace
+
 bool PdzFrontendPace()
 {
   uint8_t *const base = GameBase();
@@ -1065,6 +1459,31 @@ bool PdzFrontendPace()
     return false;
   }
   const bool level = GuestU32(base, state_object + 8) == kStateInLevel;
+  TestCutsceneTick(base, level); // (Wed 23 Dec) testing tool, empty = nothing
+  {
+    // (Wed 30 Dec) the running campaign level for the changes that act on named levels only (level_only_Wed30Dec.h),
+    // with one log line at each level: which of them are on there.
+    const uint32_t lo_state = GuestU32(base, state_object + 8), lo_mode = GuestU32(base, state_object + kGameMode);
+    const int lo_id = int(int8_t(base[state_object + kGameLevelId]));
+    const int lo_now = lo_state > 4 && lo_mode <= 1 && lo_id >= 0 && lo_id <= 13 ? lo_id : -1;
+    if (pdz::level_only::g_campaign_level.exchange(lo_now, std::memory_order_relaxed) != lo_now && lo_now >= 0)
+    {
+      const bool panels_switch = rex::cvar::GetFlagByName("pdz_pt_named_parts_kept_copy_Mon28Dec") == "true";
+      const bool panels_levels = rex::cvar::GetFlagByName("pdz_pt_named_parts_kept_copy_levels_Wed30Dec") == "true";
+      const bool move_switch = rex::cvar::GetFlagByName("pdz_fix_hifps_movement_Mon14Dec") == "true";
+      const bool move_levels = rex::cvar::GetFlagByName("pdz_fix_hifps_movement_levels_Wed30Dec") == "true";
+      // (Wed 30 Dec, the Mansion job) two more, level 4 only
+      const bool lamp_mansion = rex::cvar::GetFlagByName("pdz_pt_lamp_pass_listed_mansion_Wed30Dec") == "true";
+      const bool fall_mansion = rex::cvar::GetFlagByName("pdz_pt_waterfall_mansion_Wed30Dec") == "true";
+      REXLOG_INFO("pdz_level_only: campaign level {}: the glass panels' kept copy (Nightclub 1 and Trinity Escape 8 only) is {}; the high "
+                  "frame rate movement fix (Nightclub 1, Rooftops 3, Laboratory 5 only) is {}; Mansion 4 only: the bridge lanterns' "
+                  "six pieces let their lamp's light down: {}; the waterfall reflects and takes the traced shadow: {}",
+                  lo_now, panels_switch && (!panels_levels || pdz::level_only::PanelsLevel(lo_now)) ? "ON" : "off",
+                  move_switch && (!move_levels || pdz::level_only::HifpsMovementLevel(lo_now)) ? "ON" : "off",
+                  lo_now != 4 ? "not this level" : lamp_mansion ? "ON" : "off (the default there)",
+                  lo_now != 4 ? "not this level" : fall_mansion ? "ON" : "off");
+    }
+  }
   if (REXCVAR_GET(pdz_pace_state_log))
   {
     static uint32_t last_state = ~0u, last_object = 0;
@@ -1241,9 +1660,13 @@ bool PdzFrontendPace()
       {
         const int64_t t0 = QpcNow();
         const int64_t limit = t0 + int64_t(kFrontEndWaitLimitS * double(QpcFrequency()));
+        const bool asleep = REXCVAR_GET(pdz_perf_frontend_wait_Mon21Dec);
         while (int32_t(vblank - target) < 0 && QpcNow() < limit)
         {
-          SwitchToThread();
+          if (!asleep || !PerfWaitVblank(target))
+          {
+            SwitchToThread();
+          }
           vblank = GuestU32(base, kVblankCount);
         }
       }
@@ -1295,6 +1718,7 @@ bool PdzFrontendPace()
     const int64_t limit = t0 + int64_t(kFrontEndWaitLimitS * double(QpcFrequency()));
     int64_t now = t0;
     bool timed_out = false;
+    const bool asleep = REXCVAR_GET(pdz_perf_frontend_wait_Mon21Dec);
     while (int32_t(vblank - target) < 0)
     {
       if (now >= limit)
@@ -1302,7 +1726,10 @@ bool PdzFrontendPace()
         timed_out = true;
         break;
       }
-      SwitchToThread();
+      if (!asleep || !PerfWaitVblank(target))
+      {
+        SwitchToThread();
+      }
       vblank = GuestU32(base, kVblankCount);
       now = QpcNow();
     }
@@ -2339,7 +2766,21 @@ namespace pdz::pace
       const bool allow_tearing = FlagTrue("d3d12_allow_variable_refresh_rate_and_tearing", true);
       const bool fullscreen = FlagTrue("fullscreen", false);
       std::string mode = want, why;
-      if (want == "auto")
+      // (Sun 6 Dec) path tracing with frame generation on at the start: one pacer, Reflex and frame generation's
+      // (pdz_pt_fg_pacing_Sun06Dec): the vrr path, each frame handed over as soon as it is ready
+      std::string fg_setting = rex::cvar::GetFlagByName("pdz_pt_frame_gen_Sat05Dec");
+      if (fg_setting == "default")
+      {
+        fg_setting = pdz::native::PathTracingCard().fg_ok ? "1" : "0"; // (Wed 30 Dec) never chosen: on where the card can
+      }
+      // (only on a display that advertises VRR at 119 Hz or more: the vrr path presents with tearing allowed and assumes
+      // 120 Hz; elsewhere, and where frame generation then fails to load, the fixed pacing stays)
+      const bool fg_paces = REXCVAR_GET(pdz_pt_fg_pacing_Sun06Dec) && FlagTrue("pdz_pt_full_Thu03Dec", false) && !fg_setting.empty() &&
+                            fg_setting != "0" && want == "fixed" && d.vrr && d.hz >= 118.5;
+      // (Wed 16 Dec) the same with frame generation off: the display lock let frames queue behind it, Reflex on or not
+      const bool pt_paces = REXCVAR_GET(pdz_pt_pacing_Wed16Dec) && FlagTrue("pdz_pt_full_Thu03Dec", false) &&
+                            (fg_setting.empty() || fg_setting == "0") && want == "fixed" && d.vrr && d.hz >= 118.5;
+      if (want == "auto" && !fg_paces)
       {
         why = !d.vrr                ? (d.edid ? "the display's EDID advertises no variable refresh rate"
                                               : "the display's EDID could not be read")
@@ -2356,6 +2797,18 @@ namespace pdz::pace
         {
           why = "auto: " + why + " (pdz_present_pacing vrr forces it)";
         }
+      }
+      else if (fg_paces)
+      {
+        mode = "vrr";
+        why = "path tracing with frame generation " + fg_setting + " at the start: Reflex and frame generation pace the pictures, the "
+              "game's own pacing stands aside (pdz_pt_fg_pacing_Sun06Dec; pdz_present_pacing " + want + " otherwise)";
+      }
+      else if (pt_paces)
+      {
+        mode = "vrr";
+        why = "path tracing with frame generation off at the start: the game's own display lock stands aside "
+              "(pdz_pt_pacing_Wed16Dec; pdz_present_pacing " + want + " otherwise)";
       }
       else
       {
@@ -2518,6 +2971,18 @@ namespace pdz::pace
     pdz::fixedsteps::LogReleaseSettings(); // Sat 28 Nov (1.0.3): one line, the release settings as read
     ChooseAtStartupImpl(null_backend);
     LogStartupSummary();
+    // (Sun 6 Dec) a pacing choice made in the game (F4) is written into settings\hardware.toml, so the restart it
+    // needs keeps it (F4's own save would rewrite the whole file). Registered after the start's own settings.
+    rex::cvar::RegisterChangeCallback("pdz_present_pacing", [](std::string_view name, std::string_view value) {
+      // (a change in the game only: not a settings load, not a test script)
+      if (rex::cvar::GetFlagSource(name) != rex::cvar::Source::kRuntime || !rex::cvar::GetFlagByName("pdz_input_script").empty())
+      {
+        return;
+      }
+      const std::string v(value);
+      pdz::settings_ui::SaveSettingLine("pdz_present_pacing", "\"" + v + "\"");
+      REXLOG_INFO("pdz_pace: present pacing set to {} in the game: written to the settings file (used from the next start)", v);
+    });
   }
 
   static void ChooseAtStartupImpl(bool null_backend)

@@ -47,9 +47,24 @@ namespace pdz::native
     kOtherDraw, kOtherClear, kOtherResolve,    // smaller targets (post effects, reflections, UI)
     kPresent,                                  // the native present / post-effect chain
     kMangaCopy, kMangaStyle, kMangaSharpen,    // the optional manga look (native_manga_Tue01Dec.h)
-    kFxLight, kFxPost, // the effects lab (native_fx_Tue01Dec.h)
+    kFxLight, kFxPost, kFxRtBuild, kFxRtTrace, // the effects lab (native_fx_Tue01Dec.h)
+    kPfTrace, kPfDenoise, kPfReflect,          // (Thu 3 Dec) full path tracing: the trace, its filter, the reflections
+    // (Sun 6 Dec) the profile's finer parts: Rare's planar view traced, the reflections' filter, glass, water, Ray
+    // Reconstruction's guides, its evaluation, the picture with the reflections over it, the picture-in-picture's
+    kPfMirror, kPfReflFilter, kPfGlass, kPfWater, kPfGuide, kPfRr, kPfComposite, kPfInset,
+    kPfRtxdi, kPfRxInitial, kPfRxTemporal, kPfRxSpatial, kPfRxShade, // (Sun 6 Dec) NVIDIA RTXDI's passes (kPfRtxdi: its tiles)
+    kPfSharc, // (Mon 7 Dec, TRACK B) NVIDIA SHaRC's update and resolve (pdz_pt_sharc_Mon07Dec)
+    kPfNee,   // (Mon 7 Dec, TRACK B) the NEE cache's update (pdz_pt_nee_cache_Mon07Dec)
+    // (Sat 12 Dec, performance: the "denoise" bucket split, measuring only) the exposure's meter and its pass; what follows it
+    // up to the reflections (the planar view's set-up, the water's targets)
+    kPfExpose, kPfPrep,
     kCount
   };
+
+  // (Sat 5 Dec) the GPU time of the native command lists of the last finished frame, ms (0: not measured). Measured
+  // only while someone has asked for it (or pdz_frame_timing is on).
+  void WantGpuMs(bool on);
+  float LastGpuMs();
 
   class NativeDevice
   {

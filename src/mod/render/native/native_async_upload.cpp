@@ -1,5 +1,6 @@
 // Native renderer: asynchronous texture uploads (native_async_upload.h; pdz_native_async_upload, log 307).
 #include "native_async_upload.h"
+#include "native_safe_exit_Wed09Dec.h" // (Wed 9 Dec) safe exit
 
 #include <algorithm>
 #include <chrono>
@@ -221,8 +222,12 @@ namespace pdz::native::asyncup
           uint64_t value = 0;
           if (ok)
           {
-            ID3D12CommandList *lists[1] = {s.list};
-            g.queue->ExecuteCommandLists(1, lists);
+            const safeexit::SubmitScope submit; // (Wed 9 Dec) once the exit began only the fence moves on
+            if (!submit.skip)
+            {
+              ID3D12CommandList *lists[1] = {s.list};
+              g.queue->ExecuteCommandLists(1, lists);
+            }
             value = g.next_value++;
             g.queue->Signal(g.fence, value);
           }
@@ -447,6 +452,8 @@ namespace pdz::native::asyncup
   }
 
   uint32_t WorkerCount() { return g_worker_count; }
+
+  ID3D12CommandQueue *Queue() { return g.ok ? g.queue : nullptr; }
 
   uint64_t PendingJobs() { return g.pending.load(std::memory_order_relaxed); }
 } // namespace pdz::native::asyncup

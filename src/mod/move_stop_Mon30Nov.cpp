@@ -82,6 +82,7 @@ namespace pdz::movestop
 {
   // look_tuning.cpp (pdz_move_stick_log_Sun29Nov): player 1's feet after her last speed-driven move, and how many
   // such moves there have been (the eye position that log read before sways with her idle breathing).
+  void Move(PPCContext &ctx, uint8_t *base);
   bool Feet(float *x, float *z, uint32_t *moves)
   {
     const uint64_t v = g_feet_xz.load(std::memory_order_relaxed);
@@ -93,7 +94,9 @@ namespace pdz::movestop
   }
 } // namespace pdz::movestop
 
-REX_HOOK_RAW(sub_82698258)
+// (Mon 14 Dec) the hook on sub_82698258 is hifps_movement_Mon14Dec.cpp's (one hook a function): it calls this for every
+// run of Rare's move, per frame or in its 1/30 s steps
+void pdz::movestop::Move(PPCContext &ctx, uint8_t *base)
 {
   const uint32_t character = ctx.r3.u32, mover = ctx.r4.u32;
   const float dt = float(ctx.f1.f64);

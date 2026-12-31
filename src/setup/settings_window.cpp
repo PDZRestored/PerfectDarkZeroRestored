@@ -10,7 +10,9 @@
 #include "setup_window.h"
 #include "theme.h"
 #include "update_check.h"
+#include "../utils.h" // SettingsDir (SaveSettingLine)
 #include "../mod/render/native/native_dxc.h" // DeveloperBuild
+#include "../mod/render/native/pt_card_Tue22Dec.h" // (Tue 22 Dec) the Path tracing row: can this PC run it
 #include "../mod/minigame_input.h"            // the Locktopus: the shared pick step and Rare's pin rules
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -445,6 +447,7 @@ namespace pdz::settings_ui
     {
       kTabDisplay,
       kTabGraphics, // 0.9.5: what changes the look
+      kTabPathTracing, // (Wed 30 Dec) directly under Graphics: Path tracing, Frame generation, DLSS
       kTabFrameRate,
       kTabGameplay, // 0.9.5: what changes play
       kTabMusic,    // (Fri 4 Dec) the player's own music in multiplayer
@@ -538,9 +541,18 @@ namespace pdz::settings_ui
       kPlayAim,          // switch (pdz_aim_still_lock, pdz_aim_respect_headshots, pdz_aim_assist_zoomed)
       kPlaySounds,       // switch (pdz_restored_sounds) (Thu 19 Nov)
       kPlayModes,        // switch (pdz_restored_modes_maps_Thu03Dec) (Thu 3 Dec): always shown, not part of Restored / Original
+      kPlaySnapAim,      // switch (pdz_snap_aim_Sat19Dec) (Sat 19 Dec; Sun 20 Dec: one of Custom's rows)
+      kPlayRolls,        // switch (the cover rolls: kRollKeys) (Sun 20 Dec): one of Custom's rows
       // Display (Wed 2 Dec).
       kUltrawide = 690,  // Aspect ratio: Auto / 16:9 / 16:10 / 21:9 / 32:9 (pdz_ultrawide_Mon30Nov)
       kLanguage = 691,   // (Wed 2 Dec) the languages on the disc (user_language)
+      kHudIcon = 692,    // switch (pdz_hud_briefing_icon_Sun20Dec) (Sun 20 Dec)
+      // Graphics (Tue 22 Dec, the owner 22:40): the Path tracing row and the line under it.
+      kGfxPathTracing = 693, // switch (pdz_pt_full_Thu03Dec, with pdz_pt_recommended and pdz_pt_glass_slots_Mon07Dec when turned on)
+      kGfxPathTracingNote = 694, // (no control since Tue 29 Dec: the reason shows in the help strip; the id stays reserved)
+      // (Tue 29 Dec) two more path tracing rows, for slower cards
+      kGfxDlss = 695,     // Quality / Balanced / Performance / Ultra Performance (pdz_pt_dlss_quality_Fri04Dec)
+      kGfxFrameGen = 696, // switch (pdz_pt_frame_gen_Sat05Dec: "0" / "1"), on the Path tracing row
       // Music (Fri 4 Dec).
       kMusicFolder = 700, kMusicBrowse, kMusicOpen, kMusicDefault, kMusicCount, kMusicVol, kMusicVolValue, kMusicVolDefault, kMusicNote,
     };
@@ -585,6 +597,7 @@ namespace pdz::settings_ui
       // Graphics, Visual preset: the Custom rows' controls (hidden for Performance / Quality), Custom picked by hand
       // (it then stays whatever the rows say), the hidden-room beams' value (no row), and "a row was touched".
       std::vector<HWND> gfx_custom;
+      bool pt_can = false, fg_can = false; // (Tue 29 Dec) this PC can run path tracing / frame generation (pt_card_Tue22Dec.h)
       bool gfx_custom_pick = false, gfx_far_beams = true, gfx_touched = false;
       bool gfx_earlier_quality = false; // the saved values are the earlier Quality preset (Auto): opened as Quality (60)
       // Gameplay (Thu 19 Nov): the rows shown for Custom only, and Custom picked by hand (kept while it is open).
@@ -645,6 +658,11 @@ namespace pdz::settings_ui
         int upscale = 0, aa = 0, aniso = 0;
         bool far_lighting = true, far_beams = true, cover = true, stealth = true, aim = true, sounds = true;
         bool modes = true; // (Thu 3 Dec) Restored modes and maps
+        bool snap_aim = true; // (Sat 19 Dec) Snap aim
+        bool rolls = false, hud_icon = true; // (Sun 20 Dec) Cover rolls; the flashing briefing icon
+        bool pt = false;                     // (Tue 22 Dec) Path tracing
+        int dlss = 0;                        // (Tue 29 Dec) DLSS: 0 Quality .. 3 Ultra Performance, -1 another value set by hand (kept)
+        bool frame_gen = false;              // (Tue 29 Dec) Frame generation (any number of added pictures set by hand reads On, and is kept)
         int long_shadows = 0; // 0 off, 1 / 2 / 3 = 40 / 60 / 80 m
         int ultrawide = 0;    // Aspect ratio: 0 Auto, 1 16:9, 2 16:10, 3 21:9, 4 32:9, -1 another value set by hand (kept)
         int music_db = 0;     // (Fri 4 Dec) the Music volume as loaded
@@ -1105,7 +1123,10 @@ namespace pdz::settings_ui
     // Gameplay (Fri 4 Dec): the Game row. Original and Restored set every gameplay switch when the game starts
     // (gameplay_preset_Wed02Dec.cpp); Custom = each switch as set, here and in the settings file. The switches below show
     // for Custom only. The row's choice is written only when it was clicked. No graphics setting is changed by it.
-    constexpr int kPlaySwitches[] = {kPlayCover, kPlayStealth, kPlayAim, kPlaySounds};
+    constexpr int kPlaySwitches[] = {kPlayCover, kPlayStealth, kPlayAim, kPlaySounds, kPlaySnapAim};
+    // (Sun 20 Dec) the Cover rolls row: roll out of cover, into it, from one to the next, crouched stays crouched, the camera
+    constexpr const char *kRollKeys[] = {"pdz_cover_roll_out_Tue01Dec", "pdz_cover_roll_into_cover_Wed02Dec", "pdz_cover_roll_chain_Wed02Dec",
+                                         "pdz_cover_roll_keep_crouch_Wed02Dec", "pdz_cover_roll_camera_Tue01Dec"};
     // The choices as shown, left to right: Original, Restored, Custom.
     constexpr const wchar_t *kPlayPresetHelp[3] = {
         L"Rare's Xbox 360 game exactly as it shipped, with only higher resolution, higher frame rate, mouse and "
@@ -1183,9 +1204,29 @@ namespace pdz::settings_ui
       return shadows == 0 && !full && rate == 1 ? 0 : shadows == 2 && full && rate == 2 ? 1 : 2; // Quality: 60 fps
     }
 
+    // (Tue 29 Dec) the DLSS row and the Frame generation switch: greyed out while Path tracing is off or cannot run here
+    // (Frame generation also on a card that cannot make extra pictures).
+    void RefreshPathTracingRows(Ui &ui)
+    {
+      const bool on = ui.pt_can && Checked(ui, kGfxPathTracing);
+      if (auto g = ui.segs.find(kGfxDlss); g != ui.segs.end())
+      {
+        for (HWND b : g->second.parts)
+        {
+          EnableWindow(b, on);
+          InvalidateRect(b, nullptr, FALSE);
+        }
+      }
+      if (HWND b = GetDlgItem(ui.window, kGfxFrameGen))
+      {
+        EnableWindow(b, on && ui.fg_can);
+        InvalidateRect(b, nullptr, FALSE);
+      }
+    }
+
     void ShowVisualRows(Ui &ui)
     {
-      const bool show = ui.tab == kTabGraphics && Sel(ui, kGfxPreset) == 2;
+      const bool show = false; // (Wed 30 Dec) the Visual preset row and Custom's rows are never shown
       for (HWND c : ui.gfx_custom)
       {
         ShowWindow(c, show ? SW_SHOW : SW_HIDE);
@@ -2045,10 +2086,47 @@ namespace pdz::settings_ui
           {
             set("pdz_restored_sounds", flag(Checked(ui, kPlaySounds))); // (Thu 19 Nov)
           }
+          if (Checked(ui, kPlaySnapAim) != ui.loaded.snap_aim)
+          {
+            set("pdz_snap_aim_Sat19Dec", flag(Checked(ui, kPlaySnapAim))); // (Sat 19 Dec)
+          }
+          if (Checked(ui, kPlayRolls) != ui.loaded.rolls)
+          {
+            for (const char *key : kRollKeys)
+            {
+              set(key, flag(Checked(ui, kPlayRolls)));
+            }
+          }
         }
         if (Checked(ui, kPlayModes) != ui.loaded.modes)
         {
           set("pdz_restored_modes_maps_Thu03Dec", flag(Checked(ui, kPlayModes))); // (Thu 3 Dec)
+        }
+        if (Checked(ui, kHudIcon) != ui.loaded.hud_icon)
+        {
+          set("pdz_hud_briefing_icon_Sun20Dec", flag(Checked(ui, kHudIcon))); // (Sun 20 Dec)
+        }
+        // (Tue 22 Dec) Path tracing: on brings the set the owner plays with (the proven switches at once, and Rare's glass
+        // colours); off only takes the main switch away. Frame generation and Reflex are not touched (no rows yet).
+        if (Checked(ui, kGfxPathTracing) != ui.loaded.pt)
+        {
+          const bool pt_on = Checked(ui, kGfxPathTracing);
+          set("pdz_pt_full_Thu03Dec", flag(pt_on));
+          if (pt_on)
+          {
+            set("pdz_pt_recommended", "true");
+            set("pdz_pt_glass_slots_Mon07Dec", "true");
+          }
+        }
+        // (Tue 29 Dec) the two path tracing rows: each written only when it was changed (a value set by hand that is none of
+        // the row's choices stays: dlaa / auto; 2, 3 or auto added pictures read On and are kept while the switch says On).
+        if (const int sel = Sel(ui, kGfxDlss); sel >= 0 && sel != ui.loaded.dlss)
+        {
+          set("pdz_pt_dlss_quality_Fri04Dec", sel == 0 ? "\"quality\"" : sel == 1 ? "\"balanced\"" : sel == 2 ? "\"performance\"" : "\"ultra\"");
+        }
+        if (Checked(ui, kGfxFrameGen) != ui.loaded.frame_gen)
+        {
+          set("pdz_pt_frame_gen_Sat05Dec", Checked(ui, kGfxFrameGen) ? "\"1\"" : "\"0\"");
         }
         // The Game row (gameplay_preset_Wed02Dec.cpp, applied when the game starts): written only when it was clicked
         // (Fri 4 Dec: it was written at every start and overrode a line set by hand).
@@ -2075,6 +2153,12 @@ namespace pdz::settings_ui
         ui.loaded.aim = Checked(ui, kPlayAim);
         ui.loaded.sounds = Checked(ui, kPlaySounds);
         ui.loaded.modes = Checked(ui, kPlayModes);
+        ui.loaded.snap_aim = Checked(ui, kPlaySnapAim);
+        ui.loaded.rolls = Checked(ui, kPlayRolls);
+        ui.loaded.hud_icon = Checked(ui, kHudIcon);
+        ui.loaded.pt = Checked(ui, kGfxPathTracing);
+        ui.loaded.dlss = Sel(ui, kGfxDlss) >= 0 ? Sel(ui, kGfxDlss) : ui.loaded.dlss;
+        ui.loaded.frame_gen = Checked(ui, kGfxFrameGen);
       }
       WriteKeys(ui.ctx.settings_file, keys);
       wchar_t sens[32] = {};
@@ -2227,6 +2311,12 @@ namespace pdz::settings_ui
         SetSwitch(ui, sw, true);
       }
       SetSwitch(ui, kPlayModes, true); // (Thu 3 Dec) its default: on
+      SetSwitch(ui, kPlayRolls, false); // (Sun 20 Dec) its default: off
+      SetSwitch(ui, kHudIcon, true);    // (Sun 20 Dec) as Rare's
+      SetSwitch(ui, kGfxPathTracing, false); // (Tue 22 Dec) its default: off
+      SetSel(ui, kGfxDlss, 0);               // (Tue 29 Dec) Quality
+      SetSwitch(ui, kGfxFrameGen, ui.fg_can); // (Wed 30 Dec) its default: on where the card can make the pictures
+      RefreshPathTracingRows(ui);
       ui.play_picked = ui.play_reset = true; // Restored, and the Custom switches on
       ApplyVisualPreset(ui, 0, false); // Performance: far lighting, Rare's shadows and beams (Campaign is 120 fps above)
       SetPlayPreset(ui, 1);
@@ -3056,10 +3146,15 @@ namespace pdz::settings_ui
         {
           SetSwitch(ui, id, Checked(ui, id)); // the Controls grid's switches read On / Off too (Mon 30 Nov night)
         }
-        if ((id >= kGfxUpscale && id <= kGfxSpRate) || (id >= kPlayPreset && id <= kPlayModes))
+        if ((id >= kGfxUpscale && id <= kGfxSpRate) || (id >= kPlayPreset && id <= kPlayRolls) || id == kHudIcon ||
+            id == kGfxPathTracing || id == kGfxFrameGen)
         {
           // The Graphics and Gameplay switches read On / Off; the Visual preset follows the Graphics rows.
           SetSwitch(ui, id, Checked(ui, id));
+          if (id == kGfxPathTracing)
+          {
+            RefreshPathTracingRows(ui); // (Tue 29 Dec) its two rows follow it
+          }
           if (id <= kGfxSpRate)
           {
             RefreshVisualPreset(ui);
@@ -3492,7 +3587,7 @@ namespace pdz::settings_ui
                         RECT{ui->px(14), ui->px(530), side - ui->px(8), ui->px(564)}, ui->tf.note, theme::kCyan,
                         DT_LEFT | DT_WORDBREAK);
           }
-          const wchar_t *headings[kTabCount] = {L"DISPLAY",   L"GRAPHICS", L"FRAME RATE", L"GAMEPLAY", L"MUSIC",
+          const wchar_t *headings[kTabCount] = {L"DISPLAY",   L"GRAPHICS", L"PATH TRACING", L"FRAME RATE", L"GAMEPLAY", L"MUSIC",
                                                 L"MAP PACKS", L"CONTROLS", L"LOCKTOPUS",  L"ADVANCED"};
           theme::Text(dc, headings[ui->tab], RECT{side + ui->px(32), ui->px(22), rc.right, ui->px(60)}, ui->tf.display,
                       theme::kText, DT_LEFT | DT_SINGLELINE, ui->px(2));
@@ -3584,7 +3679,15 @@ namespace pdz::settings_ui
           {
             RECT r = di->rcItem;
             theme::FillRect(di->hDC, r, on_bar ? theme::kSideBar : theme::kBackground);
-            theme::DrawToggle(di->hDC, r, text, ui->tf, ui->dpi, t->second, hot, focus);
+            if (disabled)
+            {
+              // (Tue 22 Dec) a switch that cannot be used here (Path tracing on a card that cannot run it): greyed out
+              theme::DrawButton(di->hDC, r, theme::ButtonStyle::kPanel, text, ui->tf, ui->dpi, false, false, false, false, true);
+            }
+            else
+            {
+              theme::DrawToggle(di->hDC, r, text, ui->tf, ui->dpi, t->second, hot, focus);
+            }
           }
           else
           {
@@ -3809,6 +3912,18 @@ namespace pdz::settings_ui
           GetCursorPos(&pt);
           HWND under = WindowFromPoint(pt);
           auto it = ui->help_of.find(under);
+          if (it == ui->help_of.end() && under == ui->window)
+          {
+            // (Tue 29 Dec) a greyed-out control is not found by WindowFromPoint: its help line (with the reason) shows all the same
+            POINT c = pt;
+            ScreenToClient(ui->window, &c);
+            HWND child = ChildWindowFromPointEx(ui->window, c, CWP_SKIPINVISIBLE);
+            if (child && child != ui->window && !IsWindowEnabled(child))
+            {
+              under = child;
+              it = ui->help_of.find(under);
+            }
+          }
           if (it == ui->help_of.end() || !IsWindowVisible(under))
           {
             it = ui->help_of.find(GetFocus());
@@ -4299,13 +4414,13 @@ namespace pdz::settings_ui
 
       theme::ThemeTitleBar(ui.window);
       // The side bar: the title (painted), then the tabs.
-      const wchar_t *names[kTabCount] = {L"Display",   L"Graphics", L"Frame rate", L"Gameplay", L"Music",
+      const wchar_t *names[kTabCount] = {L"Display",   L"Graphics", L"Path tracing", L"Frame rate", L"Gameplay", L"Music",
                                          L"Map packs", L"Controls", L"Locktopus",  L"Advanced"};
-      ui.help_h[kTabGraphics] = ui.help_h[kTabGameplay] = kHelpTallH;
+      ui.help_h[kTabGraphics] = ui.help_h[kTabPathTracing] = ui.help_h[kTabGameplay] = kHelpTallH;
       for (int t = 0; t < kTabCount; ++t)
       {
-        ui.tab_buttons[t] = Add(ui, -1, L"BUTTON", names[t], BS_OWNERDRAW | WS_TABSTOP, 12, 96 + t * 48, kSideW - 24,
-                                44, kTabButton0 + t);
+        ui.tab_buttons[t] = Add(ui, -1, L"BUTTON", names[t], BS_OWNERDRAW | WS_TABSTOP, 12, 96 + t * 43, kSideW - 24,
+                                40, kTabButton0 + t); // (Wed 30 Dec) ten tabs: 43 apart, 40 high (were 48 / 44)
         theme::EnableHover(ui.tab_buttons[t]);
       }
       const int x = 28, lw = 200, cx = 240, cw = kChoiceW;
@@ -4457,6 +4572,10 @@ namespace pdz::settings_ui
           names.push_back(l.name);
           ui.languages.push_back(l.id);
         }
+        ui.loaded.hud_icon = rex::cvar::GetFlagByName("pdz_hud_briefing_icon_Sun20Dec") != "false";
+        Switch(ui, kTabDisplay, L"Flashing briefing icon", x, RowY(7), lw, cx, kHudIcon, ui.loaded.hud_icon,
+               L"The small picture that flashes above the ammo counter until you have read the briefing notes. Off: it is not shown; "
+               L"the rest of the display stays the same.");
         Label(ui, kTabDisplay, L"Language", x, RowY(6) + 4, lw, true);
         Combo(ui, kTabDisplay, cx, RowY(6), cw, kLanguage, names, sel,
               known ? L"The game's language (menus, text, subtitles, speech). Only your disc's languages are listed. "
@@ -4471,17 +4590,24 @@ namespace pdz::settings_ui
       // are read from the settings file, like vsync. A value set by hand that is none of a row's choices shows no
       // choice and is kept unless one is picked.
       {
+        // (Tue 22 Dec) one more row (Path tracing, with a line under it): this tab's rows sit a little closer than RowY's, so
+        // all of them still end above the help strip. Row 0 (Render scale, above) is where it was.
+        // (Tue 29 Dec) the note under Path tracing gave its place to the DLSS row (Frame generation sits on the Path tracing
+        // row, to its right); a PC that cannot run path tracing reads the reason in the help strip.
+        constexpr int kGfxPitch = 36;
+        auto GfxY = [](int row) { return kRow0 + row * kGfxPitch; };
+        const int preset_y = GfxY(6);
         const std::string effect = SavedValue(ui.ctx.settings_file, "present_effect");
         ui.loaded.upscale = effect.empty() || effect == "bilinear" ? 0 : effect == "cas" ? 1 : effect == "fsr" ? 2 : -1;
-        Label(ui, kTabGraphics, L"Upscaling", x, RowY(1) + 4, lw, true);
-        Segments(ui, kTabGraphics, cx, RowY(1), kGfxUpscale, {L"Smooth", L"Sharpen", L"FSR"}, ui.loaded.upscale,
+        Label(ui, kTabGraphics, L"Upscaling", x, GfxY(1) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, GfxY(1), kGfxUpscale, {L"Smooth", L"Sharpen", L"FSR"}, ui.loaded.upscale,
                  L"How the picture is fitted to your screen. FSR gives the sharpest picture, most of all with Render "
                  L"scale at 75% or 50%. Sharpen is a lighter sharpening pass. Smooth: plain scaling, as on the Xbox "
                  L"360.");
         const std::string aa = SavedValue(ui.ctx.settings_file, "swap_post_effect");
         ui.loaded.aa = aa.empty() || aa == "none" ? 0 : aa == "fxaa" ? 1 : aa == "smaa" ? 2 : -1;
-        Label(ui, kTabGraphics, L"Anti-aliasing", x, RowY(2) + 4, lw, true);
-        Segments(ui, kTabGraphics, cx, RowY(2), kGfxAA, {L"None", L"FXAA", L"SMAA"}, ui.loaded.aa,
+        Label(ui, kTabGraphics, L"Anti-aliasing", x, GfxY(2) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, GfxY(2), kGfxAA, {L"None", L"FXAA", L"SMAA"}, ui.loaded.aa,
                  L"Smooths jagged edges. SMAA is the cleanest. FXAA is cheaper and a little softer. None: no "
                  L"smoothing, as on the Xbox 360.");
         // No 2x MSAA row: native_2x_msaa does nothing in this game (it draws no multisampled surfaces). The line stays
@@ -4489,8 +4615,8 @@ namespace pdz::settings_ui
         const std::string aniso = SavedValue(ui.ctx.settings_file, "anisotropic_override");
         const int aniso_value = aniso.empty() ? 3 : std::atoi(aniso.c_str());
         ui.loaded.aniso = aniso_value == -1 ? 0 : aniso_value >= 2 && aniso_value <= 5 ? aniso_value - 1 : -1;
-        Label(ui, kTabGraphics, L"Anisotropic filtering", x, RowY(3) + 4, lw, true);
-        Segments(ui, kTabGraphics, cx, RowY(3), kGfxAniso, {L"Rare's", L"2x", L"4x", L"8x", L"16x"}, ui.loaded.aniso,
+        Label(ui, kTabGraphics, L"Anisotropic filtering", x, GfxY(3) + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, GfxY(3), kGfxAniso, {L"Rare's", L"2x", L"4x", L"8x", L"16x"}, ui.loaded.aniso,
                  L"Keeps floors, walls and roads sharp when you see them at a shallow angle. 16x is the sharpest and "
                  L"costs little on a recent graphics card. Rare's: the game's own texture filtering, as on the Xbox "
                  L"360.");
@@ -4519,32 +4645,94 @@ namespace pdz::settings_ui
         {
           sp_rate = 2;
         }
-        Label(ui, kTabGraphics, L"Visual preset", x, RowY(4) + 4, lw, true);
-        Segments(ui, kTabGraphics, cx, RowY(4), kGfxPreset, {L"Performance", L"Quality", L"Custom"}, 0,
+        // (Tue 22 Dec, the owner 22:40) Path tracing: off by default. A PC that cannot run it shows the row greyed out with the reason
+        // (the game's start asks the same question: PathTracingStartGuard).
+        {
+          const pdz::native::PtCard &card = pdz::native::PathTracingCard();
+          ui.loaded.pt = card.ok && rex::cvar::GetFlagByName("pdz_pt_full_Thu03Dec") == "true";
+          const std::wstring pt_help =
+              card.ok ? L"Lights the whole game by path tracing: real shadows, reflections and bounced light. It needs a strong "
+                        L"NVIDIA RTX graphics card. The first start with it on takes a few minutes while the game prepares. In "
+                        L"the game, Delete (or R3 on the pad) switches it off and on. Off: Rare's own picture. Applies the "
+                        L"next time you start the game."
+                      : L"Path tracing can't be used on this PC: " + W(card.reason) + L".";
+          HWND pt_switch = Switch(ui, kTabPathTracing, L"Path tracing", x, RowY(0), lw, cx, kGfxPathTracing, ui.loaded.pt, pt_help);
+          // (Wed 30 Dec) its own tab, with the short note under the row again
+          Add(ui, kTabPathTracing, L"STATIC",
+              card.ok ? std::wstring(L"An NVIDIA RTX graphics card is needed. In the game, Delete or R3 swaps the picture.")
+                      : L"Not available on this PC: " + W(card.reason) + L".",
+              SS_LEFT | SS_NOPREFIX, x, RowY(0) + 36, 604, 40, kGfxPathTracingNote, pt_help);
+          if (!card.ok)
+          {
+            EnableWindow(pt_switch, FALSE);
+          }
+          // (Tue 29 Dec) two rows for slower cards. Each shows what the settings say; a value set by hand that is none of a
+          // row's choices shows no choice (DLSS) or On (Frame generation: 2, 3 or auto added pictures) and is kept.
+          ui.pt_can = card.ok;
+          ui.fg_can = card.fg_ok;
+          const std::string fg = rex::cvar::GetFlagByName("pdz_pt_frame_gen_Sat05Dec");
+          ui.loaded.frame_gen = card.fg_ok && !fg.empty() && fg != "0"; // ("default", Wed 30 Dec: never chosen = on where the card can)
+          const std::wstring fg_help =
+              std::wstring(card.fg_ok ? L"" : L"Frame generation can't be used on this PC: " + W(card.fg_reason) + L". ") +
+              L"With path tracing: the graphics card adds one picture between every two of the game's own, so motion looks "
+              L"smoother. The game does not respond any faster, and fast movement can show small errors. Best when the game "
+              L"already runs at 40 to 60 frames a second without it. Needs an RTX 40 card or newer. Applies the next time you "
+              L"start the game.";
+          Switch(ui, kTabPathTracing, L"Frame generation", x, RowY(2), lw, cx, kGfxFrameGen, ui.loaded.frame_gen,
+                 fg_help);
+          const std::string dlss = rex::cvar::GetFlagByName("pdz_pt_dlss_quality_Fri04Dec");
+          ui.loaded.dlss = dlss == "quality" ? 0 : dlss == "balanced" ? 1 : dlss == "performance" ? 2 : dlss == "ultra" ? 3 : -1;
+          Label(ui, kTabPathTracing, L"DLSS", x, RowY(3) + 4, lw, true);
+          Segments(ui, kTabPathTracing, cx, RowY(3), kGfxDlss, {L"Quality", L"Balanced", L"Performance", L"Ultra Performance"},
+                   ui.loaded.dlss,
+                   std::wstring(card.ok ? L"" : L"Path tracing can't be used on this PC: " + W(card.reason) + L". ") +
+                       L"With path tracing: how large the picture is drawn before NVIDIA DLSS brings it up to your screen's size. "
+                       L"Quality looks best. Balanced, Performance and Ultra Performance are each faster and each softer, with "
+                       L"more shimmer on fine detail: try them if path tracing runs slowly on your card. On a screen of 1440p or "
+                       L"less, Balanced is the same as Quality. Applies the next time you start the game.",
+                   false, {72, 84, 106, 148}); // (Wed 30 Dec) the full name "Ultra Performance"
+          if (ui.loaded.dlss < 0)
+          {
+            SetSel(ui, kGfxDlss, -1); // dlaa or auto, set by hand: nothing selected, kept unless one is picked
+          }
+          RefreshPathTracingRows(ui);
+          Note(fmt::format("pdz_settings: Path tracing row: {} (the settings file says {}){}; DLSS row: {} (the settings say {}); "
+                           "Frame generation: {} (the settings say {}){}",
+                           ui.loaded.pt ? "On" : "Off", rex::cvar::GetFlagByName("pdz_pt_full_Thu03Dec"),
+                           card.ok ? std::string() : ", greyed out: " + card.reason,
+                           ui.loaded.dlss < 0 ? "no choice shown" : ui.loaded.dlss == 0 ? "Quality" : ui.loaded.dlss == 1 ? "Balanced"
+                                                                    : ui.loaded.dlss == 2 ? "Performance" : "Ultra Performance",
+                           dlss, ui.loaded.frame_gen ? "On" : "Off", fg, card.fg_ok ? std::string() : ", greyed out: " + card.fg_reason));
+        }
+        // (Wed 30 Dec) the Visual preset row and the rows Custom showed are not shown any more: two looks, the normal picture
+        // (Performance's values) and path tracing. The controls are still made, hidden, so saved Custom and hand-set
+        // values are read and written exactly as before; the switches stay in the settings file.
+        const size_t preset_from = ui.page[kTabGraphics].size();
+        Label(ui, kTabGraphics, L"Visual preset", x, preset_y + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, preset_y, kGfxPreset, {L"Performance", L"Quality", L"Custom"}, 0,
                  kVisualPresetHelp[0]);
         for (int i = 0; i < 3; ++i)
         {
           ui.help_of[ui.segs[kGfxPreset].parts[size_t(i)]] = kVisualPresetHelp[i]; // each choice explains itself
         }
-        const size_t custom_from = ui.page[kTabGraphics].size();
-        Switch(ui, kTabGraphics, L"Far lighting", x, RowY(5), lw, cx, kGfxFar, ui.loaded.far_lighting,
+        Switch(ui, kTabGraphics, L"Far lighting", x, preset_y + kGfxPitch, lw, cx, kGfxFar, ui.loaded.far_lighting,
                L"Keeps distant lights and windows lit. Off: as on the Xbox 360, where far lights only switch on as you "
                L"get close.");
-        Label(ui, kTabGraphics, L"Long shadows", x, RowY(6) + 4, lw, true);
-        Segments(ui, kTabGraphics, cx, RowY(6), kGfxLongShadows, {L"Off", L"40 m", L"60 m", L"80 m"},
+        Label(ui, kTabGraphics, L"Long shadows", x, preset_y + 2 * kGfxPitch + 4, lw, true);
+        Segments(ui, kTabGraphics, cx, preset_y + 2 * kGfxPitch, kGfxLongShadows, {L"Off", L"40 m", L"60 m", L"80 m"},
                  std::max(0, ui.loaded.long_shadows),
                  L"Shadows reach further, so trees and buildings don't suddenly turn dark as you walk up to them. "
                  L"Longer costs more performance. Off: as on the Xbox 360. Applies the next time you start the game.");
-        Switch(ui, kTabGraphics, L"Full streetlight beams", x, RowY(7), lw, cx, kGfxBeamsFull, ui.loaded.beams_full,
+        Switch(ui, kTabGraphics, L"Full streetlight beams", x, preset_y + 3 * kGfxPitch, lw, cx, kGfxBeamsFull, ui.loaded.beams_full,
                L"Draws every light beam at full size instead of shrinking the distant ones. Costs some performance. "
                L"Off: as on the Xbox 360.");
-        Label(ui, kTabGraphics, L"Single-player frame rate", x, RowY(8) + 4, lw + 8, true);
-        Segments(ui, kTabGraphics, cx, RowY(8), kGfxSpRate, {L"Auto", L"120 fps", L"60 fps"}, sp_rate,
+        Label(ui, kTabGraphics, L"Single-player frame rate", x, preset_y + 4 * kGfxPitch + 4, lw + 8, true);
+        Segments(ui, kTabGraphics, cx, preset_y + 4 * kGfxPitch, kGfxSpRate, {L"Auto", L"120 fps", L"60 fps"}, sp_rate,
                  L"120 fps is smoother. 60 fps leaves more room for extra detail.");
         // Auto explains itself (the other two keep the row's line).
         ui.help_of[ui.segs[kGfxSpRate].parts[0]] =
             L"Aims for 120 fps. If a level keeps missing it, that level drops to 60.";
-        ui.gfx_custom.assign(ui.page[kTabGraphics].begin() + std::ptrdiff_t(custom_from), ui.page[kTabGraphics].end());
+        ui.gfx_custom.assign(ui.page[kTabGraphics].begin() + std::ptrdiff_t(preset_from), ui.page[kTabGraphics].end());
         if (ui.loaded.long_shadows < 0)
         {
           SetSel(ui, kGfxLongShadows, -1); // a hand-set distance: nothing selected, kept unless one is picked
@@ -4574,6 +4762,13 @@ namespace pdz::settings_ui
       }
       ui.tab_help[kTabGraphics] = L"Point at a setting to see what it does. Changes apply from the next start of the "
                                   L"game.";
+      ui.tab_help[kTabPathTracing] = L"Point at a setting to see what it does. Changes apply from the next start of the "
+                                     L"game.";
+      if (!ui.pt_can)
+      {
+        // (Tue 29 Dec) the reason the three path tracing controls are greyed out
+        ui.tab_help[kTabPathTracing] += L" Path tracing can't be used on this PC: " + W(pdz::native::PathTracingCard().reason) + L".";
+      }
 
       // Gameplay (0.9.5): what changes play. Restored / Original sets the three switches below (no graphics setting).
       {
@@ -4617,22 +4812,35 @@ namespace pdz::settings_ui
                L"and their bots, bots in DarkOps Sabotage, 32-player Infection, and Rare's map packs if you have "
                L"installed them. This row is separate from Restored / Original above: Original keeps them unless you "
                L"turn this off. Off: only the modes and maps of the Xbox 360 disc.");
+        // (the six Custom rows sit closer together below it, so the page still ends above the help strip)
+        constexpr int kCustomY = RowY(5), kCustomPitch = 29;
         const size_t custom_from = ui.page[kTabGameplay].size();
-        Switch(ui, kTabGameplay, L"Guard cover fixes", x, RowY(5), lw, cx, kPlayCover, ui.loaded.cover,
+        Switch(ui, kTabGameplay, L"Guard cover fixes", x, kCustomY, lw, cx, kPlayCover, ui.loaded.cover,
                L"Fixes bugs in how enemies use cover in Rare's original code: guards no longer snap out of cover, get "
                L"stuck peeking, or leave cover too soon. Off: guards use cover exactly as on the Xbox 360.");
-        Switch(ui, kTabGameplay, L"Stealth", x, RowY(6), lw, cx, kPlayStealth, ui.loaded.stealth,
+        Switch(ui, kTabGameplay, L"Stealth", x, kCustomY + kCustomPitch, lw, cx, kPlayStealth, ui.loaded.stealth,
                L"Stealth for the quiet parts of Nightclub, Subway, Mansion and the Laboratory. While guards "
                L"are calm they notice you more slowly in the dark at a distance, investigate noises, lamps and "
                L"bodies, and can be crept up on from behind. The moment a guard sees you in plain view or you go "
                L"loud (an unsilenced shot, an explosion, an alarm, a fight near him) he goes back to Rare's normal behaviour "
                L"and fights exactly as on the Xbox 360. Off: guards behave as on the Xbox 360 all the time.");
-        Switch(ui, kTabGameplay, L"Aim enhancements", x, RowY(7), lw, cx, kPlayAim, ui.loaded.aim,
+        Switch(ui, kTabGameplay, L"Aim enhancements", x, kCustomY + 2 * kCustomPitch, lw, cx, kPlayAim, ui.loaded.aim,
                L"Aim assist keeps working while zoomed in, auto-aim holds while you stand still, and headshots stay at "
                L"head height. Designed for controller play. Off: aiming as on the Xbox 360.");
-        Switch(ui, kTabGameplay, L"Restored sounds", x, RowY(8), lw, cx, kPlaySounds, ui.loaded.sounds,
+        Switch(ui, kTabGameplay, L"Restored sounds", x, kCustomY + 3 * kCustomPitch, lw, cx, kPlaySounds, ui.loaded.sounds,
                L"Sounds Rare recorded for things in the game that the Xbox 360 game never plays. Off: only the sounds "
                L"the Xbox 360 game plays.");
+        // (Sun 20 Dec) the owner: snap aim and the cover rolls are Custom's own rows. Original sets both off; Restored leaves them as set
+        ui.loaded.snap_aim = on("pdz_snap_aim_Sat19Dec");
+        Switch(ui, kTabGameplay, L"Snap aim (left trigger)", x, kCustomY + 4 * kCustomPitch, lw, cx, kPlaySnapAim, ui.loaded.snap_aim,
+               L"Controller only. When you pull the left trigger, the view turns onto the enemy nearest your crosshair, if one "
+               L"is in sight close to it. It is a short, soft turn, not a lock: moving the right stick cancels it, and the "
+               L"game's own aim assist carries on afterwards. Never with a scoped gun, with the mouse, or against human "
+               L"players. Off: the left trigger only aims and zooms, as on the Xbox 360.");
+        ui.loaded.rolls = on("pdz_cover_roll_out_Tue01Dec") && on("pdz_cover_roll_into_cover_Wed02Dec");
+        Switch(ui, kTabGameplay, L"Cover rolls", x, kCustomY + 5 * kCustomPitch, lw, cx, kPlayRolls, ui.loaded.rolls,
+               L"Dodge rolls you out of cover, and the cover button during a roll takes you into the cover ahead, so you can roll from "
+               L"one wall to the next. Rolling out needs Toggle Cover Mode. Off: no rolls in or out of cover, as on the Xbox 360.");
         ui.play_custom.assign(ui.page[kTabGameplay].begin() + std::ptrdiff_t(custom_from), ui.page[kTabGameplay].end());
         {
           const int shown = pdz::gameplay_preset::Shown(); // 0 Restored, 1 Original, 2 Custom
@@ -5257,7 +5465,7 @@ namespace pdz::settings_ui
           }
         };
         settle(400);
-        const int order[kTabCount] = {1, 2, 3, 4, 5, 6, 7, 8, 0};
+        const int order[kTabCount] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 0};
         for (const int t : order)
         {
           SendMessageW(ui.tab_buttons[t], BM_CLICK, 0, 0); // the click's own path (pressed, WM_COMMAND, ShowTab)
@@ -5398,6 +5606,26 @@ namespace pdz::settings_ui
     }
   } // namespace
 
+  void SaveSettingLine(const std::string &key, const std::string &toml_value)
+  {
+    const fs::path p = utils::SettingsDir() / "hardware.toml";
+    std::error_code ec;
+    if (!fs::exists(p, ec))
+    {
+      return;
+    }
+    std::string now = toml_value;
+    if (now.size() >= 2 && now.front() == '"' && now.back() == '"')
+    {
+      now = now.substr(1, now.size() - 2);
+    }
+    if (FileValue(p, key) == now)
+    {
+      return;
+    }
+    WriteKeys(p, {{key, toml_value}});
+  }
+
   void LogSummary()
   {
     std::stringstream lines(g_summary);
@@ -5409,8 +5637,54 @@ namespace pdz::settings_ui
     update_check::LoggingReady(); // the update check's line, now or when it comes
   }
 
+  // (Wed 30 Dec) the Visual preset row is gone: two looks, the normal picture (Performance's values) and path tracing.
+  // A player whose saved values are exactly the Quality preset (the one of today, a fixed 60, or the earlier one on
+  // Auto) and do not say Custom goes to Performance's values once: the settings file is copied first
+  // (hardware.toml.bak_before_quality_to_performance), the four lines are written, one log line. Custom and hand-set
+  // values are left alone. Once: after it the values are Performance's.
+  static void QualityToPerformanceOnce()
+  {
+    using rex::cvar::GetFlagByName;
+    if (GetFlagByName("pdz_visual_custom") == "true")
+    {
+      return;
+    }
+    const double distance = std::atof(GetFlagByName("pdz_long_shadows_distance").c_str());
+    const bool rate_60 = GetFlagByName("pdz_sp_120") == "false";
+    const bool rate_auto = !rate_60 && GetFlagByName("pdz_sp_auto") == "true"; // the earlier Quality
+    if (GetFlagByName("pdz_far_lighting") == "false" || GetFlagByName("pdz_far_lighting_beams") == "false" ||
+        GetFlagByName("pdz_long_shadows") != "true" || (distance != 3.0 && distance != 0.0) ||
+        GetFlagByName("pdz_far_lighting_beams_no_fade") != "true" || !(rate_60 || rate_auto))
+    {
+      return;
+    }
+    const fs::path p = utils::SettingsDir() / "hardware.toml";
+    std::error_code ec;
+    bool copied = false, written = false;
+    if (fs::exists(p, ec))
+    {
+      const fs::path bak = utils::SettingsDir() / "hardware.toml.bak_before_quality_to_performance";
+      copied = fs::exists(bak, ec) || fs::copy_file(p, bak, fs::copy_options::skip_existing, ec);
+      if (copied)
+      {
+        WriteKeys(p, {{"pdz_long_shadows", "false"}, {"pdz_far_lighting_beams_no_fade", "false"}, {"pdz_sp_120", "true"},
+                      {"pdz_sp_auto", "false"}});
+        written = true;
+      }
+    }
+    rex::cvar::SetFlagByName("pdz_long_shadows", "false");
+    rex::cvar::SetFlagByName("pdz_far_lighting_beams_no_fade", "false");
+    rex::cvar::SetFlagByName("pdz_sp_120", "true");
+    rex::cvar::SetFlagByName("pdz_sp_auto", "false");
+    Note(fmt::format("pdz_settings: the saved values were the Quality preset, which is gone: now Performance's values (long shadows off, "
+                     "streetlight beams as Rare's, Campaign at 120 fps); settings file {}",
+                     written ? "copied to hardware.toml.bak_before_quality_to_performance, then its four lines written"
+                             : "not written (no file, or its copy could not be made): the values hold for this run"));
+  }
+
   Choice MaybeShow(const Context &context, bool after_first_setup)
   {
+    QualityToPerformanceOnce(); // (Wed 30 Dec) before the window reads the values
     // pdz_map_packs_install: packages given on the command line, before anything is shown.
     const std::string install = REXCVAR_GET(pdz_map_packs_install);
     for (size_t at = 0; at < install.size();)

@@ -7,6 +7,8 @@
 // native_coissue_scan.h, native_paramgen.h, native_cubefix.h and native_hlslfix.h.
 #include "native_coissue.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +20,8 @@
 
 #include "native_cubefix.h"   // the SDK's cube instruction / tfetchCube for the fork's helpers
 #include "native_depth20e4.h" // CompilePixelShader / IsSignedDxil: the fork's dxcompiler, the variants' arguments
+#include "native_fx_Tue01Dec.h"
+#include "native_pt_Wed02Dec.h"
 #include "native_hlslfix.h"   // rcpf / rsqf +-0, the stacked-array tfetch3D
 #include "native_paramgen.h"  // the PsParamGen register of a container, its HLSL patch
 #include "native_shaders.h"
@@ -268,13 +272,17 @@ namespace pdz::native::coissue
                               s.hash == hlslfix::kShadowMaskShader;
     // pdz_shadow_far_object_fade_fix (Mon 16 Nov): the same shader, whenever the longer shadows are on at its first use
     // (the far cascade's depth range is only stretched then); the switch itself is read every frame (c17.z).
+    const bool waterfall = !s.is_vertex && s.hash == hlslfix::kWaterfallShader && pt::WantedAtStart();
+    const bool bump_on = !s.is_vertex && fx::FineNormals(); // (Sat 5 Dec) path tracing on: the bumps' third part
+    const bool bare_water = !s.is_vertex && hlslfix::IsBareWater(s.hash) && pt::WantedAtStart(); // (Sat 19 Dec night)
+    const int water_slot = s.is_vertex ? -1 : waterfall || bare_water ? 8 : pt::WaterPixelSlot(s.hash); // (Fri 4 Dec) path tracing on: Rare's water programs
     const bool fade_wanted = (REXCVAR_GET(pdz_shadow_distance_scale) > 1.0 || preset_wanted) && s.hash == hlslfix::kShadowMaskShader;
     if (s.hash == hlslfix::kShadowMaskShader && !s.is_vertex)
     {
       pdz::sunshadow::NoteMaskShader(pcf_wanted && fade_wanted); // the preset can only be switched on later if so
     }
     if ((!coissue_on && !param_gen_on && !cube_on && !rcpf_on && !array_on && !live_on && !fog_on && !pcf_wanted &&
-         !blend_wanted && !fade_wanted) ||
+         !blend_wanted && !fade_wanted && water_slot < 0 && !bump_on) ||
         s.is_vertex || s.dxil.empty() || !s.usable)
     {
       return;
@@ -371,7 +379,7 @@ namespace pdz::native::coissue
     // with one of them on, every pixel shader's .hlsl is read once (only those whose main() uses the cube instruction
     // or a cube fetch, resp. that declare literal registers, resp. that have the fog line, are recompiled).
     if (!coissue_wanted && param_gen == paramgen::kNone && !cube_on && !rcpf_wanted && !array_wanted && !live_on &&
-        !fog_on && !pcf_wanted && !blend_wanted && !fade_wanted)
+        !fog_on && !pcf_wanted && !blend_wanted && !fade_wanted && water_slot < 0 && !bump_on)
     {
       return;
     }
@@ -454,7 +462,7 @@ namespace pdz::native::coissue
       }
     }
     if (!coissue_wanted && param_gen == paramgen::kNone && !cube_wanted && !rcpf_wanted && !array_wanted && !live_wanted &&
-        !fog_wanted && !pcf_wanted && !blend_wanted && !fade_wanted)
+        !fog_wanted && !pcf_wanted && !blend_wanted && !fade_wanted && water_slot < 0 && !bump_on)
     {
       return;
     }
@@ -628,8 +636,51 @@ namespace pdz::native::coissue
                         fmt::format("{} not patched ({}), drawn with the game's depth fog", path, why));
       }
     }
-    if (!coissue_done && !param_gen_done && !cube_done && !rcpf_done && !array_done && !live_done && !pcf_done &&
-        !blend_done && !fade_done && !fog_done)
+    bool water_done = false, water_fresnel = false;
+    if (water_slot >= 0)
+    {
+      std::string patched;
+      if (waterfall && pt::LogOn())
+      {
+        // (Fri 18 Dec, item 6, testing) the waterfall program's text as translated, once
+        const size_t at = source.find("void main(");
+        for (size_t k = at == std::string::npos ? 0 : at, n = 0; k < source.size() && n < 40; k += 1800, ++n)
+        {
+          COISSUE_LOG_WARN("pdz_pt_waterfall_text {:02}: {}", n, source.substr(k, 1800));
+        }
+      }
+      if (waterfall ? hlslfix::PatchWaterfall(source, patched, why) : bare_water ? hlslfix::PatchBareWater(source, hlslfix::BareWaterSlot(s.hash), patched, why) : hlslfix::PatchWaterPixel(source, water_slot, patched, why, &water_fresnel))
+      {
+        source = std::move(patched);
+        water_done = true;
+      }
+      else
+      {
+        COISSUE_LOG_WARN("pdz_pt_full: water program {:016x}: {} not patched ({}): it keeps Rare's own reflection", s.hash, path, why);
+      }
+    }
+    bool bump_done = false;
+    if (bump_on)
+    {
+      std::string patched;
+      if (hlslfix::PatchBumpDepth(source, patched, why, pt::NormalTrueZStored(), pt::NormalFineZStored()))
+      {
+        source = std::move(patched);
+        bump_done = true;
+        // (Wed 30 Dec, the channel correction) the first two patched programs' own text from Rare's store on, once a start: what is
+        // written after it must name oC1.w and oC1.z only
+        static std::atomic<int> s_shown{0};
+        const size_t st = source.find("\toC1.xyzw = max(r");
+        if (pt::NormalFineZStored() && st != std::string::npos && s_shown.fetch_add(1) < 2)
+        {
+          const size_t en = source.find("alphaTest", st);
+          COISSUE_LOG_WARN("pdz_pt_normal_fine_z: program {:016x}, the text from Rare's store of the directions on: {}", s.hash,
+                           source.substr(st + 1, std::min<size_t>(en == std::string::npos ? 900 : en - st - 1, 900)));
+        }
+      }
+    }
+    if (!bump_done && !coissue_done && !param_gen_done && !cube_done && !rcpf_done && !array_done && !live_done && !pcf_done &&
+        !blend_done && !fade_done && !fog_done && !water_done)
     {
       return;
     }
@@ -702,6 +753,8 @@ namespace pdz::native::coissue
     }
     s.dxil = std::move(dxil);
     s.coissue_hlsl = std::move(source);
+    s.water_pixel = water_done;
+    s.water_fresnel = water_done && water_fresnel && !waterfall && !bare_water; // (Fri 11 Dec) pdz_pt_water_fresnel_Fri11Dec can take it
     if (array_done)
     {
       s.array_slots = array_slots; // BindSrvTable fills space3 t<n> for these slots from now on

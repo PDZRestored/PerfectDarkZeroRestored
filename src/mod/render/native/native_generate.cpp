@@ -3,6 +3,7 @@
 
 #include "native_binder.h"
 #include "native_dxc.h"
+#include "native_fx_rt_Tue01Dec.h" // (Wed 16 Dec, A1) PrewarmShaders
 #include "xenosrecomp_pdz.h"
 #include "../../../setup/setup_window.h"
 
@@ -473,7 +474,7 @@ namespace pdz::native::generate
       {
         {
           std::lock_guard lock(state->mutex);
-          state->line1 = fmt::format(L"{}: {} of {} shaders", what, done.load(), jobs.size());
+          state->line1 = fmt::format(L"{}: {} of {}", what, done.load(), jobs.size());
           state->progress = jobs.empty() ? 1.0 : 0.5 + 0.5 * double(done) / double(jobs.size());
         }
         Sleep(50);
@@ -507,6 +508,9 @@ namespace pdz::native::generate
       return false;
     }
     xenosrecomp_pdz::SetDxcCreate(dxc::CreateProc());
+    setup_ui::LoadingBoxStage(0.0, 0.02, L"Getting ready");
+    fxrt::PrewarmShaders(); // (Wed 16 Dec, A1) the path tracer's programs from the first second on, beside the game's own (the longest takes half a minute)
+    fxrt::WaitProgramsBar(); // (Fri 18 Dec, item A) any that must be compiled: now, behind the loading bar, before the game goes on
     size_t retail = 0;
     const std::vector<fs::path> pkgs = AllPackages(in, retail);
     g_fingerprint = Fingerprint(in, pkgs);
@@ -540,6 +544,7 @@ namespace pdz::native::generate
                 old.empty() ? "first start" : "the game files, exe, translator or DXC changed", pkgs.size(), retail,
                 pkgs.size() - retail, g_dir.string());
 
+    setup_ui::LoadingBoxStage(0.02, 0.12, L"Making the graphics from your game files");
     // 1. Scan (packages in parallel; the first-wins order is kept by merging in package order).
     std::vector<std::unordered_map<uint64_t, Found>> per_pkg(pkgs.size());
     std::vector<std::vector<uint64_t>> per_order(pkgs.size());
@@ -549,7 +554,8 @@ namespace pdz::native::generate
     setup_ui::RunWithProgress(L"PDZ Restored: preparing the renderer", state, [&](setup_ui::State &s) {
       {
         std::lock_guard lock(s.mutex);
-        s.line2 = L"First start only: the shaders are made from your own game files.";
+        s.line2 = L"First start or new version: the graphics are made from your own game files.";
+        s.can_cancel = true;
       }
       std::atomic<size_t> next{0}, done{0};
       std::vector<std::thread> pool;
@@ -577,7 +583,7 @@ namespace pdz::native::generate
       {
         {
           std::lock_guard lock(s.mutex);
-          s.line1 = fmt::format(L"Reading the game files: {} of {} packages", done.load(), pkgs.size());
+          s.line1 = fmt::format(L"Reading your game files: {} of {}", done.load(), pkgs.size());
           s.progress = 0.5 * double(done) / double(pkgs.size());
         }
         Sleep(50);
@@ -608,7 +614,7 @@ namespace pdz::native::generate
       {
         j.found = &g_found.at(j.hash);
       }
-      failed = TranslateAll(g_dir, jobs, &s, L"Translating the shaders");
+      failed = TranslateAll(g_dir, jobs, &s, L"Making the graphics from your game files");
     });
     if (state.cancel)
     {
@@ -639,6 +645,7 @@ namespace pdz::native::generate
       return;
     }
     g_phase2 = false;
+    setup_ui::LoadingBoxStage(0.35, 0.36, L"Making the last of the graphics from your game files", 1.0);
     const auto t0 = std::chrono::steady_clock::now();
     const uint8_t *img = membase + image_base;
     // harvest.py: the exe's containers come first in its order, so one of them wins over a package's copy of the same

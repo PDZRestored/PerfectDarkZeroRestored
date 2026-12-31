@@ -9,7 +9,7 @@ The Xbox 360 shader translator the native renderer uses, built into PDZRestored.
   input, translation without a constant table, a0/aL relative constants, loops, per-fetch texture filter overrides,
   two colour targets, vertex texture fetches, the guest -> host viewport transform, and every interpolator declared
   in pixel shaders. The translated shader cache was made with b668b30.
-- Published fork: https://github.com/EddieVanHelgen/XenosRecomp, branch `pdz`. Its commits were re-authored for
+- Published fork: https://github.com/PDZRestored/XenosRecomp, branch `pdz`. Its commits were re-authored for
   publishing (same trees), so there the 9 commits are 7fbff7a .. 7ca36b8: b668b30 here and in the translator id
   (`native_generate.cpp`) is 7ca36b8 there. Branch `pdz-oracle` adds 5 later commits (tip 7ddf3f1).
 - Copied at b668b30: `constant_table.h`, `dxc_compiler.cpp/.h`, `pdz_recompiler.cpp`, `shader.h`, `shader_code.h`,

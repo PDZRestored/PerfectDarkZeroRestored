@@ -7,6 +7,7 @@
 #include "native/native_view.h" // pdz_native_record_thread: the hook's copies of shader object fields
 #include "../guest_readable_Sat21Nov.h" // Sun 22 Nov night (audit): pdz::guestmem::Ok
 #include "native/native_manga_tag_Tue01Dec.h" // Tue 1 Dec: the manga look's object tag
+namespace pdz::native::pt { void NearDrawNote(uint32_t pt_info, uint32_t reserved, uint32_t caller); } // (Sun 13 Dec, testing)
 
 #include <unordered_map>
 
@@ -60,6 +61,8 @@ namespace pdz::shadow
   } // namespace
 
   State &Get() { return g_state; }
+  uint32_t RecordHead() { return g_state.head; } // (Thu 3 Dec) the next draw record's number
+  uint32_t RecordFrame() { return g_state.frame; } // (Thu 3 Dec) the swap counter
 
   void LatchRingSize()
   {
@@ -137,6 +140,26 @@ namespace pdz::shadow
     r.f0_bits = f0_bits;
     r.device = device;
     r.reserved = pdz::native::manga::g_mesh_tag; // Tue 1 Dec: the manga look's object tag (0 unless it is on)
+    if (pdz::native::manga::g_capture_only) // (Thu 3 Dec) a room added for the traced scene only
+    {
+      r.reserved |= pdz::native::manga::kTagCaptureOnly;
+    }
+    r.pt_info = pdz::native::manga::g_pt_object; // (day) the model object being drawn (0 = none / off)
+    r.census = pdz::native::manga::g_census_model;
+    // the player's hidden body, or a shadow caster outside the picture: captured for the traced scene, not drawn
+    if (r.pt_info & (pdz::native::manga::kObjPlayer | pdz::native::manga::kObjHidden))
+    {
+      r.reserved |= pdz::native::manga::kTagCaptureOnly;
+    }
+    // (Sun 13 Dec, testing: pdz_pt_obj_near_log_Sun13Dec; returns at once when off)
+    if (true)
+    {
+      pdz::native::pt::NearDrawNote(r.pt_info, r.reserved | pdz::native::manga::g_pt_tags, r.caller);
+    }
+    if (pdz::native::manga::g_pt_tags && pdz::native::manga::g_mesh_tag == 0) // (day) the static level scene's marks
+    {
+      r.reserved |= pdz::native::manga::g_pt_tags;
+    }
 
     if (!IsGuestPointer(device))
     {

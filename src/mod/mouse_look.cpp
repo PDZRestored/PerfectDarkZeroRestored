@@ -1986,9 +1986,14 @@ namespace pdz::mouse
 
 // sub_825AF590 [8259FD70](player, view, look state, f1, f2 = dt): the rotational aim assist, the last step of the
 // look update.
+namespace pdz::snap
+{
+  void LookStep(PPCContext &ctx, uint8_t *base, uint32_t player, uint32_t view, double dt); // snap_aim_Sat19Dec.cpp
+}
 REX_HOOK_RAW(sub_825AF590)
 {
   ApplyMouseLook(base, ctx.r3.u32, ctx.r4.u32, ctx.f2.f64);
+  pdz::snap::LookStep(ctx, base, ctx.r3.u32, ctx.r4.u32, ctx.f2.f64); // (Sat 19 Dec) snap aim: off = one test
   if (REXCVAR_GET(pdz_mouse_aim_assist_off) && pdz::mouse::MouseIsLastDevice())
   {
     return; // no rotational aim assist with the mouse

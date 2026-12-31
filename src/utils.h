@@ -73,7 +73,8 @@ namespace utils
   {
     namespace fs = std::filesystem;
     fs::path dir = SettingsDir();
-    for (const char *file : {"hardware.toml", "mapping.toml"})
+    // (Sun 20 Dec night, B3) developer.toml: the owner's own folders only (pdz_developer = true); players have none
+    for (const char *file : {"hardware.toml", "mapping.toml", "developer.toml"})
     {
       if (fs::path p = dir / file; fs::exists(p))
       {

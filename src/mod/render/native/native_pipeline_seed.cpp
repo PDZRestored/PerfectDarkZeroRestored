@@ -425,6 +425,7 @@ namespace pdz::native::pipeline_seed
     std::map<std::pair<uint64_t, uint32_t>, const std::vector<uint8_t> *> depth_ready, blend_ready;
     Report rep;
 
+    setup_ui::LoadingBoxStage(0.36, 0.42, L"Getting the graphics ready");
     setup_ui::State state;
     const auto work = [&](setup_ui::State &s) {
       const auto say = [&](const std::wstring &line, double progress) {
@@ -437,7 +438,7 @@ namespace pdz::native::pipeline_seed
         s.line2 = L"First start only: getting the graphics ready now, so the game doesn't stutter later.";
       }
       // 1. The shaders.
-      say(L"Preparing graphics: step 1 of 4", 0.02);
+      say(L"Getting the graphics ready: step 1 of 4", 0.02);
       auto t = std::chrono::steady_clock::now();
       for (const uint64_t vs : vs_set)
       {
@@ -446,7 +447,7 @@ namespace pdz::native::pipeline_seed
       }
       load_ms = MsSince(t);
       // 2a. Collect: the patch and variant sources, on copies (nothing kept, nothing logged).
-      say(L"Preparing graphics: step 2 of 4", 0.08);
+      say(L"Getting the graphics ready: step 2 of 4", 0.08);
       t = std::chrono::steady_clock::now();
       if (depth20e4::batch::BeginCollect())
       {
@@ -479,11 +480,11 @@ namespace pdz::native::pipeline_seed
         blend7e3::ResetForSeed();
         collect_ms = MsSince(t);
         // 2b. Every source at once, on all cores.
-        say(L"Preparing graphics: step 3 of 4", 0.15);
+        say(L"Getting the graphics ready: step 3 of 4", 0.15);
         batch = depth20e4::batch::CompileCollected(threads);
       }
       // 2c. For real: the cached shaders patched (the compiles above taken), the variants built and kept.
-      say(L"Preparing graphics: step 4 of 4", 0.85);
+      say(L"Getting the graphics ready: step 4 of 4", 0.85);
       t = std::chrono::steady_clock::now();
       for (const auto &[ps, w] : ps_work)
       {
@@ -536,7 +537,7 @@ namespace pdz::native::pipeline_seed
         return b;
       });
       final_ms = MsSince(t);
-      say(L"Preparing graphics: done", 1.0);
+      say(L"Getting the graphics ready: done", 1.0);
     };
     // Behind the setup's progress window (a quiet test run: the same work, no window). Without a window it still runs.
     if (REXCVAR_GET(pdz_setup_quiet))

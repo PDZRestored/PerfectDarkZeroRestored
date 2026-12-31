@@ -23,7 +23,20 @@ Other projects take the game in different directions, and they're all well worth
 
 ## Download
 
-Get the latest version from the [Releases page](https://github.com/EddieVanHelgen/PerfectDarkZeroRestored/releases). Unzip it into its own folder and read the `README.md` inside.
+Get the latest version from the [Releases page](https://github.com/PDZRestored/PerfectDarkZeroRestored/releases). Unzip it into its own folder and read the `README.md` inside.
+
+## New in 2.0
+
+- **Path tracing (optional, off by default).** The whole game can now be lit by path tracing: the sun, the sky and every lamp Rare placed give real, soft shadows, light bounces from one surface to the next, and water, metal, glass and polished floors reflect the real level. Rare's levels, materials, colours, fog, HUD and menus are untouched, and it never changes how the game plays. It uses NVIDIA DLSS Ray Reconstruction, DLSS Frame Generation and Reflex.
+- **Turn it on** on the settings window's new Path tracing tab. In the game, the Delete key or a click of the right stick (R3) switches between path tracing and Rare's own picture, so you can compare at any time.
+- **If it runs slowly**, the same tab has a DLSS row (Quality, Balanced, Performance, Ultra Performance) and a Frame generation row, which is on by default where the card can do it (an RTX 40 series card or newer).
+- **What it needs.** A strong NVIDIA GeForce RTX graphics card. It has been built and tested on one PC only, with an RTX 5090: at 4K with DLSS Quality the game's own frames came at 28 to 63 a second at five fixed views, before frame generation. Slower cards have not been measured: if you try one, please tell us how it runs. AMD and Intel cards can't use path tracing in 2.0; the rest of the game runs on them as before.
+- **The first start with path tracing on takes about 3 minutes**, once, while your graphics driver prepares. Later starts take about 15 to 40 seconds.
+- **Snap aim** on the left trigger, **rolls into and out of cover** and **quicker cover** in the Restored game, and presses that are no longer lost during a roll. The Original game has none of the three.
+- **Getting stuck above 30 fps.** On the Nightclub, Rooftops and the Laboratory, Joanna gets over low edges at 60 and 120 fps as she does on the Xbox 360.
+- **Rare's own snowfall.** Rare finished a snowfall for the game and never switched it on. In the Restored game it falls on the Mansion, on River and on the multiplayer maps Tower and Gasplant. Found by Perfect Dark Zero: Reinstated.
+- **Two looks instead of presets.** The Quality preset is gone: choose Rare's own picture or path tracing.
+- **One loading box** with one progress bar from the settings window to the game.
 
 ## New in 1.0.5
 
@@ -37,7 +50,7 @@ Get the latest version from the [Releases page](https://github.com/EddieVanHelge
 - **Counter-Op.** The fan favourite mode from the N64 game returns! Player 1 plays as Joanna and player 2 plays the enemy guards, including taking on the role of bosses in boss battles.
 - **Stealth (optional).** Guards in PDZ can already search, check out noises, run for alarms and find bodies, but in the original game you hardly ever get to see it, and more often than not, being seen resulted in all enemies suddenly knowing your exact location. PDZ Restored V1.0 restores a stealth layer Rare had planned for the game but never finished. Guards now react to shot out lights and Joanna is harder to see in darkness. Players can now lure guards using broken lights for an unseen kill. If you're detected, you will have a short window in which to contain the alarm if you can eliminate the guard who has spotted you quickly enough. Rare's levels already mark which walls should block sound for the guards, but the game only ever used this for footsteps. Gunfire now uses it too, so walls muffle shots and a single gunshot no longer alerts every guard at once. The restored stealth layer is available in Nightclub, Subway, Mansion and Lab levels.
 - **Sounds Rare recorded but never used.** About forty sound effects have been wired into Rare's code, making the game world feel more alive.
-- **Graphics and Gameplay tabs** in the settings window, with Performance (up to 4K 120fps) and Quality (Enhanced lighting, shadows and draw distance at up to 4K 60fps) presets. The Gameplay tab allows you to play the game in Original mode, close to how Rare made it, or in Restored mode which adds in a number of fixes and features found in Rare's code.
+- **Graphics, Path tracing and Gameplay tabs** in the settings window. The Gameplay tab allows you to play the game in Original mode, close to how Rare made it, or in Restored mode which adds in a number of fixes and features found in Rare's code.
 
 ## Full list of changes
 
@@ -111,7 +124,7 @@ Get the latest version from the [Releases page](https://github.com/EddieVanHelge
 - Up to 120 fps in the campaign, with even frame pacing.
 - VRR support (G-Sync and FreeSync).
 - Render scale up to 200%, upscaling, anti-aliasing and 16x anisotropic filtering.
-- Performance and Quality presets.
+- Optional path tracing on NVIDIA RTX cards (new in 2.0).
 - Far lighting, so distant lights and windows stay lit.
 - Optional longer sun shadows and full streetlight beams.
 - Fixed far buildings showing through the fog at the edge of the screen.
@@ -207,7 +220,7 @@ The US Platinum Hits disc works as it is:
 
 Status: 1.0.5 is the current release (December 2026). It's playable from start to finish; see the release notes for what's new. So far it has been tested on one PC with an NVIDIA GPU.
 
-Reports from other PCs are very welcome, especially with AMD or Intel graphics cards or older processors. Please [open an issue](https://github.com/EddieVanHelgen/PerfectDarkZeroRestored/issues) and attach the newest log from the `logs` folder next to `PDZRestored.exe`. The settings window's Advanced tab has a button that opens it.
+Reports from other PCs are very welcome, especially with AMD or Intel graphics cards or older processors. Please [open an issue](https://github.com/PDZRestored/PerfectDarkZeroRestored/issues) and attach the newest log from the `logs` folder next to `PDZRestored.exe`. The settings window's Advanced tab has a button that opens it.
 
 Known issues are listed in the release's `README.md` ([tools/release/README.md](tools/release/README.md)).
 
@@ -246,7 +259,7 @@ This part is for developers. Players only need the release zip.
 1. Clone the repository with its submodules. The ReXGlue SDK is built from source in `thirdparty/rexglue-sdk`.
 
    ```
-   git clone --recursive https://github.com/EddieVanHelgen/PerfectDarkZeroRestored.git
+   git clone --recursive https://github.com/PDZRestored/PerfectDarkZeroRestored.git
    ```
 
    If you cloned without `--recursive`, run `git submodule update --init --recursive`.

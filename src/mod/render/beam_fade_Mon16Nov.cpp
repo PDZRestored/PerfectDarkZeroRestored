@@ -32,13 +32,23 @@ REXCVAR_DEFINE_BOOL(pdz_far_lighting_beams_no_fade, false, "Graphics",
                     "Costs some performance where many beams are in view. Off = Rare's rule exactly")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+namespace pdz::native::pt
+{
+  bool AllConesPicture(); // native_pt_Wed02Dec.cpp (pdz_pt_all_cones_Wed30Dec)
+}
+
 namespace pdz::beam_fade
 {
   // Entry of sub_82608510 (r1 is still the caller's frame): Rare's values for the nearest beams. Returns whether
   // After has to run.
   bool Before(PPCContext &ctx, uint8_t *base)
   {
-    if (!REXCVAR_GET(pdz_far_lighting_beams_no_fade))
+    // (Wed 30 Dec, pdz_pt_all_cones_Wed30Dec, the owner: "Lets just turn them all on in PT mode") while the main picture is path
+    // traced, the same answer for the main view (view 0; Rare's view word of the caller, [r1 + 260]) whatever the setting says.
+    // The other views (split screen, insets) and path tracing off: the setting alone, as before.
+    uint32_t view_be = 0;
+    std::memcpy(&view_be, base + ctx.r1.u32 + 260, 4);
+    if (!REXCVAR_GET(pdz_far_lighting_beams_no_fade) && !(view_be == 0 && pdz::native::pt::AllConesPicture()))
     {
       return false;
     }

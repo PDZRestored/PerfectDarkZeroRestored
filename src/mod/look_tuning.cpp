@@ -124,6 +124,7 @@ namespace
   constexpr uint32_t kPlayerLookState = 0xF50;
   constexpr uint32_t kPlayerInput = 0x19A0;
   constexpr uint32_t kPlayerZoom = 0x1A9C;  // scope zoom amount, 0 = not zoomed
+  constexpr uint32_t kPlayerCoverState = 0x1CA4;  // 0 = not in cover (cover_log_tu3.cpp's kCoverState)
   // Input fields (TU3: launch + 0x210).
   constexpr uint32_t kInputPad = 0x690;              // [0x480] the player's pad, < 0 none
   constexpr uint32_t kInputStyle = 0x694;            // [0x484] 1 = "Halo" model (Standard)
@@ -561,6 +562,13 @@ namespace
     {
       d.push_s += dt;
     }
+    // (Wed 16 Dec) in cover Rare turns the view at the aiming speed and never gives fast look (sub_825B0AA0, 825B0B44 to
+    // 825B0B84 and 825B0E38: zoomed OR in cover): 58 of one session's 106 "slow turns" were that, not a fault
+    if (LoadBe32(base, owner + kPlayerCoverState) != 0)
+    {
+      d.push_s = 0.0;
+      return;
+    }
     if (!dir || zoomed || base[state + kStateGameTurn] || d.push_s < 0.4)
     {
       return;
@@ -666,6 +674,7 @@ namespace pdz::testboard
 {
   void Tick(PPCContext &ctx, uint8_t *base); // test_board_Mon30Nov.cpp (pdz_test_board_hovercraft_Mon30Nov)
 }
+void PdzCoverLeanNoteLook_Mon28Dec(uint32_t owner, float dyaw, float dpitch); // cover4_Tue01Dec.cpp
 REX_HOOK_RAW(sub_825B3AC0)
 {
   const uint32_t owner = ctx.r3.u32;
@@ -745,6 +754,7 @@ REX_HOOK_RAW(sub_825B3AC0)
   t_suppress_fast_look = zoom_brake;
   const double dt = ctx.f1.f64;
   const float yaw_before = LoadBeFloat(base, owner + kPlayerViewYaw);
+  const float pitch_before = LoadBeFloat(base, owner + kPlayerViewYaw + 4);
   // pdz_look_fastlook_threshold: at or past the threshold the update reads the stick's direction at full
   // magnitude (look / magnitude: the radial pre-shape kept), restored after it; below it, untouched.
   RareFastLookConstants(base);
@@ -768,6 +778,9 @@ REX_HOOK_RAW(sub_825B3AC0)
     }
   }
   __imp__sub_825B3AC0(ctx, base);
+  // (Mon 28 Dec, cover4_Tue01Dec.cpp) what Rare's look update turned the view by: in a lean from cover it moves the point Rare holds
+  PdzCoverLeanNoteLook_Mon28Dec(owner, LoadBeFloat(base, owner + kPlayerViewYaw) - yaw_before,
+                                LoadBeFloat(base, owner + kPlayerViewYaw + 4) - pitch_before);
   if (promoted)
   {
     StoreBe32(base, input + kInputStickLook, promoted_bits[0]);

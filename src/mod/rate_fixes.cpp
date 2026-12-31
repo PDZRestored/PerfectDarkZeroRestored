@@ -82,6 +82,83 @@ REXCVAR_DEFINE_BOOL(pdz_test_turret_wake, false, "Testing",
 
 REX_EXTERN(__imp__sub_825D0B28); // DP_Turret update (vtable 820CA748 slot 1): r3 turret, f1 dt
 REX_EXTERN(sub_821433D8);        // Rare's reference setter (ref, object)
+// (Sun 20 Dec, B5; GitHub #10, the owner: Jack on the River hovercraft answers about twice as slowly) How a mounted gun with an AI gunner turns:
+// sub_82592228(gun, &yaw wanted, &pitch wanted, &yaw out, &pitch out, &dt). Each call it turns by (1 - 0.9^(60 dt)) of the turn left, and
+// that turn is first cut to rate x dt (180 deg/s for a gunner on foot or in a craft). Above 30 fps both get smaller together: at the cut
+// he turns at 0.19 of the rate at 30 fps, 0.10 at 60, 0.051 at 120: 34, 18 and 9 deg/s. The easing is right at any frame rate; the cut turn
+// is now worked out for 1/30 s and spread over the frames.
+REX_EXTERN(__imp__sub_82592228);
+REX_EXTERN(sub_82590398); // the gun's yaw now (rad)
+REXCVAR_DEFINE_BOOL(pdz_fix_gunner_turn_Sun20Dec, true, "Gameplay",
+                    "Above 30 fps, a computer gunner on a mounted gun (Jack and the enemy gunners on the hovercraft, guards on fixed guns) turns the gun "
+                    "as fast as at the original's 30 fps. false = slower the higher the frame rate (about half at 60, a quarter at 120)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REX_HOOK_RAW(sub_82592228)
+{
+  const auto word = [&](uint32_t a) { return (uint32_t(base[a]) << 24) | (uint32_t(base[a + 1]) << 16) | (uint32_t(base[a + 2]) << 8) | base[a + 3]; };
+  const auto real = [&](uint32_t a) { const uint32_t v = word(a); float f; std::memcpy(&f, &v, 4); return f; };
+  const auto put = [&](uint32_t a, float f) {
+    uint32_t v;
+    std::memcpy(&v, &f, 4);
+    base[a] = uint8_t(v >> 24), base[a + 1] = uint8_t(v >> 16), base[a + 2] = uint8_t(v >> 8), base[a + 3] = uint8_t(v);
+  };
+  const uint32_t gun = ctx.r3.u32, yaw_out = ctx.r6.u32, dt_at = ctx.r8.u32;
+  constexpr uint32_t kGunner = 1476, kCarried = 932; // +932: the turn of what carries the gun, taken off the yaw once
+  const uint32_t gunner = word(gun + kGunner);
+  const float dt = real(dt_at);
+  const uint32_t kind = gunner >= 0x10000u ? word(gunner + 8) : 0;
+  const bool human = kind >= 0x10000u && ((word(kind) >> 2) & 1u) != 0; // (Rare's own test here: a player's gun follows him at once)
+  if (!REXCVAR_GET(pdz_game_fixes) || !REXCVAR_GET(pdz_fix_gunner_turn_Sun20Dec) || gunner < 0x10000u || human || !(dt > 1e-4f) || dt > 0.0325f)
+  {
+    __imp__sub_82592228(ctx, base);
+    return;
+  }
+  const bool half = kind >= 0x10000u && (((word(kind + 4) >> 10) & 1u) || ((word(kind + 4) >> 1) & 1u));
+  const float rate = half ? 3.1415927f : 6.2831853f, carried = real(gun + kCarried);
+  float yaw0;
+  {
+    rex::CallFrame f(ctx);
+    f.ctx.r3.u64 = gun;
+    sub_82590398(f.ctx, base);
+    yaw0 = float(f.ctx.f1.f64);
+  }
+  yaw0 -= half ? carried : 0.0f;
+  yaw0 = std::remainder(yaw0, 6.2831853f);
+  // Rare's step for 1/30 s: what is left of the turn after the cut, x 0.19
+  float yaw30;
+  const float pitch_keep = real(ctx.r7.u32);
+  {
+    rex::CallFrame f(ctx);
+    f.ctx.r3.u64 = gun, f.ctx.r4.u64 = ctx.r4.u32, f.ctx.r5.u64 = ctx.r5.u32, f.ctx.r6.u64 = yaw_out, f.ctx.r7.u64 = ctx.r7.u32, f.ctx.r8.u64 = dt_at;
+    put(dt_at, 1.0f / 30.0f);
+    __imp__sub_82592228(f.ctx, base);
+    yaw30 = real(yaw_out);
+    put(dt_at, dt);
+    put(gun + kCarried, carried);
+    put(ctx.r7.u32, pitch_keep);
+  }
+  __imp__sub_82592228(ctx, base); // Rare's own step (the pitch, the bookkeeping)
+  const float was = real(yaw_out), step30 = yaw30 - yaw0, left = step30 / 0.19f;
+  if (std::fabs(step30) < 1e-5f || std::fabs(step30) > 0.19f * rate / 30.0f * 1.05f)
+  {
+    return; // on the point, or not the turn this was worked out for (a wrap): Rare's step stays
+  }
+  const float ease = 1.0f - std::pow(0.9f, 60.0f * dt), most = 0.19f * rate * dt;
+  const float now = yaw0 + std::copysign(std::min(ease * std::fabs(left), most), left);
+  put(yaw_out, now);
+  if (REXCVAR_GET(pdz_rate_fix_log))
+  {
+    static double t = 0.0;
+    static float turned_was = 0.0f, turned_now = 0.0f;
+    t += dt, turned_was += std::fabs(was - yaw0), turned_now += std::fabs(now - yaw0);
+    if (t >= 1.0)
+    {
+      REXLOG_INFO("rate_fix: gunner {:08X} on gun {:08X}: turned {:.1f} deg in {:.2f} s ({:.0f} fps); without the fix {:.1f} deg; at the cut Rare's 30 fps turns "
+                  "{:.0f} deg/s", gunner, gun, turned_now * 57.29578f, t, 1.0f / dt, turned_was * 57.29578f, 0.19f * rate * 57.29578f);
+      t = 0.0, turned_was = turned_now = 0.0f;
+    }
+  }
+}
 REX_EXTERN(__imp__sub_82702860); // rand01: f1 in [0, 1)
 
 namespace

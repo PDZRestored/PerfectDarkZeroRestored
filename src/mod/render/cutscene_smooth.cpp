@@ -278,6 +278,15 @@ REXCVAR_DEFINE_BOOL(pdz_cutscene_movers_log, false, "Debug",
                     "are not the cutscene's animated entries, with the camera's eye")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+// (Sat 26 Dec, the flames job) TESTING, off by default: a camera placed by hand, to look at a reflection the chase
+// camera cannot see
+REXCVAR_DEFINE_STRING(pdz_test_camera_Sat26Dec, "", "Testing",
+                      "TESTING TOOL (Sat 26 Dec): \"ex ey ez tx ty tz\" (cm): while set, the active camera's view is built "
+                      "from this eye and target in place of its layer's (Rare's own view build; the layer's values are "
+                      "put back after it, so the game's camera carries on unseen). Empty = Rare's camera. Logged once a "
+                      "value")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 namespace pdz::skel // skeleton_smooth_Thu26Nov.cpp
 {
   void TimeBefore(uint8_t *base, uint32_t obj, double step);
@@ -5645,6 +5654,38 @@ REX_HOOK_RAW(sub_8220C3F8)
       {
         return; // keep the frame before's view
       }
+    }
+  }
+  // (Sat 26 Dec, pdz_test_camera_Sat26Dec, testing) the active camera's view from a given eye and target
+  {
+    static std::string s_was;
+    static float s_v[6];
+    static bool s_on = false;
+    const std::string want = REXCVAR_GET(pdz_test_camera_Sat26Dec);
+    if (want != s_was)
+    {
+      s_was = want;
+      s_on = std::sscanf(want.c_str(), "%f %f %f %f %f %f", &s_v[0], &s_v[1], &s_v[2], &s_v[3], &s_v[4], &s_v[5]) == 6;
+      REXLOG_INFO("pdz_test: camera: '{}' {}", want, s_on ? "taken" : (want.empty() ? "off" : "not six numbers"));
+    }
+    const uint32_t layer = ctx.r4.u32;
+    if (s_on && layer && ctx.r3.u32 && ctx.r3.u32 == L32(base, kActiveCamera))
+    {
+      uint32_t kept[6];
+      for (uint32_t i = 0; i < 3; ++i)
+      {
+        kept[i] = L32(base, layer + 4 + 4 * i);
+        kept[3 + i] = L32(base, layer + 16 + 4 * i);
+        SF(base, layer + 4 + 4 * i, s_v[i]);
+        SF(base, layer + 16 + 4 * i, s_v[3 + i]);
+      }
+      __imp__sub_8220C3F8(ctx, base);
+      for (uint32_t i = 0; i < 3; ++i)
+      {
+        S32(base, layer + 4 + 4 * i, kept[i]);
+        S32(base, layer + 16 + 4 * i, kept[3 + i]);
+      }
+      return;
     }
   }
   __imp__sub_8220C3F8(ctx, base);

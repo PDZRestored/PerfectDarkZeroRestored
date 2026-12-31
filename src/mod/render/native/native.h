@@ -65,7 +65,15 @@ namespace pdz::native
   // Every per-surface path (viewport, scissor, clears, resolve copies, point sizes, polygon-offset
   // slope) follows the surface's own scale, so the shadow pass renders at that scale while the guest keeps its
   // 1344 x 1344 viewport. With pdz_shadow_map_scale 1 this is Scale() for every size.
-  uint32_t SurfaceScale(uint32_t width, uint32_t height);
+  // The answer is a float: the scene of a DLSS frame may have a scale between two whole ones (1.5, 1.75; every size it is
+  // used with stays whole). Anything else is a whole number.
+  float SurfaceScale(uint32_t width, uint32_t height);
+
+  // (Fri 4 Dec, path tracing part 5) DLSS upscaling: while a frame's scene is drawn, its 1216 x 640 / 1280 x 720 surfaces
+  // have this scale instead (0 = as ever). Each surface and mirror keeps one host version per scale.
+  void SetSceneScale(float scale);
+  float SceneScale();
+  bool SceneScaleUsed(); // ever set in this run
 
   // The shadow maps' extra resolution over the picture: SurfaceScale(1344, 1344) / OutputScale() once the first
   // shadow surface latched it, else 1. Lock-free (any thread): the sun shadow setup hook (sun_shadows.cpp) divides the

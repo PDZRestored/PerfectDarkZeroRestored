@@ -39,8 +39,9 @@
 #include <mutex>
 #include <unordered_set>
 #include "guest_function.h" // the camera owner's vtable slot (roll-out camera)
+#include "guest_readable_Sat21Nov.h" // (Tue 22 Dec, D: the body log follows pointers)
 
-REXCVAR_DEFINE_DOUBLE(pdz_cover_side_switch_threshold_Tue01Dec, 0.9, "Gameplay",
+REXCVAR_DEFINE_DOUBLE(pdz_cover_side_switch_threshold_Tue01Dec, 0.7, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets 0.9)
                       "In cover (Toggle Cover Mode): how far the move stick must be pushed sideways to switch to the "
                       "other end of the cover, 0.3..1.0. 0.9 = Rare's (a firm push of a worn stick often reads less "
                       "and does nothing). The other direction needs its own push, so a held stick never flips back")
@@ -50,6 +51,8 @@ REXCVAR_DEFINE_DOUBLE(pdz_cover_side_switch_threshold_Tue01Dec, 0.9, "Gameplay",
 REXCVAR_DECLARE(bool, pdz_cover_roll_out_Tue01Dec);
 REXCVAR_DECLARE(bool, pdz_cover_roll_keep_crouch_Wed02Dec);
 REXCVAR_DECLARE(bool, pdz_cover_roll_chain_Wed02Dec);
+REXCVAR_DECLARE(bool, pdz_cover_roll_same_facing_Tue22Dec);
+REXCVAR_DECLARE(double, pdz_cover_roll_same_facing_deg_Tue22Dec);
 REXCVAR_DEFINE_BOOL(pdz_cover_rescan_fix_Fri04Dec, false, "Gameplay",
                     "In cover: Rare's rescan stores the cover's side and its type in the right fields (Rare's own slip: "
                     "the idle pose restarts and the side switch can go dead). Off = as 1.0.4 and the Xbox 360")
@@ -199,7 +202,7 @@ void PdzCoverSideSwitchRight_Tue01Dec(PPCRegister &f0) { f0.f64 = double(PdzCove
 //       (824FFD50 / 824FFD54, the CV16 snap) is skipped with it, or the aim would jump straight out of the wall.
 // ======================================================================================================================
 
-REXCVAR_DEFINE_BOOL(pdz_cover_snappy_Tue01Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_snappy_Tue01Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets false)
                     "Cover, snappier timings for Jo: entering 0.35 s (Rare 0.5), leaning out 0.18 s (0.25), staying "
                     "out after a shot 0.25 s (0.35), leaning back 0.5 s (0.8), camera 0.22 s (0.3). Enemies keep "
                     "Rare's. false = Rare's")
@@ -220,11 +223,11 @@ REXCVAR_DEFINE_DOUBLE(pdz_cover_snappy_lean_back_s_Tue01Dec, 0.5, "Gameplay", "A
 REXCVAR_DEFINE_DOUBLE(pdz_cover_snappy_camera_s_Tue01Dec, 0.22, "Gameplay", "Advanced: snappy cover, camera blend (s)")
     .range(0.05, 1.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_cover_queued_fire_Tue01Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_queued_fire_Tue01Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets false)
                     "Cover: a trigger tap released while Jo is still leaning out fires the moment she is out (Rare "
                     "drops it). A held trigger already fires then. false = Rare's")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_cover_look_in_leans_Tue01Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_look_in_leans_Tue01Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets false)
                     "Cover: the look stick keeps aiming while Jo leans out and back (Rare freezes the view for the "
                     "lean); the camera still eases. false = Rare's")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -279,6 +282,7 @@ namespace
     uint32_t state_last = 0;
     bool releasing = false, shot = false;
     std::string states; // the object's states seen, in order
+    std::chrono::steady_clock::time_point wait_at{}; // (Sat 19 Dec) Jo out, the shot waiting for the crosshair to be on the point
   };
   Queued g_queued;
 
@@ -292,6 +296,9 @@ namespace
     }
   }
 } // namespace
+
+// (Sat 19 Dec, the every-button press log) a queued tap is waiting for the pop-out or being replayed.
+bool PdzCoverQueuedActive_Sat19Dec() { return g_queued.armed || g_queued.replay_frames != 0; }
 
 // ---- C1: the read sites (f0 / f13 hold Rare's value; r31 = the player)
 void PdzCoverEnterTime_Tue01Dec(PPCRegister &f0, PPCRegister &r31)
@@ -338,9 +345,22 @@ void PdzCoverCameraFactor_Tue01Dec(PPCRegister &f0, PPCRegister &r31)
 }
 
 int PdzCoverKeepAimSteer_Tue01Dec(uint32_t player); // cover4_Tue01Dec.cpp
+bool PdzCoverShotMayLeave_Sat19Dec(uint8_t *base, uint32_t player, float &deg); // cover4_Tue01Dec.cpp
+bool PdzCoverRareHold_Sun20Dec(uint32_t player);                                 // cover4_Tue01Dec.cpp
+bool PdzCoverAimRare_Sun20Dec();                                                 // cover4_Tue01Dec.cpp (Sun 20 Dec night, A1)
 
+void PdzCoverPopOutHoldFrame_Mon21Dec(uint32_t player, bool forced); // cover4_Tue01Dec.cpp (Mon 21 Dec: the line per pop-out)
+void PdzCoverLeanTrack_Mon28Dec(uint32_t player, bool rare_hold); // cover4_Tue01Dec.cpp (Mon 28 Dec: the stick moves the lean's point)
+static void LookInLeansInner(PPCRegister &r11, PPCRegister &r31);
 // ---- B5: before 82500C84 (cmplwi r11,0 on the blend byte +0x1C78): every hold takes the edge-step blend.
 void PdzCoverLookInLeans_Tue01Dec(PPCRegister &r11, PPCRegister &r31)
+{
+  const uint64_t rare = r11.u64;
+  LookInLeansInner(r11, r31);
+  PdzCoverPopOutHoldFrame_Mon21Dec(r31.u32, rare == 0 && r11.u64 != 0); // (Rare's byte said steer, we sent it down the stick's branch)
+  PdzCoverLeanTrack_Mon28Dec(r31.u32, r11.u64 == 0); // (Mon 28 Dec, item 7) the look stick moves the point Rare's hold steers at
+}
+static void LookInLeansInner(PPCRegister &r11, PPCRegister &r31)
 {
   uint8_t *b = Base();
   if (!SoloPlayerOne(b, r31.u32))
@@ -361,7 +381,7 @@ void PdzCoverLookInLeans_Tue01Dec(PPCRegister &r11, PPCRegister &r31)
       if (frames > 0 && logged++ < 40)
       {
         REXLOG_INFO("pdz_cover: B5 camera hold: {} frames, the view turned {:+.1f} deg ({})", frames, yaw_last - yaw0,
-                    REXCVAR_GET(pdz_cover_look_in_leans_Tue01Dec) ? "look in leans on: Rare's edge-step blend"
+                    REXCVAR_GET(pdz_cover_look_in_leans_Tue01Dec) && !PdzCoverAimRare_Sun20Dec() ? "look in leans on: Rare's edge-step blend"
                                                                    : "Rare's hold");
       }
       yaw0 = yaw;
@@ -373,12 +393,16 @@ void PdzCoverLookInLeans_Tue01Dec(PPCRegister &r11, PPCRegister &r31)
   }
   // (overnight Tue 1 Dec, A1: cover4_Tue01Dec.cpp) keeping the aim point: Rare's own steering to the held point (the
   // hold branch), unless the player has aimed during this lean
+  if (PdzCoverRareHold_Sun20Dec(r31.u32))
+  {
+    return; // (Sun 20 Dec, B1) Rare's own hold: the byte as Rare set it
+  }
   if (PdzCoverKeepAimSteer_Tue01Dec(r31.u32) == 1)
   {
     r11.u64 = 0;
     return;
   }
-  if (REXCVAR_GET(pdz_cover_look_in_leans_Tue01Dec))
+  if (REXCVAR_GET(pdz_cover_look_in_leans_Tue01Dec) && !PdzCoverAimRare_Sun20Dec())
   {
     r11.u64 = 1;
   }
@@ -386,7 +410,7 @@ void PdzCoverLookInLeans_Tue01Dec(PPCRegister &r11, PPCRegister &r31)
 // B5: before 824FFD50 (the shoulder-swap zeroing of +0x1674 / +0x1670): true skips it (to 824FFD58).
 bool PdzCoverKeepAimOnSwap_Tue01Dec(PPCRegister &r31)
 {
-  return REXCVAR_GET(pdz_cover_look_in_leans_Tue01Dec) && SoloPlayerOne(Base(), r31.u32);
+  return REXCVAR_GET(pdz_cover_look_in_leans_Tue01Dec) && !PdzCoverAimRare_Sun20Dec() && SoloPlayerOne(Base(), r31.u32);
 }
 
 void PdzCoverRecordPose_Wed02Dec(PPCContext &ctx, uint8_t *base, uint32_t player); // (below)
@@ -430,6 +454,7 @@ REX_HOOK_RAW(sub_824FF930)
       g_queued.held_frames = 0;
       g_queued.replay_frames = 0;
       g_queued.releasing = false;
+      g_queued.wait_at = {};
       ++g_queued.latched;
     }
     // (A2) how it is held while the lean runs
@@ -459,9 +484,17 @@ REX_HOOK_RAW(sub_824FF930)
   __imp__sub_824FF930(ctx, base);
 }
 
+// (Sat 19 Dec, cover round B) the gun whose fire step is being given a kept reload press right now (0 = none).
+static uint32_t g_reload_giving = 0;
+
 // C2: the feed, before 82587AE4 in the gun fire step (f1 = this hand's trigger, r28 = the owner, r30 = the gun).
 void PdzCoverQueuedFire_Tue01Dec(PPCRegister &f1, PPCRegister &r28, PPCRegister &r30)
 {
+  if (g_reload_giving != 0 && r30.u32 == g_reload_giving)
+  {
+    f1.f64 = 0.0; // the trigger is read first in this step: a new shot would make the gun refuse the reload
+    return;
+  }
   if (!g_queued.armed || !REXCVAR_GET(pdz_cover_queued_fire_Tue01Dec))
   {
     return;
@@ -548,9 +581,35 @@ void PdzCoverQueuedFire_Tue01Dec(PPCRegister &f1, PPCRegister &r28, PPCRegister 
     keep_out();
     return; // this frame: the player's own trigger (normally released)
   }
+  // (Sat 19 Dec, cover round A) Jo is out: the shot leaves once the crosshair is on the lean's point (cover4: Rare's steering turns the
+  // view at it on every frame of the lean), at most 0.25 s later. A trigger still held waits the same way.
+  float off_deg = -1.0f;
+  double waited_ms = 0.0;
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (q.wait_at == std::chrono::steady_clock::time_point{})
+    {
+      q.wait_at = now;
+    }
+    waited_ms = std::chrono::duration<double, std::milli>(now - q.wait_at).count();
+    if (!PdzCoverShotMayLeave_Sat19Dec(b, player, off_deg) && waited_ms < 250.0)
+    {
+      q.at = std::max(q.at, now - std::chrono::milliseconds(300)); // (not dropped as "older than 0.6 s" while it waits)
+      keep_out();
+      f1.f64 = 0.0;
+      return;
+    }
+  }
+  const std::string on_point = off_deg < 0.0f ? std::string("no point to wait for")
+                                              : fmt::format("the crosshair {:.2f} deg off the point{}", off_deg,
+                                                            waited_ms > 1.0 ? fmt::format(", waited {:.0f} ms for it", waited_ms) : std::string());
   if (f1.f64 > 0.8)
   {
     q.armed = false;
+    if (waited_ms > 1.0)
+    {
+      REXLOG_INFO("pdz_cover: C2 held trigger: Rare's shot let go {:.0f} ms after Jo was out ({})", waited_ms, on_point);
+    }
     return; // still held: Rare fires it (the pop-out frame)
   }
   f1.f64 = 1.0;
@@ -567,12 +626,12 @@ void PdzCoverQueuedFire_Tue01Dec(PPCRegister &f1, PPCRegister &r28, PPCRegister 
   // stay out the fire-release wait, as a shot made out of cover does
   keep_out();
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - q.at).count();
-  REXLOG_INFO("pdz_cover: C2 queued tap fired on the pop-out frame ({:.0f} ms after the press, {} frames), replayed as "
+  REXLOG_INFO("pdz_cover: C2 queued tap fired {} ({:.0f} ms after the press, {} frames; {}), replayed as "
               "held for {} frames (the player held it {}; pad bits {:08X}); the gun's fire object in state {}{}; {} fed, "
               "{} dropped so far",
-              ms, frame - q.frame, q.replay_frames, q.held_frames, q.held_bits, mstate,
-              mstate == 1 || mstate == 12 ? " (ready)" : " (NOT ready: pressed again when it is, if no shot)", q.fed,
-              q.dropped);
+              waited_ms > 1.0 ? "once the crosshair was on the point" : "on the pop-out frame", ms, frame - q.frame, on_point, q.replay_frames,
+              q.held_frames, q.held_bits, mstate, mstate == 1 || mstate == 12 ? " (ready)" : " (NOT ready: pressed again when it is, if no shot)",
+              q.fed, q.dropped);
 }
 
 // ======================================================================================================================
@@ -592,26 +651,26 @@ void PdzCoverQueuedFire_Tue01Dec(PPCRegister &f1, PPCRegister &r28, PPCRegister 
 //   The roll tick is watched (sub_82506198) to log where the roll ended: distance from the wall before / after.
 // ======================================================================================================================
 
-REXCVAR_DEFINE_BOOL(pdz_cover_roll_out_Tue01Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_out_Tue01Dec, true, "Gameplay", // (Wed 30 Dec, 2.0, the owner 15:27: the rolls are on in Restored; Original sets false)
                     "Cover (Toggle Cover Mode only): Dodge (LB) in cover leaves cover with a roll, in the move stick's "
                     "direction, or straight away from the wall when the stick is centred or points into it. In Hold "
                     "Cover Mode LB keeps Rare's jump to the other end. Single player. false = Rare's (LB does nothing "
                     "in cover)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_cover_roll_chain_Wed02Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_chain_Wed02Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: on in Restored; Original sets false)
                     "Cover (Wed 2 Dec): roll out of cover straight into the next one. After a roll OUT of cover the "
                     "1 s wait before the next cover prompt is skipped, and an A pressed during that roll is kept: when "
                     "the roll ends, if Rare's own scan offers cover where Jo is, she takes it with Rare's normal entry. "
                     "No cover there = nothing happens; no A = a plain roll. false = Rare's 1 s wait, and A pressed "
                     "during the roll is lost (as on the 360)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_cover_roll_keep_crouch_Wed02Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_keep_crouch_Wed02Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets false)
                     "Cover (Wed 2 Dec evening): a roll out of cover from a crouched position (low cover, or crouched at "
                     "a tall wall) is Rare's crouched dive (Dodge_Crouch_Forwards) and Jo stays crouched, so a roll "
                     "into the next cover enters it crouched. Standing positions keep Rare's standing dive. false = as "
                     "before (from low cover the standing dive, and Jo stands up at the end of the roll)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_cover_roll_into_cover_Wed02Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_into_cover_Wed02Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: on in Restored; Original sets false)
                     "Cover (Wed 2 Dec evening): roll (LB) towards cover from open ground while HOLDING A: at "
                     "the end of the roll Jo goes straight into the cover the roll heads at, with Rare's own cover "
                     "entry (Rare's scan from where she lands, along the roll; the end she enters by the roll's "
@@ -635,7 +694,7 @@ REXCVAR_DEFINE_BOOL(pdz_cover_roll_camera_log_Wed02Dec, false, "Debug",
                     "cover (and, with the roll into cover on, every roll): the camera position, Jo's view yaw / pitch, "
                     "her height, Rare's roll camera offset and the camera vector")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_cover_roll_camera_Tue01Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_camera_Tue01Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets false)
                     "Cover (overnight Tue 1 Dec): a roll out of STANDING tall cover takes the camera from the cover view "
                     "straight to the roll's chase view behind Jo. Rare's 0.3 s exit blend aimed at the gameplay camera, "
                     "which early in a roll is still at her eye, so the camera swept through her at hip height. Crouched "
@@ -646,6 +705,10 @@ REX_EXTERN(sub_8220CF68); // a camera mode of a camera owner (owner, id): mode 0
 REX_EXTERN(sub_825AAAD0); // Rare's cover press (player, target = player): the candidate's entry (cover_log_tu3's hook)
 REX_EXTERN(sub_82505528); // Rare's world ray (r3 &from, r4 &to, r5 &hit out, r6 the player): r3 = hit
 REX_EXTERN(sub_82276AD0); // Rare's height blend (r3 &blend, f1 from, f2 to, f3 time; time <= 0 = set now)
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_low_crouched_Sun20Dec, true, "Gameplay",
+                    "A roll into low cover goes straight into the crouched cover position. false = Jo stands up at the end of the roll and crouches "
+                    "down again for the low cover")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REX_EXTERN(__imp__sub_82504F68); // (type, crouched, &set) -> side: the entry's end pick
 REX_EXTERN(__imp__sub_82501A00); // Rare's cover scanner, one probe step a call (cover_log_tu3.cpp has the hook)
 REX_EXTERN(__imp__sub_825AAAD0); // Rare's cover press without cover_log_tu3's C3 refusal (we check freshness here)
@@ -737,11 +800,35 @@ namespace
     uint32_t player = 0, roll_start = 0, roll_end = 0, a_frame = 0;
     float dir[2] = {}, end[3] = {}, latch_at_end[3] = {};
     std::chrono::steady_clock::time_point end_at{};
+    bool cut = false;      // (Sat 19 Dec) the roll was ended early for the cover along cut_yaw
+    float cut_yaw = 0.0f;
   };
   RollEntry g_entry;
+  // (Sat 19 Dec, cover round B, part 2) cover came within reach during a roll with A pressed: the next roll tick ends the roll.
+  struct RollCut
+  {
+    bool want = false, done = false;
+    uint32_t player = 0, frame = 0, roll = 0;
+    float yaw = 0.0f, dist = 0.0f, moved = 0.0f, timer = 0.0f;
+    uint32_t type = 0;
+  };
+  RollCut g_cut;
+  struct CutSeen // what the scans of this roll saw (log)
+  {
+    uint32_t roll = 0, scans = 0, seen = 0, type = 0;
+    float nearest = 0.0f;
+  };
+  CutSeen g_cut_seen;
+  struct FaceRefused // (Tue 22 Dec) the roll whose refused face was logged
+  {
+    uint32_t roll = 0;
+  };
+  FaceRefused g_face_refused;
   uint32_t g_counts[3][2] = {}; // per kind: armed, entered
   uint32_t g_side_want = 0;     // 1 = A, 2 = B: the entry's end pick sees only that end's bits (around our press)
   uint32_t g_side_before = 0, g_side_after = 0, g_side_got = 0;
+  uint32_t g_low_entry = 0;      // (Sun 20 Dec, B2) the player whose roll enters low cover right now
+  bool g_low_entry_done = false;
   const char *KindName(int kind) { return kind == 1 ? "ROLL CHAIN" : "ROLL-IN"; }
 
   float LoadF(const uint8_t *b, uint32_t a); // (defined below)
@@ -1213,21 +1300,64 @@ namespace
     d = d > 180.0f ? d - 360.0f : d < -180.0f ? d + 360.0f : d;
     return d;
   }
+  // (Tue 22 Dec; the owner's drawing 08:24: at a corridor mouth a roll out of cover across the opening sometimes ended on the
+  // INSIDE of the corridor's far wall, facing across the corridor, in the enemies' view.) A roll out of cover takes only a
+  // cover face that faces as the cover just left (Rare's own wall yaw of each face, at most
+  // pdz_cover_roll_same_facing_deg_Tue22Dec apart) and that lies along the roll (not behind where the roll began). A face
+  // turned across the roll or into the opening is not taken: no such face = Rare's plain end of the roll. Rolls from open
+  // ground are not touched.
+  bool SameFacingOn() { return REXCVAR_GET(pdz_cover_roll_same_facing_Tue22Dec); }
+  bool ChainFaceOk(const float point[3], float wall_yaw, const float start[3], float dir_x, float dir_z, std::string *why)
+  {
+    if (!SameFacingOn())
+    {
+      return true;
+    }
+    const float turned = std::fabs(AngleDeg(wall_yaw, g_roll.wall_yaw));
+    if (turned > float(REXCVAR_GET(pdz_cover_roll_same_facing_deg_Tue22Dec)))
+    {
+      if (why)
+      {
+        *why = fmt::format("faces {:.0f} deg away from the cover Jo left: not taken", turned);
+      }
+      return false;
+    }
+    const float along = (point[0] - start[0]) * dir_x + (point[2] - start[2]) * dir_z;
+    if (along < 0.0f)
+    {
+      if (why)
+      {
+        *why = fmt::format("{:.0f} cm behind where the roll began: not taken", -along);
+      }
+      return false;
+    }
+    return true;
+  }
+  struct ChainRule // the rule's inputs for the scans at a roll's end (null = not a roll out of cover)
+  {
+    float start[3] = {}, dir_x = 0.0f, dir_z = 0.0f;
+  };
   // The best of Rare's scan along the given yaws: the nearest cover point. (Thu 3 Dec) the first n_ahead yaws are
   // "ahead": the nearest of those wins unless cover in another direction is more than 60 cm nearer.
   bool BestScan(PPCContext &ctx, uint8_t *b, uint32_t player, const float *yaws, int n, ScanOut &best, std::string &tried,
-                int n_ahead = 0)
+                int n_ahead = 0, const ChainRule *rule = nullptr)
   {
     bool found = false, found_ahead = false;
     ScanOut ahead;
     for (int i = 0; i < n; ++i)
     {
       ScanOut o;
-      const bool ok = OurScan(ctx, b, player, yaws[i], o);
+      bool ok = OurScan(ctx, b, player, yaws[i], o);
       tried += fmt::format("{}{:.0f} deg: {}", tried.empty() ? "" : ", ", yaws[i] * 57.29578f,
                            !ok ? std::string("no complete cycle")
                            : o.type ? fmt::format("type {:#x} at {:.0f} cm", o.type, o.dist)
                                     : std::string("nothing"));
+      std::string not_taken;
+      if (ok && o.type && rule && !ChainFaceOk(o.point, o.wall_yaw, rule->start, rule->dir_x, rule->dir_z, &not_taken))
+      {
+        tried += fmt::format(" ({})", not_taken);
+        ok = false;
+      }
       if (ok && o.type && (!found || o.dist < best.dist))
       {
         best = o;
@@ -1256,8 +1386,10 @@ namespace
 
   struct ExitWatch
   {
-    uint32_t last_state = 0, exit_frame = 0, logged = 0;
+    uint32_t last_state = 0, exit_frame = 0, logged = 0, player = 0;
     bool pending_after = false;
+    bool camera_pending = false, camera_checked = false; // (Sat 19 Dec) part 3: the line after an exit; this stay's check was made
+    std::chrono::steady_clock::time_point exit_at{}, settled_at{};
   };
   ExitWatch g_exit;
   float Dist2d(const float a[3], const float c[3])
@@ -1265,7 +1397,481 @@ namespace
     return std::sqrt((a[0] - c[0]) * (a[0] - c[0]) + (a[2] - c[2]) * (a[2] - c[2]));
   }
 } // namespace
+
+// ======================================================================================================================
+// (Sat 19 Dec, cover round A, part 3; the owner: "plenty of times I go for cover and pressing A does nothing; it needs to be more
+// responsive") pdz_cover_responsive_Sat19Dec.
+// How Rare takes the press (sub_825AA9C0, once a tick, right after the cover tick): only on the ONE frame of the A edge, and only
+// if the cover tick raised its prompt on that same frame (+6696, target +6708 = Jo herself). The prompt is not raised during TU3's
+// 1 s block after leaving cover (+0x1D60), nor while the cover on offer is unconfirmed (Jo turned over 40 deg or moved over 1.3 m
+// from where it was found). Any other frame: the press is lost, there is no memory of it.
+// The press log (the owner's logs 025 + 028, 26 presses with a cover on offer and nothing): 17 were made DURING A ROLL (the roll's own
+// rule takes them at its end: 0.6 s or more later, the next round's job); 4 came 0.4 to 1.0 s after leaving cover (the 1 s block);
+// 2 had a cover on offer that was found 1 to 3 m back (no prompt); 3 are not explained by those logs (the prompt's state at the
+// press was not logged: it is now).
+// Now, for Jo (player 1, single player), an A pressed out of cover that Rare does not take on its frame is KEPT for
+// pdz_cover_buffer_ms_Sat19Dec: the 1 s block is lifted at once, and on the first tick Rare's own prompt for cover is up the press
+// is given to Rare's own path (the pressed-actions bit 7 is set for that one call; if Rare's entry still has not started, Rare's
+// cover press sub_825AAAD0 is called, as the roll into cover does). Rare's prompt decides what "on offer" is: the reach is not
+// widened. Not kept: a press that starts a roll, a press while another prompt (a door, a pick-up) owns A, a press in cover.
+// One 'pdz_cover: PRESS KEPT' line per kept press: why Rare did not take it, and what came of it.
+// ======================================================================================================================
+REXCVAR_DEFINE_BOOL(pdz_cover_responsive_Sat19Dec, true, "Gameplay",
+                    "Cover: an A press that Rare does not take on its own frame (its prompt was not up on that exact frame, or within "
+                    "the 1 s after leaving cover) is kept for pdz_cover_buffer_ms_Sat19Dec and Jo takes cover the moment Rare offers "
+                    "one. The reach is Rare's. Single player. false = Rare's (the press is lost)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_cover_buffer_ms_Sat19Dec, 250.0, "Gameplay",
+                      "Cover, pdz_cover_responsive_Sat19Dec: how long (ms) an A press out of cover is kept while no cover is on offer")
+    .range(0.0, 1000.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// ======================================================================================================================
+// (Sat 19 Dec, cover round B; the owner: "lots of swallowed reloads"; "rolling into cover only seems to work if Jo is at the END of her
+// roll"; "sometimes coming out of cover you've rolled into sets the first-person camera back up in the wrong place")
+// PART 1, pdz_reload_buffer_Sat19Dec. Rare reads the reload press (action 2) in the gun's fire step (sub_82587A68, 82587D94) on the
+//   frame of the press only, and the gun takes it only in the fire object's states 1, 5, 6 and 12; a roll locks the hand. Any other
+//   frame: the press is lost. Now such a press is kept: for pdz_reload_buffer_ms_Sat19Dec (the clock stands still while Jo rolls),
+//   and on the first frame the gun is ready and the hand is free the pressed-actions bit 2 is set around that one fire step, with
+//   the trigger read as let go for that step. Not kept: a press with the gun ready (Rare's own answer: a reload, or nothing with a
+//   full magazine) and a press during a reload (state 10).
+// PART 2, pdz_cover_roll_any_Sat19Dec. Rare has no roll into cover at all: a roll locks the context action (mask 8 is in the lock
+//   set 02C50C0C C5E0823F of sub_825071B0), so A is dead until the roll ends. Taking cover at the roll's END was OUR rule (2 Dec).
+//   Now, with A pressed or held during the roll, Rare's scan is made every frame from where Jo is; when it finds cover within reach,
+//   the roll's clip is put at its end before Rare's next roll tick (the tick works the time left out of the clip: (1 - slot +164) x
+//   length), so Rare's OWN end of a roll runs (unlock, stand up, camera offset), and the entry follows on the same frame as at a
+//   roll's normal end. The wall she has just rolled out of does not count.
+// PART 3, pdz_cover_roll_exit_cam_Sat19Dec. The roll moves the gameplay camera (mode 0) back by a vector (+172) that follows a target
+//   (+160) at 10 m/s, only while mode 0 is the camera in use. At the roll's end Rare clears the TARGET; the vector needs another
+//   0.2 s. A cover entry on that frame puts the cover camera on top: the vector stays where it was (about 2 m behind her), and
+//   neither the cover camera's end nor mode 0's return (its +32, sub_82215D00) clears it. So the first-person camera came back 2 m
+//   behind Jo. Rare never meets this (no roll into cover): our roll entry made it. Now both are cleared, as Rare's own reset
+//   (sub_82215E50) does, once Jo is settled in cover (the cover camera has the picture) and again at the frame she leaves.
+// ======================================================================================================================
+REXCVAR_DEFINE_BOOL(pdz_reload_buffer_Sat19Dec, true, "Gameplay",
+                    "A reload press while the gun is not ready (firing, being raised or lowered) or while Jo rolls is kept and given to "
+                    "the gun on the first frame it is ready. Single player. false = Rare's (the press is lost)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_reload_buffer_ms_Sat19Dec, 500.0, "Gameplay",
+                      "pdz_reload_buffer_Sat19Dec: how long (ms) the reload press is kept; the time a roll takes is not counted")
+    .range(0.0, 2000.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_same_facing_Tue22Dec, true, "Gameplay",
+                    "Cover rolls: a roll OUT of cover takes only cover that faces the same way as the cover Jo left and lies along the "
+                    "roll; never a wall turned across the roll (the inside of a corridor she rolls past). No such cover = a plain roll. "
+                    "false = the nearest cover in reach, whatever way it faces")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_cover_roll_same_facing_deg_Tue22Dec, 45.0, "Gameplay",
+                      "Cover rolls, pdz_cover_roll_same_facing_Tue22Dec: how far (degrees) the new cover's facing may differ from the cover left")
+    .range(0.0, 180.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_any_Sat19Dec, true, "Gameplay",
+                    "Cover: A pressed or held during a roll takes cover at ANY point of the roll, the moment a wall is within reach (the "
+                    "roll ends there). Needs the roll into cover / the roll chain. false = only where the roll ends")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_cover_roll_any_reach_cm_Sat19Dec, 120.0, "Gameplay",
+                      "Cover, pdz_cover_roll_any_Sat19Dec: how near (cm) the cover ahead must be to end the roll there (45 degrees to "
+                      "a side: 3/4 of it). At the roll's normal end the reach stays 170")
+    .range(30.0, 170.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_exit_cam_Sat19Dec, true, "Gameplay",
+                    "Cover: after a roll into cover, the roll's camera offset is cleared while Jo is in cover, so the first-person camera "
+                    "is at her eyes when she leaves. false = the offset is left over (the camera starts about 2 m behind her)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REX_EXTERN(__imp__sub_82587A68); // the gun's fire step (gun)
+REX_EXTERN(sub_8254DAB8);        // (character, lock mask) -> 1 = not locked
+REX_EXTERN(sub_821EB640);        // (&slots, id) -> the animation slot
+namespace
+{
+  constexpr uint32_t kActionReload = 1u << 2; // action 2 = reload (X)
+  struct KeptReload
+  {
+    bool kept = false, rolled = false;
+    uint32_t n = 0, player = 0, gun = 0, state = 0, gives = 0;
+    std::chrono::steady_clock::time_point at{}, clock{}, last_give{};
+  };
+  KeptReload g_reload;
+  uint32_t FireState(const uint8_t *b, uint32_t gun)
+  {
+    const uint32_t mech = Ptr(gun) ? Load32(b, gun + 0x500) : 0;
+    return Ptr(mech) ? Load32(b, mech + 4) : 0xFFFFFFFFu;
+  }
+  // gun +0x524 = ammo (high half: the magazine), params (+0x35C) +154 = the magazine's size
+  bool MagazineFull(const uint8_t *b, uint32_t gun)
+  {
+    const uint32_t params = Load32(b, gun + 0x35C);
+    if (!Ptr(params))
+    {
+      return false;
+    }
+    const uint32_t size = (uint32_t(b[params + 154]) << 8) | b[params + 155], in = Load32(b, gun + 0x524) >> 16;
+    return size != 0 && in >= size;
+  }
+  bool TakesReload(uint32_t st) { return st == 1 || st == 5 || st == 6 || st == 12; }
+  double SinceMs(std::chrono::steady_clock::time_point t)
+  {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+  }
+  std::string ReloadText(const KeptReload &k)
+  {
+    return fmt::format("RELOAD KEPT {}: pressed {} with the gun in state {}{}", k.n, k.rolled ? "in a ROLL" : "while the gun was not ready", int32_t(k.state),
+                       k.state == 2 || k.state == 3 ? " (firing)" : "");
+  }
+  // Once a tick (the context action hook): a new press that Rare loses is kept; a kept one that worked or ran out ends.
+  void ReloadTick(const uint8_t *b, uint32_t player)
+  {
+    KeptReload &k = g_reload;
+    if (!REXCVAR_GET(pdz_reload_buffer_Sat19Dec))
+    {
+      k.kept = false;
+      return;
+    }
+    const uint32_t gun = Load32(b, player + kMainGun);
+    const uint32_t st = FireState(b, gun);
+    const bool rolling = LoadF(b, player + kRollTimer) > 0.0f;
+    const auto now = std::chrono::steady_clock::now();
+    if (PressedBits(b, Load32(b, player + kInputBlock)) & kActionReload)
+    {
+      if (st != 0xFFFFFFFFu && st != 10 && (rolling || !TakesReload(st)))
+      {
+        if (!k.kept) // (a second press while one is kept only renews its time)
+        {
+          k.kept = true;
+          ++k.n;
+          k.at = now;
+          k.gives = 0;
+          k.rolled = rolling;
+          k.state = st;
+          k.last_give = {};
+        }
+        k.player = player;
+        k.gun = gun;
+        k.clock = now;
+        return;
+      }
+    }
+    if (!k.kept || k.player != player)
+    {
+      k.kept = false;
+      return;
+    }
+    if (st == 10)
+    {
+      k.kept = false;
+      REXLOG_INFO("pdz_reload: {}: RELOADED {:.0f} ms after the press ({})", ReloadText(k), SinceMs(k.at),
+                  k.gives ? "the kept press" : "the gun's own: the kept press was not needed");
+      return;
+    }
+    if (rolling)
+    {
+      k.clock = now;
+      return;
+    }
+    if (SinceMs(k.clock) > REXCVAR_GET(pdz_reload_buffer_ms_Sat19Dec))
+    {
+      k.kept = false;
+      REXLOG_INFO("pdz_reload: {}: NO RELOAD: {} ({:.0f} ms after the press; the gun in state {} now{})", ReloadText(k),
+                  k.gives ? fmt::format("the gun was ready but refused it {} time(s) (a full magazine or no spare ammo)", k.gives)
+                          : std::string("the gun never became ready in time"),
+                  SinceMs(k.at), int32_t(st), k.gun != gun ? ", another gun in hand" : "");
+    }
+  }
+  // (Tue 22 Dec, D) the slot EndRollClip acts on (0 = none)
+  uint32_t RollClipSlot(PPCContext &ctx, uint8_t *b, uint32_t ch)
+  {
+    const uint32_t anim = Load32(b, ch + 72);
+    const uint32_t set = Ptr(anim) ? Load32(b, anim + 4) : 0;
+    if (!Ptr(set))
+    {
+      return 0;
+    }
+    rex::CallFrame f(ctx);
+    f.ctx.r3.u64 = set + 12;
+    f.ctx.r4.u64 = 0;
+    sub_821EB640(f.ctx, b);
+    return Ptr(f.ctx.r3.u32) ? f.ctx.r3.u32 : 0;
+  }
+  // Put the roll's clip at its end, so that Rare's roll tick (called right after) ends the roll itself.
+  bool EndRollClip(PPCContext &ctx, uint8_t *b, uint32_t ch, float &was)
+  {
+    const uint32_t anim = Load32(b, ch + 72);
+    const uint32_t set = Ptr(anim) ? Load32(b, anim + 4) : 0;
+    if (!Ptr(set))
+    {
+      return false;
+    }
+    rex::CallFrame f(ctx);
+    f.ctx.r3.u64 = set + 12;
+    f.ctx.r4.u64 = 0;
+    sub_821EB640(f.ctx, b);
+    const uint32_t slot = f.ctx.r3.u32;
+    if (!Ptr(slot))
+    {
+      return false;
+    }
+    was = LoadF(b, slot + 164);
+    if (!(was >= 0.0f && was <= 1.0f))
+    {
+      return false;
+    }
+    StoreF(b, slot + 164, 1.0f);
+    return true;
+  }
+  // Every frame of a roll with A pressed or held: is there cover within reach from where Jo is now?
+  void RollAnyScan(PPCContext &ctx, uint8_t *b, uint32_t player, uint32_t frame)
+  {
+    const RollTrack &r = g_track;
+    const float left = LoadF(b, player + kRollTimer);
+    if (!REXCVAR_GET(pdz_cover_roll_any_Sat19Dec) || !r.rolling || r.player != player || !(r.a_pressed || r.a_held) ||
+        !(r.from_cover ? ChainOn() : RollInOn()) || left <= 0.0f || g_cut.want)
+    {
+      return;
+    }
+    const float dx = LoadF(b, player + kPosition) - r.start[0], dz = LoadF(b, player + kPosition + 8) - r.start[2];
+    const float moved = std::sqrt(dx * dx + dz * dz);
+    if (moved < 20.0f)
+    {
+      return; // her direction is not known yet
+    }
+    const float yaw = std::atan2(dx, dz), reach = float(REXCVAR_GET(pdz_cover_roll_any_reach_cm_Sat19Dec));
+    const bool sides = REXCVAR_GET(pdz_cover_roll_side_cover_Thu03Dec);
+    // ahead every frame, and 45 degrees to one side of it in turn (a wall met at an angle); with pdz_cover_roll_side_cover also
+    // straight to each side
+    const float turn[4] = {0.785398f, -0.785398f, 1.570796f, -1.570796f};
+    const float yaws[2] = {yaw, yaw + turn[frame & (sides ? 3u : 1u)]};
+    if (g_cut_seen.roll != r.count)
+    {
+      g_cut_seen = CutSeen{.roll = r.count};
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+      ScanOut o;
+      ++g_cut_seen.scans;
+      if (!OurScan(ctx, b, player, yaws[i], o) || !o.type)
+      {
+        continue;
+      }
+      if (!g_cut_seen.seen++ || o.dist < g_cut_seen.nearest)
+      {
+        g_cut_seen.nearest = o.dist;
+        g_cut_seen.type = o.type;
+      }
+      if (o.dist > (i == 0 ? reach : 0.75f * reach))
+      {
+        continue;
+      }
+      std::string not_taken;
+      if (r.from_cover && !ChainFaceOk(o.point, o.wall_yaw, r.start, dx / moved, dz / moved, &not_taken))
+      {
+        if (g_face_refused.roll != r.count) // one line a roll
+        {
+          g_face_refused.roll = r.count;
+          REXLOG_INFO("pdz_cover: ROLL {} (out of cover): cover in reach during the roll (type {:#x}, {:.0f} cm, {:.0f} cm into the roll) {}; the roll goes on",
+                      r.count, o.type, o.dist, moved, not_taken);
+        }
+        continue;
+      }
+      if (r.from_cover && std::fabs(AngleDeg(o.wall_yaw, g_roll.wall_yaw)) < 35.0f &&
+          std::fabs(AwayDistance(o.point, g_roll.anchor, g_roll.wall_yaw)) < 70.0f)
+      {
+        continue; // the wall she has just rolled out of
+      }
+      g_cut = RollCut{.want = true, .player = player, .frame = frame, .roll = r.count, .yaw = yaws[i], .dist = o.dist, .moved = moved, .timer = left, .type = o.type};
+      g_prescan.have = true;
+      g_prescan.o = o;
+      g_prescan.frame = frame;
+      return;
+    }
+  }
+  // A roll's camera offset left over in mode 0 while the cover camera has the picture (part 3).
+  uint32_t Mode0(PPCContext &ctx, uint8_t *b, uint32_t ch); // (defined below)
+  void ClearRollCamera(PPCContext &ctx, uint8_t *b, uint32_t player, const char *when)
+  {
+    const uint32_t m0 = Mode0(ctx, b, player);
+    if (!Ptr(m0))
+    {
+      return;
+    }
+    const float ox = LoadF(b, m0 + 160), oy = LoadF(b, m0 + 164), oz = LoadF(b, m0 + 168);
+    const float vx = LoadF(b, m0 + 172), vy = LoadF(b, m0 + 176), vz = LoadF(b, m0 + 180);
+    const float o = std::sqrt(ox * ox + oy * oy + oz * oz), v = std::sqrt(vx * vx + vy * vy + vz * vz);
+    if (!(o > 0.5f) && !(v > 0.5f))
+    {
+      return;
+    }
+    const bool fix = REXCVAR_GET(pdz_cover_roll_exit_cam_Sat19Dec);
+    if (fix)
+    {
+      for (uint32_t i = 0; i < 7; ++i)
+      {
+        StoreF(b, m0 + 160 + 4 * i, 0.0f); // +160 the target, +172 the vector, +184: as Rare's reset sub_82215E50
+      }
+    }
+    REXLOG_INFO("pdz_cover: ROLL CAMERA left over {}: the first-person camera was {:.0f} cm off Jo's eyes (side {:.0f}, up {:.0f}, back {:.0f}; its target "
+                "{:.0f} cm): {}", when, v, vx, vy, -vz, o, fix ? "cleared" : "LEFT (pdz_cover_roll_exit_cam_Sat19Dec is off)");
+  }
+} // namespace
+// The gun's fire step: a kept reload press is given on the first frame the gun is ready and the hand is free.
+REX_HOOK_RAW(sub_82587A68)
+{
+  KeptReload &k = g_reload;
+  const uint32_t gun = ctx.r3.u32;
+  if (!k.kept || !SoloPlayerOne(base, k.player) || gun != Load32(base, k.player + kMainGun) || !TakesReload(FireState(base, gun)) ||
+      LoadF(base, k.player + kRollTimer) > 0.0f || g_queued.armed || g_queued.replay_frames != 0 ||
+      k.gives >= 3 || (k.gives != 0 && SinceMs(k.last_give) < 50.0) || MagazineFull(base, gun))
+  {
+    __imp__sub_82587A68(ctx, base);
+    return;
+  }
+  const uint32_t input = Load32(base, k.player + kInputBlock);
+  const uint32_t bits_p = Ptr(input) ? Load32(base, input + kInputPressed) : 0;
+  const auto free = [&](uint32_t mask) {
+    rex::CallFrame f(ctx);
+    f.ctx.r3.u64 = k.player;
+    f.ctx.r4.u64 = mask;
+    sub_8254DAB8(f.ctx, base);
+    return (f.ctx.r3.u32 & 0xFF) != 0;
+  };
+  if (!Ptr(bits_p) || !free(0x80000000u) || !free(1u)) // (the two locks this step tests: the hand, and the reload)
+  {
+    __imp__sub_82587A68(ctx, base);
+    return;
+  }
+  const uint32_t had = Load32(base, bits_p) & kActionReload;
+  Store32(base, bits_p, Load32(base, bits_p) | kActionReload);
+  ++k.gives;
+  k.last_give = std::chrono::steady_clock::now();
+  g_reload_giving = gun;
+  __imp__sub_82587A68(ctx, base);
+  g_reload_giving = 0;
+  if (!had)
+  {
+    Store32(base, bits_p, Load32(base, bits_p) & ~kActionReload);
+  }
+}
+
+namespace
+{
+  constexpr uint32_t kPromptFlags = 0x1A2C;  // +6700: bit 0 must be set for Rare to act on the prompt
+  constexpr uint32_t kPromptTarget = 0x1A34; // +6708: whose prompt it is (Jo herself = cover)
+  struct KeptPress
+  {
+    bool kept = false, lifted = false;
+    uint32_t n = 0, player = 0, gives = 0;
+    std::chrono::steady_clock::time_point at{};
+    std::string why;
+  };
+  KeptPress g_kept;
+} // namespace
+static void PdzCoverContextActions_Wed02Dec(PPCContext &ctx, uint8_t *base);
 REX_HOOK_RAW(sub_825AA9C0)
+{
+  const uint32_t player = ctx.r3.u32;
+  KeptPress &k = g_kept;
+  if (!REXCVAR_GET(pdz_cover_responsive_Sat19Dec) || !SoloPlayerOne(base, player))
+  {
+    k.kept = false;
+    PdzCoverContextActions_Wed02Dec(ctx, base);
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  const uint32_t input = Load32(base, player + kInputBlock);
+  const uint32_t bits_p = Ptr(input) ? Load32(base, input + kInputPressed) : 0;
+  const uint32_t bits0 = Ptr(bits_p) ? Load32(base, bits_p) : 0;
+  const bool a_pressed = (bits0 & kActionA) != 0;
+  const uint32_t state0 = Load32(base, player + kCoverState);
+  // (read before Rare's routine: it clears the prompt at its end)
+  const uint32_t prompt = Load32(base, player + kPrompt), target = Load32(base, player + kPromptTarget), flags = Load32(base, player + kPromptFlags);
+  const uint32_t cand = Load32(base, player + kCandidate);
+  const float cool = LoadF(base, player + kCoverCooldown);
+  const bool rolling0 = LoadF(base, player + kRollTimer) > 0.0f;
+  const bool cover_prompt = prompt != 0 && target == player;
+  const double buffer = REXCVAR_GET(pdz_cover_buffer_ms_Sat19Dec);
+  const double ms = k.kept ? std::chrono::duration<double, std::milli>(now - k.at).count() : 0.0;
+  // a kept press and Rare's prompt for cover is up on this tick: Rare is given the press now
+  const bool give = k.kept && k.player == player && !a_pressed && state0 == 0 && !rolling0 && ms <= buffer && cover_prompt && Ptr(bits_p);
+  if (give)
+  {
+    Store32(base, bits_p, bits0 | kActionA);
+  }
+  PdzCoverContextActions_Wed02Dec(ctx, base);
+  if (give)
+  {
+    Store32(base, bits_p, Load32(base, bits_p) & ~kActionA);
+    ++k.gives;
+    const char *how = "Rare's own press path";
+    if (Load32(base, player + kCoverState) == 0 && Load32(base, player + kCandidate) != 0)
+    {
+      rex::CallFrame f(ctx);
+      f.ctx.r3.u64 = player;
+      f.ctx.r4.u64 = player;
+      __imp__sub_825AAAD0(f.ctx, base); // Rare's cover press (its prompt for cover was up on this tick)
+      how = "Rare's cover press called directly (its own press path did not start the entry)";
+    }
+    const uint32_t st = Load32(base, player + kCoverState);
+    if (st != 0)
+    {
+      k.kept = false;
+      REXLOG_INFO("pdz_cover: PRESS KEPT {}: cover TAKEN {:.0f} ms after the press, by {}; at the press: {}", k.n, ms, how, k.why);
+    }
+    return;
+  }
+  const uint32_t state1 = Load32(base, player + kCoverState);
+  const bool rolling1 = LoadF(base, player + kRollTimer) > 0.0f;
+  if (a_pressed && state0 == 0)
+  {
+    // a new A press out of cover: kept unless Rare took it, a roll runs, or another prompt owns A
+    k.kept = false;
+    if (state1 != 0 || rolling0 || rolling1 || (prompt != 0 && Ptr(target) && target != player))
+    {
+      return;
+    }
+    k.kept = true;
+    k.player = player;
+    k.at = now;
+    k.gives = 0;
+    ++k.n;
+    k.lifted = cool > 0.0f;
+    k.why = cover_prompt ? fmt::format("Rare's prompt for cover WAS up (flags {:#x}, cover type {:#x}) and yet its entry did not start", flags, cand)
+            : cool > 0.0f ? fmt::format("Rare's block after leaving cover had {:.2f} s left (lifted now){}", cool, cand ? fmt::format("; cover type {:#x} on offer", cand) : std::string("; no cover on offer"))
+            : cand        ? fmt::format("a cover (type {:#x}) was on offer but Rare's prompt was not up (unconfirmed: Jo turned or moved from where it was found)", cand)
+                          : std::string("no cover on offer, no prompt");
+    if (k.lifted)
+    {
+      StoreF(base, player + kCoverCooldown, 0.0f);
+    }
+    return;
+  }
+  if (!k.kept || k.player != player)
+  {
+    return;
+  }
+  if (state1 != 0)
+  {
+    k.kept = false;
+    REXLOG_INFO("pdz_cover: PRESS KEPT {}: cover was taken another way {:.0f} ms after the press (Rare's own); at the press: {}", k.n, ms, k.why);
+    return;
+  }
+  if (rolling1)
+  {
+    k.kept = false;
+    REXLOG_INFO("pdz_cover: PRESS KEPT {}: the press started a ROLL (the roll's own rules from here); at the press: {}", k.n, k.why);
+    return;
+  }
+  if (ms > buffer)
+  {
+    k.kept = false;
+    REXLOG_INFO("pdz_cover: PRESS KEPT {}: NOTHING within {:.0f} ms: Rare offered no cover (its prompt for cover never came up; given to Rare {} "
+                "time(s)); at the press: {}; now: cover type {:#x} on offer, prompt {:#x} of {}, block {:.2f} s",
+                k.n, buffer, k.gives, k.why, Load32(base, player + kCandidate), prompt,
+                !prompt ? "nobody" : target == player ? "Jo (cover)" : "another object (a door, a pick-up)", LoadF(base, player + kCoverCooldown));
+    return;
+  }
+  if (LoadF(base, player + kCoverCooldown) > 0.0f)
+  {
+    StoreF(base, player + kCoverCooldown, 0.0f); // (the block stays lifted while the press is kept)
+  }
+}
+static void PdzCoverContextActions_Wed02Dec(PPCContext &ctx, uint8_t *base)
 {
   const uint32_t player = ctx.r3.u32;
   if (!SoloPlayerOne(base, player))
@@ -1273,16 +1879,20 @@ REX_HOOK_RAW(sub_825AA9C0)
     __imp__sub_825AA9C0(ctx, base);
     return;
   }
+  ReloadTick(base, player);
   const uint32_t frame = Load32(base, kFrameCounter);
   const uint32_t state = Load32(base, player + kCoverState);
   // the stance at a cover exit and 1 s after it (log only)
   {
     ExitWatch &x = g_exit;
+    x.player = player;
     if (state == 0 && x.last_state != 0 && x.logged < 200)
     {
       ++x.logged;
       x.exit_frame = frame;
       x.pending_after = true;
+      x.camera_pending = true;
+      x.exit_at = std::chrono::steady_clock::now();
       REXLOG_INFO("pdz_cover: EXIT (state {} -> 0): {}", x.last_state, HeightText(base, player));
     }
     else if (x.pending_after && state == 0 && frame - x.exit_frame >= 120)
@@ -1295,8 +1905,45 @@ REX_HOOK_RAW(sub_825AA9C0)
     {
       x.pending_after = false;
     }
+    // (Sat 19 Dec, part 3) the roll's camera offset: once settled in cover, and again on the frame she leaves
+    const bool rolling = LoadF(base, player + kRollTimer) > 0.0f;
+    if (state != 3 || rolling)
+    {
+      x.settled_at = std::chrono::steady_clock::now();
+    }
+    if (state == 3 && !x.camera_checked && !rolling && SinceMs(x.settled_at) > 500.0) // (the blend into the cover camera is over)
+    {
+      x.camera_checked = true;
+      ClearRollCamera(ctx, base, player, "in cover");
+    }
+    else if (state == 0 && x.last_state != 0 && !rolling)
+    {
+      ClearRollCamera(ctx, base, player, "on leaving cover");
+    }
+    if (state == 0 || state == 1)
+    {
+      x.camera_checked = false;
+    }
+    if (state != 0 || rolling)
+    {
+      x.camera_pending = false;
+    }
+    else if (x.camera_pending && SinceMs(x.exit_at) > 350.0)
+    {
+      // (the 0.3 s exit blend is over) where the picture is taken from, against Jo
+      x.camera_pending = false;
+      const uint32_t views = Load32(base, 0x82D69048);
+      if (Ptr(views) && x.logged < 200)
+      {
+        const float cx = LoadF(base, views + 948) - LoadF(base, player + kPosition), cy = LoadF(base, views + 952) - LoadF(base, player + kPosition + 4),
+                    cz = LoadF(base, views + 956) - LoadF(base, player + kPosition + 8);
+        REXLOG_INFO("pdz_cover: EXIT camera {:.0f} ms after leaving: {:.0f} cm beside Jo's position, {:.0f} cm above it; view yaw {:.0f} pitch {:.0f}",
+                    SinceMs(x.exit_at), std::sqrt(cx * cx + cz * cz), cy, LoadF(base, player + kViewYaw), LoadF(base, player + kViewYaw + 4));
+      }
+    }
     x.last_state = state;
   }
+  RollAnyScan(ctx, base, player, frame);
   RollEntry &e = g_entry;
   // (Stage 3) the last frames of a roll that may end in cover: Rare's scan along the roll from where Jo is
   {
@@ -1311,7 +1958,9 @@ REX_HOOK_RAW(sub_825AA9C0)
       {
         ScanOut o;
         const float yaw = std::atan2(dx, dz);
-        if (OurScan(ctx, base, player, yaw, o) && o.type)
+        const float len = std::sqrt(dx * dx + dz * dz);
+        if (OurScan(ctx, base, player, yaw, o) && o.type &&
+            (!r.from_cover || ChainFaceOk(o.point, o.wall_yaw, r.start, dx / len, dz / len, nullptr)))
         {
           g_prescan.have = true;
           g_prescan.o = o;
@@ -1393,9 +2042,28 @@ REX_HOOK_RAW(sub_825AA9C0)
     yaws[n++] = g_roll.wall_yaw;
     yaws[n++] = LoadF(base, player + kViewYaw) * 0.0174533f;
   }
+  if (e.cut)
+  {
+    // (Sat 19 Dec) the roll was ended for the cover along this yaw: not the wall she left, nor another one beside her
+    yaws[0] = e.cut_yaw;
+    n = 1;
+    n_ahead = 1;
+  }
   ScanOut best;
   std::string tried, source;
-  bool found = BestScan(ctx, base, player, yaws, n, best, tried, n_ahead);
+  ChainRule rule;
+  if (e.kind == 1)
+  {
+    // where the roll began: its end less its length is not kept, so the place of the exit (the roll starts there)
+    for (int i = 0; i < 3; ++i)
+    {
+      rule.start[i] = g_roll.start[i];
+    }
+    rule.dir_x = e.dir[0];
+    rule.dir_z = e.dir[1];
+  }
+  const ChainRule *rule_p = e.kind == 1 ? &rule : nullptr;
+  bool found = BestScan(ctx, base, player, yaws, n, best, tried, n_ahead, rule_p);
   if (found && best.dist > kReachCm)
   {
     found = false; // out of reach of Rare's entry
@@ -1416,7 +2084,13 @@ REX_HOOK_RAW(sub_825AA9C0)
       cp[i] = LoadF(base, player + 0x1D50 + 4 * i);
     }
     const float cd = Dist2d(cp, here);
-    if (ctype && cd <= kReachCm)
+    std::string not_taken;
+    if (ctype && cd <= kReachCm && rule_p &&
+        !ChainFaceOk(cp, LoadF(base, player + kCandidateYaw), rule.start, rule.dir_x, rule.dir_z, &not_taken))
+    {
+      tried += fmt::format("; the candidate on offer ({:.0f} cm from Jo) {}", cd, not_taken);
+    }
+    else if (ctype && cd <= kReachCm)
     {
       found = true;
       best.type = ctype;
@@ -1426,7 +2100,8 @@ REX_HOOK_RAW(sub_825AA9C0)
     else if (g_prescan.have && frame - g_prescan.frame < 30)
     {
       const float pd = Dist2d(g_prescan.o.point, here);
-      if (pd <= kReachCm)
+      if (pd <= kReachCm &&
+          (!rule_p || ChainFaceOk(g_prescan.o.point, g_prescan.o.wall_yaw, rule.start, rule.dir_x, rule.dir_z, nullptr)))
       {
         found = true;
         best = g_prescan.o;
@@ -1452,12 +2127,17 @@ REX_HOOK_RAW(sub_825AA9C0)
   const uint32_t want = PickEnd(ctx, base, player, e, why);
   g_side_want = want;
   g_side_before = g_side_after = g_side_got = 0;
+  const uint32_t low_type = Load32(base, player + kCandidate);
+  const bool low = REXCVAR_GET(pdz_cover_roll_low_crouched_Sun20Dec) && low_type != 0 && (low_type & 0x18u) == 0;
+  g_low_entry = low ? player : 0;
+  g_low_entry_done = false;
   {
     rex::CallFrame f(ctx);
     f.ctx.r3.u64 = player;
     f.ctx.r4.u64 = player;
     __imp__sub_825AAAD0(f.ctx, base); // Rare's cover press (the freshness is checked above)
   }
+  g_low_entry = 0;
   g_side_want = 0;
   const uint32_t st = Load32(base, player + kCoverState);
   if (st == 0 && since_ms <= 500.0f)
@@ -1492,7 +2172,9 @@ REX_HOOK_RAW(sub_825AA9C0)
               st == 1 ? "Jo enters the cover" : "Rare did not enter (no cover taken)", why,
               g_side_got ? fmt::format(" -> side {:#x} (type {:#x} given as {:#x})", g_side_got, g_side_before, g_side_after)
                          : std::string(),
-              LoadF(base, player + kHeightDir) < 0.0f ? "crouched" : "standing", g_counts[e.kind][1], g_counts[e.kind][0]);
+              g_low_entry_done                        ? "low cover: Rare's CROUCHED entry, straight from the roll"
+              : LoadF(base, player + kHeightDir) < 0.0f ? "crouched"
+                                                       : "standing", g_counts[e.kind][1], g_counts[e.kind][0]);
   __imp__sub_825AA9C0(ctx, base);
 }
 
@@ -1506,6 +2188,84 @@ int PdzCoverRollScanYaw_Wed02Dec(uint32_t player, float *yaw)
   }
   *yaw = std::atan2(e.dir[0], e.dir[1]);
   return e.yaw_calls++ == 0 ? 2 : 1;
+}
+
+// (Sun 20 Dec, B2) around Rare's entry (sub_824FD738, hooked in cover_log_tu3.cpp): from a roll into LOW cover the entry sees Jo crouched, as
+// when she walks into it crouched: his crouched clip straight from the roll's end, and no stand-up first. Her stance itself (the sign of
+// +0x1684) is put back when the entry has started, so on leaving she stands or crouches as before.
+float PdzCoverLowEntryBegin_Sun20Dec(uint8_t *base, uint32_t player)
+{
+  const float dir = LoadF(base, player + kHeightDir);
+  if (g_low_entry == 0 || player != g_low_entry || dir < 0.0f)
+  {
+    return 0.0f;
+  }
+  StoreF(base, player + kHeightDir, dir > 0.0f ? -dir : -1.0f);
+  return dir > 0.0f ? dir : 1.0f;
+}
+void PdzCoverLowEntryEnd_Sun20Dec(uint8_t *base, uint32_t player, float dir)
+{
+  if (dir > 0.0f)
+  {
+    StoreF(base, player + kHeightDir, dir); // (held through the entry it drove her height down to 6 cm: run b8_nc)
+    g_low_entry_done = Load32(base, player + kCoverState) == 1;
+  }
+}
+
+// (Sun 20 Dec, B3) Rare's crouch step (sub_825AEDD0: action 8 pressed = crouch / stand). It does nothing while Jo rolls, so a click of the
+// left stick during the roll was lost. It is kept, as the press for cover is, and given once the roll has ended.
+REXCVAR_DEFINE_BOOL(pdz_crouch_in_roll_Sun20Dec, true, "Gameplay",
+                    "Crouch pressed while Jo rolls is kept and takes effect as the roll ends. false = it is lost, as in the original")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace
+{
+  constexpr uint32_t kActionCrouch = 1u << 8;
+  struct KeptCrouch
+  {
+    bool seen = false, kept = false, was_down = false;
+    uint32_t player = 0, gives = 0;
+    std::chrono::steady_clock::time_point pressed{}, end{};
+  };
+  KeptCrouch g_crouch;
+} // namespace
+REX_EXTERN(__imp__sub_825AEDD0);
+REX_HOOK_RAW(sub_825AEDD0)
+{
+  KeptCrouch &k = g_crouch;
+  const uint32_t player = ctx.r3.u32;
+  if (!k.seen && !k.kept)
+  {
+    __imp__sub_825AEDD0(ctx, base);
+    return;
+  }
+  const uint32_t input = player == k.player ? Load32(base, player + kInputBlock) : 0;
+  const uint32_t bits_p = Ptr(input) ? Load32(base, input + kInputPressed) : 0;
+  const auto now = std::chrono::steady_clock::now();
+  if (player != k.player || !Ptr(bits_p) || k.seen || LoadF(base, player + kRollTimer) > 0.0f)
+  {
+    __imp__sub_825AEDD0(ctx, base);
+    return;
+  }
+  const double ms = std::chrono::duration<double, std::milli>(now - k.end).count();
+  if (Load32(base, player + kCoverState) != 0 || ms > 400.0 || (Load32(base, bits_p) & kActionCrouch))
+  {
+    REXLOG_INFO("pdz_crouch: the click kept during the roll was not used: {}", Load32(base, player + kCoverState) != 0 ? "the roll ended in cover"
+                                                                              : ms > 400.0 ? "the crouch did not start within 0.4 s" : "a new click came");
+    k = KeptCrouch{};
+    __imp__sub_825AEDD0(ctx, base);
+    return;
+  }
+  Store32(base, bits_p, Load32(base, bits_p) | kActionCrouch);
+  __imp__sub_825AEDD0(ctx, base);
+  Store32(base, bits_p, Load32(base, bits_p) & ~kActionCrouch);
+  ++k.gives;
+  const bool down = LoadF(base, player + kHeightDir) < 0.0f;
+  if (down != k.was_down)
+  {
+    REXLOG_INFO("pdz_crouch: the click made during the roll TAKEN {:.0f} ms after the roll's end ({:.0f} ms after the click): {}", ms,
+                std::chrono::duration<double, std::milli>(now - k.pressed).count(), down ? "crouching" : "standing up");
+    k = KeptCrouch{};
+  }
 }
 
 // The roll tick: the end of a roll from cover is logged (where she ended, against the wall).
@@ -1567,6 +2327,27 @@ namespace
                 Load32(b, ch + kCoverState));
   }
 
+  // (Sun 20 Dec, B3) the left stick clicked during a roll (end false), and the roll's end (end true)
+  void PdzCrouchInRoll_Sun20Dec(uint8_t *b, uint32_t ch, bool end)
+  {
+    KeptCrouch &k = g_crouch;
+    if (!end)
+    {
+      k = KeptCrouch{};
+      k.seen = true;
+      k.player = ch;
+      k.pressed = std::chrono::steady_clock::now();
+      REXLOG_INFO("pdz_crouch: the left stick was clicked during a roll: kept until the roll ends");
+    }
+    else if (k.seen)
+    {
+      k.seen = false;
+      k.kept = ch == k.player;
+      k.end = std::chrono::steady_clock::now();
+      k.was_down = LoadF(b, ch + kHeightDir) < 0.0f;
+    }
+  }
+
   // Every roll of player 1: its start, the A button during it, its end; a roll that should end in cover is armed.
   void TrackRoll(uint8_t *b, uint32_t ch, float timer)
   {
@@ -1608,10 +2389,15 @@ namespace
         r.a_frame = frame;
       }
       r.a_held = a_held;
+      if (REXCVAR_GET(pdz_crouch_in_roll_Sun20Dec) && (PressedBits(b, input) & (1u << 8)))
+      {
+        PdzCrouchInRoll_Sun20Dec(b, ch, false); // (Sun 20 Dec, B3)
+      }
       return;
     }
     // the roll's end
     r.rolling = false;
+    PdzCrouchInRoll_Sun20Dec(b, ch, true);
     float p[3];
     for (int i = 0; i < 3; ++i)
     {
@@ -1619,7 +2405,9 @@ namespace
     }
     const float dx = p[0] - r.start[0], dz = p[2] - r.start[2];
     const float len = std::sqrt(dx * dx + dz * dz);
-    const int kind = r.from_cover ? (ChainOn() && r.a_pressed ? 1 : 0) : (RollInOn() && (r.a_held || a_held) ? 2 : 0);
+    const bool any = REXCVAR_GET(pdz_cover_roll_any_Sat19Dec); // (Sat 19 Dec) a tap of A anywhere in the roll counts, not only A held at its end
+    const int kind = r.from_cover ? (ChainOn() && (r.a_pressed || (any && r.a_held)) ? 1 : 0)
+                                  : (RollInOn() && (r.a_held || a_held || (any && r.a_pressed)) ? 2 : 0);
     if (r.from_cover || RollInOn())
     {
       REXLOG_INFO("pdz_cover: ROLL {} ended after {} frames: moved {:.0f} cm; {}; A {}{}", r.count, frame - r.start_frame,
@@ -1650,13 +2438,212 @@ namespace
       e.latch_at_end[i] = LoadF(b, ch + kLatchOrigin + 4 * i);
     }
     e.end_at = std::chrono::steady_clock::now();
+    e.cut = g_cut.done && g_cut.player == ch && g_cut.roll == r.count;
+    e.cut_yaw = g_cut.yaw;
+    if (!e.cut && any)
+    {
+      REXLOG_INFO("pdz_cover: ROLL {} was not cut short: {} scan(s) during it with A pressed, cover seen in {}{}", r.count,
+                  g_cut_seen.roll == r.count ? g_cut_seen.scans : 0, g_cut_seen.roll == r.count ? g_cut_seen.seen : 0,
+                  g_cut_seen.roll == r.count && g_cut_seen.seen ? fmt::format(" (the nearest: type {:#x} at {:.0f} cm)", g_cut_seen.type, g_cut_seen.nearest) : std::string());
+    }
+    g_cut = RollCut{};
     ++g_counts[kind][0];
   }
 } // namespace
 
+// (Tue 22 Dec, T4 gold, D; the owner 18:49, third report: "Still looks like Jo stands up before entering low cover with a roll from a standing
+// start") The log said "crouched" for those rolls: that is her STATE. This records her BODY on every frame, from each roll's start until
+// 2.5 s after its end: the capsule height, the camera, the highest bone of her body and of her head (both matrix buffers: one is the
+// frame being made, the other the frame before), the cover state and pose clip, and the animation slots playing with their weights.
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_body_log_Tue22Dec, false, "Debug",
+                    "Log only (Tue 22 Dec): one line per frame from the start of every roll until 2.5 s after its end: Jo's capsule height, "
+                    "the camera's height, the highest bone of her body and of her head, the cover state and the animations playing")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace
+{
+  struct BodyLog
+  {
+    uint32_t roll = 0, lines = 0;
+    bool was_rolling = false, live = false;
+    std::chrono::steady_clock::time_point start{}, end{};
+  };
+  BodyLog g_body_log;
+  // the bones of a model instance (or of Jo's animation object: the same layout): n = [[inst] + 8], 64 bytes a bone in the
+  // buffer [inst + 60 + 4 x slot], its place at +48
+  bool BonesReach(const uint8_t *b, uint32_t inst, uint32_t slot, uint32_t &n, float &lo, float &hi, uint32_t &top)
+  {
+    n = top = 0;
+    lo = hi = 0.0f;
+    if (!pdz::guestmem::Ok(b, inst, 72))
+    {
+      return false;
+    }
+    const uint32_t asset = Load32(b, inst), m = Load32(b, inst + 60 + 4 * (slot & 1u));
+    if (!pdz::guestmem::Ok(b, asset, 12))
+    {
+      return false;
+    }
+    n = Load32(b, asset + 8);
+    if (n == 0 || n > 256 || !pdz::guestmem::Ok(b, m, 64 * n))
+    {
+      n = 0;
+      return false;
+    }
+    lo = 1e9f;
+    hi = -1e9f;
+    for (uint32_t k = 0; k < n; ++k)
+    {
+      const float y = LoadF(b, m + 64 * k + 52);
+      lo = std::min(lo, y);
+      if (y > hi)
+      {
+        hi = y;
+        top = k;
+      }
+    }
+    return true;
+  }
+  void RollBodyLog(PPCContext &ctx, uint8_t *b, uint32_t ch, float timer)
+  {
+    BodyLog &g = g_body_log;
+    if (!REXCVAR_GET(pdz_cover_roll_body_log_Tue22Dec))
+    {
+      g.live = false;
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const bool rolling = timer > 0.0f;
+    if (rolling && !g.was_rolling)
+    {
+      g = BodyLog{};
+      g.roll = g_track.count;
+      g.live = true;
+      g.start = now;
+    }
+    if (!rolling && g.was_rolling)
+    {
+      g.end = now;
+    }
+    g.was_rolling = rolling;
+    if (!g.live || g.lines > 1500)
+    {
+      return;
+    }
+    if (!rolling && std::chrono::duration<double>(now - g.end).count() > 2.5)
+    {
+      g.live = false;
+      REXLOG_INFO("pdz_cover: BODY roll {} end of record ({} frames)", g.roll, g.lines);
+      return;
+    }
+    ++g.lines;
+    const uint32_t views = Load32(b, 0x82D69048);
+    const float jy = LoadF(b, ch + kPosition + 4), cy = Ptr(views) ? LoadF(b, views + 952) : 0.0f;
+    const uint32_t body = Load32(b, ch + 72), head = Load32(b, ch + 4104), slot = Load32(b, 0x82FBE3C0u) & 1u;
+    uint32_t bn[2] = {}, hn[2] = {}, bt[2] = {}, ht[2] = {};
+    float blo[2] = {}, bhi[2] = {}, hlo[2] = {}, hhi[2] = {};
+    for (uint32_t k = 0; k < 2; ++k) // 0 = the buffer being written, 1 = the other one
+    {
+      BonesReach(b, body, slot ^ k, bn[k], blo[k], bhi[k], bt[k]);
+      BonesReach(b, head, slot ^ k, hn[k], hlo[k], hhi[k], ht[k]);
+    }
+    uint32_t pose = 0;
+    if (Load32(b, ch + kCoverState) != 0)
+    {
+      rex::CallFrame f(ctx);
+      f.ctx.r3.u64 = ch;
+      sub_824FFFC0(f.ctx, b);
+      pose = f.ctx.r3.u32;
+    }
+    std::string slots;
+    const uint32_t S = pdz::guestmem::Ok(b, body, 8) ? Load32(b, body + 4) : 0;
+    const uint32_t nodes = pdz::guestmem::Ok(b, S, 64) ? Load32(b, S + 12) : 0, first = nodes ? Load32(b, S + 20) : 0;
+    if (pdz::guestmem::Ok(b, nodes, 8) && first)
+    {
+      int32_t i = int16_t(int32_t(first - nodes) >> 3);
+      for (int k = 0; i != -1 && k < 24; ++k)
+      {
+        const uint32_t node = nodes + uint32_t(i) * 8;
+        if (!pdz::guestmem::Ok(b, node, 8))
+        {
+          break;
+        }
+        const uint32_t sl = Load32(b, node + 4);
+        i = int16_t((uint32_t(b[node + 2]) << 8) | b[node + 3]);
+        if (!pdz::guestmem::Ok(b, sl, 340))
+        {
+          continue;
+        }
+        const uint32_t clip = Load32(b, sl + 16);
+        slots += fmt::format(" [id {} on {} t {:.3f} w {:.2f}/{:.2f} len {:.2f}]", b[sl], b[sl + 12], LoadF(b, sl + 16 + 148), LoadF(b, sl + 292), LoadF(b, sl + 296),
+                             pdz::guestmem::Ok(b, clip, 68) ? LoadF(b, clip + 28) : 0.0f);
+      }
+    }
+    // the bones that were highest while she stood and while she sat in cover (70 to 72: her head), and the first one, as they are held
+    float by[4] = {};
+    if (const uint32_t bm = pdz::guestmem::Ok(b, body, 72) ? Load32(b, body + 60 + 4 * slot) : 0; bn[0] > 72 && pdz::guestmem::Ok(b, bm, 64 * 73))
+    {
+      const uint32_t which[4] = {0, 70, 71, 72};
+      for (uint32_t k = 0; k < 4; ++k)
+      {
+        by[k] = LoadF(b, bm + 64 * which[k] + 52);
+      }
+    }
+    REXLOG_INFO("pdz_cover: BODY roll {} f {} t {:.0f} ms {} (timer {:.3f}) | cover state {} pose {} | capsule {:.1f} (blend left {:.2f}, dir {:+.0f}) | Jo y {:.1f} | "
+                "camera {:.1f} = {:+.1f} | body bones {} top {:.1f} (bone {}) low {:.1f} / other buffer top {:.1f} (bone {}) | head bones {} {:.1f}..{:.1f} / other "
+                "buffer {:.1f}..{:.1f} | bones 0/70/71/72 y {:.1f} {:.1f} {:.1f} {:.1f} | slots:{}",
+                g.roll, Load32(b, kFrameCounter), std::chrono::duration<double, std::milli>(now - g.start).count(), rolling ? "ROLLING" : "after", timer,
+                Load32(b, ch + kCoverState), pose, LoadF(b, ch + kHeight), LoadF(b, ch + kHeight + 4), LoadF(b, ch + kHeightDir), jy, cy, cy - jy, bn[0], bhi[0], bt[0],
+                blo[0], bhi[1], bt[1], hn[0], hlo[0], hhi[0], hlo[1], hhi[1], by[0], by[1], by[2], by[3], slots);
+  }
+} // namespace
+
+// (Sun 20 Dec night, A3; the owner 22:38: "Still looks like jo stands up before going into low cover when rolling in") Rare stands Jo up at the end
+// of every roll unless +3892 says she started it crouched; our low entry (pdz_cover_roll_low_crouched_Sun20Dec) came after that stand-up, so
+// she went up and down again. Now, once a roll that is meant to end in cover (A held / pressed with the roll into cover or the chain on) has
+// LOW cover ahead in reach (Rare's scan along the roll), +3892 is set for the rest of the roll, as the roll out of a crouched pose does:
+// the roll ends in Rare's crouch state and the entry starts from it. Tall cover, and rolls without cover ahead, keep Rare's stand-up.
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_low_keep_crouch_Sun20Dec, true, "Gameplay",
+                    "A roll into LOW cover ends crouched (Rare's crouch is kept through the roll's end), so Jo goes straight from the roll into the "
+                    "crouched cover pose without standing up first. false = she stands up at the end of the roll, then crouches for the cover")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// (Tue 22 Dec, T4 gold, D; the owner 18:49, third report) A roll cut short for cover in reach has its clip put at its END so that Rare's roll
+// tick ends the roll. The end of the standing dive is Jo STANDING: her body is drawn at that pose and blends down from it into the low
+// cover pose, whatever her capsule says. With this the clip goes back to where it was once Rare's tick has ended the roll (only for LOW
+// cover), so what follows blends out of the tumble she was in.
+// (Thu 24 Dec, the tester 12:20) 0 by default in this build: Jo was moved to another room on leaving a cover she had rolled into (12:13, clean5),
+// and the tester's order is that standing up for a moment is acceptable, being moved is not. By the code this switch writes the roll clip's time
+// and nothing else; the move came from the stored leave place (pdz_cover_entry_place_Thu24Dec below). It stays 0 until he has played it.
+REXCVAR_DEFINE_INT32(pdz_cover_roll_low_pose_Tue22Dec, 0, "Gameplay",
+                     "A roll cut short into LOW cover: 1 = the roll's animation goes back to the point where it was cut once Rare has ended the "
+                     "roll, so Jo's body goes from the tumble into the crouched cover pose and never shows the dive's standing end. 0 = the "
+                     "animation is left at its end (she is drawn standing for a moment)")
+    .range(0, 3)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// (Tue 22 Dec, T4 gold, D; the owner's ROLL 12 at the Outpost, 18:49:19) After a lean over LOW cover Rare leaves Jo's height at standing while
+// she sits behind the wall again (drawn crouched, cover pose 20). A roll out of that cover then starts from standing height and comes
+// down over Rare's half second, through the first half of the dive. 1 = her height is Rare's crouch height from the roll's first frame,
+// as she is drawn.
+REXCVAR_DEFINE_INT32(pdz_cover_roll_out_low_height_Tue22Dec, 0, "Gameplay",
+                     "A roll out of LOW cover while Rare still holds Jo's height at standing (after a lean): 1 = her height is the crouch "
+                     "height from the roll's first frame, as she is drawn behind the wall. 0 = it comes down at Rare's speed during the roll")
+    .range(0, 1)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REX_HOOK_RAW(sub_82506198)
 {
   const uint32_t ch = ctx.r3.u32;
+  uint32_t low_cut_slot = 0; // (Tue 22 Dec, D) the roll clip's slot when this tick cuts the roll for LOW cover
+  float low_cut_was = 0.0f;
+  if (REXCVAR_GET(pdz_cover_roll_low_keep_crouch_Sun20Dec) && g_track.rolling && g_track.player == ch && SoloPlayerOne(base, ch) &&
+      LoadF(base, ch + kRollTimer) > 0.0f && base[ch + kRollWasCrouched] == 0 && g_prescan.have && g_prescan.o.type != 0 &&
+      (g_prescan.o.type & 0x18u) == 0 && Load32(base, kFrameCounter) - g_prescan.frame < 30 &&
+      ((g_track.from_cover && ChainOn() && (g_track.a_pressed || g_track.a_held)) ||
+       (!g_track.from_cover && RollInOn() && (g_track.a_held || g_track.a_pressed))))
+  {
+    base[ch + kRollWasCrouched] = 1;
+    REXLOG_INFO("pdz_cover: ROLL {} heads into LOW cover (type {:#x}, {:.0f} cm): Rare's crouch kept through the roll's end (+3892 set), {:.2f} s "
+                "of the roll left; {}",
+                g_track.count, g_prescan.o.type, g_prescan.o.dist, LoadF(base, ch + kRollTimer), HeightText(base, ch));
+  }
   const double roll_dt = ctx.f1.f64; // the roll tick's dt
   // (Part 4, Stage 3) the roll out of a crouched pose starts in this tick: Rare's crouched dive (its height test made
   // to pass, 8250677C / 825067C4), Rare's own crouch at Rare's speed (sub_82507158 -> sub_825AF1E0, 0.5 s), and no
@@ -1670,7 +2657,44 @@ REX_HOOK_RAW(sub_82506198)
     g_force_crouch_dive = true;
     g_force_player = ch;
   }
+  // (Sat 19 Dec, part 2) cover within reach: the clip at its end, so this tick is the roll's last (Rare's own end of it)
+  if (g_cut.want)
+  {
+    float was = 0.0f;
+    if (g_cut.player == ch && SoloPlayerOne(base, ch) && LoadF(base, ch + kRollTimer) > 0.0f && g_track.rolling && g_track.count == g_cut.roll)
+    {
+      const float left = LoadF(base, ch + kRollTimer);
+      g_cut.done = EndRollClip(ctx, base, ch, was);
+      if (g_cut.done && g_cut.type != 0 && (g_cut.type & 0x18u) == 0)
+      {
+        low_cut_slot = RollClipSlot(ctx, base, ch);
+        low_cut_was = was;
+      }
+      REXLOG_INFO("pdz_cover: ROLL CUT: cover (type {:#x}) {:.0f} cm from Jo, {:.0f} cm into the roll, {:.2f} s of it left (the clip at {:.0f} %): {}", g_cut.type,
+                  g_cut.dist, g_cut.moved, left, was * 100.0f, g_cut.done ? "the roll ends here" : "NOT ended (no roll clip found): cover at its end instead");
+      g_cut.want = false;
+    }
+    else if (ch == g_cut.player)
+    {
+      g_cut = RollCut{};
+    }
+  }
   __imp__sub_82506198(ctx, base);
+  if (low_cut_slot)
+  {
+    const int32_t mode = REXCVAR_GET(pdz_cover_roll_low_pose_Tue22Dec);
+    const uint32_t now_slot = RollClipSlot(ctx, base, ch);
+    const float timer = LoadF(base, ch + kRollTimer), at = now_slot == low_cut_slot ? LoadF(base, now_slot + 164) : -1.0f;
+    const bool back = mode >= 1 && timer <= 0.0f && now_slot == low_cut_slot;
+    if (back)
+    {
+      StoreF(base, low_cut_slot + 164, low_cut_was);
+    }
+    REXLOG_INFO("pdz_cover: ROLL CUT into LOW cover: after Rare's tick the roll timer is {:.2f}, the clip's slot is {} (clip at {:.0f} %): {}", timer,
+                now_slot == low_cut_slot ? "still there" : now_slot ? "ANOTHER slot" : "gone", at * 100.0f,
+                back ? fmt::format("the clip put back at {:.0f} % (pdz_cover_roll_low_pose_Tue22Dec)", low_cut_was * 100.0f)
+                     : mode >= 1 ? "NOT put back" : "left at its end (the switch is 0)");
+  }
   if (force)
   {
     g_force_crouch_dive = false;
@@ -1678,6 +2702,17 @@ REX_HOOK_RAW(sub_82506198)
     {
       const bool was = base[ch + kRollWasCrouched] != 0;
       base[ch + kRollWasCrouched] = 1;
+      float out_stand = 0.0f, out_crouch = 0.0f; // (Tue 22 Dec, D: pdz_cover_roll_out_low_height_Tue22Dec)
+      if (const float hnow = LoadF(base, ch + kHeight); Heights(base, out_stand, out_crouch) && out_crouch > 0.0f && hnow > out_crouch + 0.5f)
+      {
+        const bool set = REXCVAR_GET(pdz_cover_roll_out_low_height_Tue22Dec) >= 1;
+        if (set)
+        {
+          StoreF(base, ch + kHeight, out_crouch);
+        }
+        REXLOG_INFO("pdz_cover: ROLL-OUT from a crouched pose with her height at {:.1f} (crouch {:.1f}, stand {:.1f}): {}", hnow, out_crouch, out_stand,
+                    set ? "set to the crouch height at once (pdz_cover_roll_out_low_height_Tue22Dec)" : "left to come down at Rare's speed (the switch is 0)");
+      }
       REXLOG_INFO("pdz_cover: ROLL-OUT from a crouched pose ({}): Rare's crouched dive, Rare's crouch at its own speed, "
                   "no stand-up at the end{} (at the start: {}; now: {})",
                   g_pose, was ? "" : " (+3892 set)", before, HeightText(base, ch));
@@ -1687,6 +2722,7 @@ REX_HOOK_RAW(sub_82506198)
   {
     const float tnow = LoadF(base, ch + kRollTimer);
     TrackRoll(base, ch, tnow);
+    RollBodyLog(ctx, base, ch, tnow); // (Tue 22 Dec, D; log only)
     if (REXCVAR_GET(pdz_cover_roll_camera_log_Wed02Dec) && g_track.rolling && (g_track.from_cover || RollInOn()))
     {
       LogRollCamera(ctx, base, ch, g_track.count, g_track.from_cover, tnow);
@@ -1756,4 +2792,168 @@ REX_HOOK_RAW(sub_82506198)
               "({}), at ({:.0f} {:.0f} {:.0f}); {}",
               Load32(base, kFrameCounter) - g_roll.frame, g_roll.seen_rolling ? "" : " (NO ROLL SEEN)", moved,
               d0, d1, d1 >= d0 - 5.0f ? "away or along" : "TOWARDS THE WALL", p[0], p[1], p[2], g_roll.why);
+}
+
+// ======================================================================================================================
+// (Sat 19 Dec, round 6) After Rare's camera manager made player 1's view: the camera on leaving cover.
+// ======================================================================================================================
+// The owner: "the camera pops back to where Jo was when she ENTERED cover rather than where she EXITS from, especially if you're rolling
+// between covers". Measured: in cover only her pose stands at the wall (anchored at +7408); Rare keeps the place where she stood when
+// the stay began at +7432 (one store, sub_824FD738) and uses it on leaving (A) as the end of her step out (clip 83, 82500390) and as
+// the place the first-person camera waits at (sub_82505310 -> mode 0 +144). Rare's own covers start within a step of the wall; a roll
+// into cover starts up to 1.3 m away. Here it follows the cover she is at; the roll-out (at once) already leaves from there.
+REXCVAR_DEFINE_BOOL(pdz_cover_exit_cam_current_Sat19Dec, true, "Gameplay",
+                    "Leaving cover: Jo and the first-person camera leave from where she IS (the cover she stands at), not from where she "
+                    "stood when she entered it. false = Rare's stored entry place")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// (Thu 24 Dec; the tester 12:13, clean5: "Left cover and it sent me back to a different room") Rare's leave with A (825003B0, 824FEB24) plays
+// Jo's step out so that it ENDS at the place stored at +7432. That place has ONE writer: Rare's own cover detection (82502078), each time one
+// of its scans ends while she is out of cover (the line above said sub_824FD738: that one only reads it). A roll into cover enters by OUR scan
+// and Rare's press, so the place is whatever Rare's detection last wrote; in the tester's run it had been silent for 18 s and the place was 9 m
+// away in the room before. The correction below then refused it as "wild" (over 6 m) four times in a row, and A carried her there.
+// Now: (a) at every cover entry a stored place that is not where Jo stands is made her place, which is what Rare's detection writes when
+// it runs; (b) a stored place the correction below would refuse is set to the cover itself when the cover is where Jo is.
+REXCVAR_DEFINE_BOOL(pdz_cover_entry_place_Thu24Dec, true, "Gameplay",
+                    "Leaving cover with A: the place Jo steps out to is always one made at THIS cover entry. Rare's own code stores it only "
+                    "when its cover search has just run; after a roll into cover it could be a place from long before (another room), "
+                    "and leaving carried her there. false = the stored place is used as it is")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// Before Rare's cover entry (sub_824FD738's hook, cover_log_tu3.cpp).
+void PdzCoverEntryPlace_Thu24Dec(PPCContext &ctx, uint8_t *base, uint32_t player)
+{
+  constexpr uint32_t kEntryPlace = 0x1D08;
+  if (!REXCVAR_GET(pdz_cover_entry_place_Thu24Dec) || !SoloPlayerOne(base, player))
+  {
+    return;
+  }
+  uint32_t posp = 0;
+  {
+    rex::CallFrame f(ctx);
+    f.ctx.r3.u64 = player;
+    sub_82151210(f.ctx, base); // (as Rare's detection asks for her place)
+    posp = f.ctx.r3.u32;
+  }
+  if (!Ptr(posp))
+  {
+    return;
+  }
+  const float jo[3] = {LoadF(base, posp), LoadF(base, posp + 4), LoadF(base, posp + 8)};
+  const float was[3] = {LoadF(base, player + kEntryPlace), LoadF(base, player + kEntryPlace + 4), LoadF(base, player + kEntryPlace + 8)};
+  const float dx = was[0] - jo[0], dy = was[1] - jo[1], dz = was[2] - jo[2], d = std::sqrt(dx * dx + dz * dz);
+  if (!std::isfinite(jo[0]) || !std::isfinite(jo[1]) || !std::isfinite(jo[2]))
+  {
+    return;
+  }
+  if (std::isfinite(d) && std::isfinite(dy) && d <= 40.0f && std::fabs(dy) <= 40.0f)
+  {
+    return; // Rare's detection has just stored it: nothing to do
+  }
+  for (uint32_t i = 0; i < 3; ++i)
+  {
+    Store32(base, player + kEntryPlace + 4 * i, Load32(base, posp + 4 * i));
+  }
+  REXLOG_INFO("pdz_cover: ENTRY PLACE: the stored leave place ({:.0f} {:.0f} {:.0f}) was {:.0f} cm away from Jo ({:.0f} cm in height) at this "
+              "cover entry: an old one (Rare's cover search had not run just before): set to where she stands ({:.0f} {:.0f} {:.0f}) "
+              "(pdz_cover_entry_place_Thu24Dec)",
+              was[0], was[1], was[2], d, std::fabs(dy), jo[0], jo[1], jo[2]);
+}
+REXCVAR_DEFINE_BOOL(pdz_cover_exit_cam_log_Sat19Dec, false, "Debug",
+                    "Log only: one line a frame for 75 frames from the moment Jo starts to leave cover: the camera against her, the camera "
+                    "modes' own places, what moved")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace
+{
+  struct ExitCam
+  {
+    uint32_t left = 0, last_state = 0, n = 0;
+    float cam[3] = {}, jo[3] = {};
+  };
+  ExitCam g_exit_cam;
+}
+void PdzCoverExitCamera_Sat19Dec(PPCContext &ctx, uint8_t *base, uint32_t mgr, double step)
+{
+  const uint32_t player = g_exit.player;
+  if (!Ptr(player) || !SoloPlayerOne(base, player) || mgr != Load32(base, 0x82D69048))
+  {
+    return;
+  }
+  ExitCam &e = g_exit_cam;
+  const uint32_t state = Load32(base, player + kCoverState);
+  constexpr uint32_t kEntryPlace = 0x1D08; // +7432 vec3: Jo's place when the stay began
+  if (state >= 2 && state <= 4 && REXCVAR_GET(pdz_cover_exit_cam_current_Sat19Dec))
+  {
+    const float a[3] = {LoadF(base, player + kCoverAnchor), LoadF(base, player + kCoverAnchor + 4), LoadF(base, player + kCoverAnchor + 8)};
+    const float was[3] = {LoadF(base, player + kEntryPlace), LoadF(base, player + kEntryPlace + 4), LoadF(base, player + kEntryPlace + 8)};
+    const float dx = was[0] - a[0], dy = was[1] - a[1], dz = was[2] - a[2], d = std::sqrt(dx * dx + dz * dz);
+    if (d > 0.5f && d < 600.0f && std::fabs(dy) < 100.0f) // (a wild value of either is left alone)
+    {
+      Store32(base, player + kEntryPlace, Load32(base, player + kCoverAnchor));
+      Store32(base, player + kEntryPlace + 8, Load32(base, player + kCoverAnchor + 8));
+      REXLOG_INFO("pdz_cover: STAY: Jo entered from ({:.0f} {:.0f} {:.0f}), {:.0f} cm from this cover ({:.0f} {:.0f} {:.0f}): she and the "
+                  "first-person camera will leave from the cover itself", was[0], was[1], was[2], d, a[0], a[1], a[2]);
+    }
+    else if (!(d <= 0.5f && std::fabs(dy) < 100.0f) && REXCVAR_GET(pdz_cover_entry_place_Thu24Dec))
+    {
+      // (Thu 24 Dec) the stored place is far from this cover (or not a number). If the cover is where Jo is, the stored place is the
+      // old one: it becomes the cover itself, all three numbers. If the cover is not where she is either, nothing is written.
+      const float jx = LoadF(base, player + kPosition) - a[0], jy = LoadF(base, player + kPosition + 4) - a[1], jz = LoadF(base, player + kPosition + 8) - a[2];
+      const float jd = std::sqrt(jx * jx + jz * jz);
+      static uint32_t refused = 0;
+      if (std::isfinite(jd) && std::isfinite(jy) && jd < 250.0f && std::fabs(jy) < 150.0f)
+      {
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+          Store32(base, player + kEntryPlace + 4 * i, Load32(base, player + kCoverAnchor + 4 * i));
+        }
+        REXLOG_INFO("pdz_cover: STAY: the stored leave place ({:.0f} {:.0f} {:.0f}) is {:.0f} cm from this cover ({:.0f} {:.0f} {:.0f}), {:.0f} cm "
+                    "in height: an old one. Jo is {:.0f} cm from the cover: the leave place is now the cover itself "
+                    "(pdz_cover_entry_place_Thu24Dec)", was[0], was[1], was[2], d, a[0], a[1], a[2], std::fabs(dy), jd);
+      }
+      else if (++refused <= 20)
+      {
+        REXLOG_INFO("pdz_cover: STAY: the stored leave place ({:.0f} {:.0f} {:.0f}) is {:.0f} cm from this cover ({:.0f} {:.0f} {:.0f}) and Jo "
+                    "herself is {:.0f} cm from it ({:.0f} in height): nothing written (logged 20 times)", was[0], was[1], was[2], d, a[0], a[1],
+                    a[2], jd, std::fabs(jy));
+      }
+    }
+  }
+  if (REXCVAR_GET(pdz_cover_exit_cam_log_Sat19Dec) && state != e.last_state)
+  {
+    e.left = state == 5 || state == 0 ? 75 : 4;
+  }
+  if (REXCVAR_GET(pdz_cover_exit_cam_log_Sat19Dec) && !e.left && state != 0 && Load32(base, kFrameCounter) % 40 == 0)
+  {
+    e.left = 1;
+  }
+  float cam[3], jo[3];
+  for (int i = 0; i < 3; ++i)
+  {
+    cam[i] = LoadF(base, mgr + 948 + 4 * i);
+    jo[i] = LoadF(base, player + kPosition + 4 * i);
+  }
+  if (e.left)
+  {
+    --e.left;
+    std::string modes;
+    const uint32_t top = Load32(base, mgr + 1092);
+    for (uint32_t a = mgr + 20; a < top && a < mgr + 60; a += 4)
+    {
+      const uint32_t m = Load32(base, a);
+      modes += fmt::format(" [{:08X} {:.0f} {:.0f} {:.0f} | look {:.0f} {:.0f} {:.0f}]", Ptr(m) ? Load32(base, m) : 0, LoadF(base, m + 4) - jo[0], LoadF(base, m + 8) - jo[1],
+                           LoadF(base, m + 12) - jo[2], LoadF(base, m + 16) - LoadF(base, m + 4), LoadF(base, m + 20) - LoadF(base, m + 8), LoadF(base, m + 24) - LoadF(base, m + 12));
+    }
+    const uint32_t m0 = Mode0(ctx, base, player);
+    const auto moved = [](const float *a, const float *c) { return std::sqrt((a[0] - c[0]) * (a[0] - c[0]) + (a[1] - c[1]) * (a[1] - c[1]) + (a[2] - c[2]) * (a[2] - c[2])); };
+    REXLOG_INFO("pdz_cover: EXIT CAM f{} state {} roll {:.2f} step {:.4f}: camera - Jo ({:.0f} {:.0f} {:.0f}), moved {:.1f}, Jo moved {:.1f}; Jo ({:.0f} {:.0f} {:.0f}); view yaw {:.1f} pitch {:.1f}; "
+                "mode 0 offset ({:.0f} {:.0f} {:.0f}) vector ({:.0f} {:.0f} {:.0f}); anchor ({:.0f} {:.0f} {:.0f}) entry place ({:.0f} {:.0f} {:.0f}); modes:{}",
+                75 - e.left, state, LoadF(base, player + kRollTimer), step, cam[0] - jo[0], cam[1] - jo[1], cam[2] - jo[2], moved(cam, e.cam), moved(jo, e.jo), jo[0], jo[1], jo[2],
+                LoadF(base, player + kViewYaw), LoadF(base, player + kViewYaw + 4), Ptr(m0) ? LoadF(base, m0 + 160) : 0.0f, Ptr(m0) ? LoadF(base, m0 + 164) : 0.0f,
+                Ptr(m0) ? LoadF(base, m0 + 168) : 0.0f, Ptr(m0) ? LoadF(base, m0 + 172) : 0.0f, Ptr(m0) ? LoadF(base, m0 + 176) : 0.0f, Ptr(m0) ? LoadF(base, m0 + 180) : 0.0f, LoadF(base, player + kCoverAnchor), LoadF(base, player + kCoverAnchor + 4), LoadF(base, player + kCoverAnchor + 8), LoadF(base, player + 7524), LoadF(base, player + 7528), LoadF(base, player + 7532), modes);
+  }
+  e.last_state = state;
+  for (int i = 0; i < 3; ++i)
+  {
+    e.cam[i] = cam[i];
+    e.jo[i] = jo[i];
+  }
 }

@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <thread>
 
@@ -20,7 +21,9 @@
 #include <rex/ppc/func.h>
 #include <rex/ppc/stack.h>
 
+#include "ally_talk_Sun29Nov.h"
 #include "guest_readable_Sat21Nov.h"
+#include "mouse_look.h"
 
 REXCVAR_DEFINE_DOUBLE(pdz_squad_cross_scale_Mon30Nov, 0.6, "Gameplay",
                       "Squad command cross: its size, as a share of Rare's own CommsRing (1 = Rare's size)")
@@ -833,6 +836,262 @@ REX_HOOK_RAW(sub_823B2E38)
   __imp__sub_823B2E38(ctx, base);
 }
 
+// ---- Sun 20 Dec: two small HUD things of their own ----
+// 1. pdz_hud_briefing_icon_Sun20Dec (the owner, 19 Dec 22:26): the d-PAL picture that flashes above the right ammo bar until the notes are
+//    read is the HUD scene's element 'imageObjectiveMessages' (64 x 78 at 998,485). Off = its Scale is set next to nothing once; Rare's
+//    own update and its flashing go on (they never write the scale), so nothing else in the HUD changes.
+// 2. pdz_cover_roll_tip_Sun20Dec: one more tip after Rare's own cover tip on Datacore, in Rare's tip box (822F6DA0), about rolling into
+//    and out of cover. Rare's tip is known by its picture (the {text id, picture} pairs at 82D2903C: cover toggle / hold, leave cover).
+REXCVAR_DEFINE_BOOL(pdz_hud_briefing_icon_Sun20Dec, true, "Gameplay",
+                    "The d-PAL picture that flashes above the right ammo counter until you have read the briefing notes. true = as Rare's. "
+                    "false = not shown; the rest of the HUD is unchanged")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_roll_tip_Sun20Dec, true, "Gameplay",
+                    "Datacore: after Rare's own cover tip, one more tip in the same box about rolling into and out of cover, with the buttons "
+                    "as you have them. Only while the cover rolls are on. false = Rare's tips only")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_INT32(pdz_test_tip_Sun20Dec, 0, "Testing",
+                     "TESTING TOOL (Sun 20 Dec): 1 = log the words of Rare's tips (ids 4003E..40054); 2 = as if Rare's cover tip (Toggle) were "
+                     "shown now; 3 = the same for Hold. Goes back to 0 by itself")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DECLARE(bool, pdz_cover_roll_out_Tue01Dec);
+REXCVAR_DECLARE(bool, pdz_cover_roll_into_cover_Wed02Dec);
+REXCVAR_DECLARE(bool, pdz_cover_roll_any_Sat19Dec);
+REX_EXTERN(__imp__sub_822F6DA0); // Rare's tip box (character, &{u32 text id, wchar* picture scene})
+REX_EXTERN(sub_8264FF00);        // text by id (r3 id, r4 string object)
+REX_EXTERN(sub_8262E740);        // string object: made empty
+REX_EXTERN(sub_8262ED18);        // string object's text: let go
+
+namespace
+{
+  constexpr uint32_t kTipCoverToggle = 0x820A0A04, kTipCoverHold = 0x820A09CC, kTipLeaveToggle = 0x820A0988, kTipLeaveHold = 0x820A0948,
+                     kTipDodge = 0x820A0A40;
+  struct Tip
+  {
+    bool pending = false, toggle = false;
+    uint32_t player = 0;
+    float shown = 0.0f, clear = -1.0f; // Rare's clock: his tip came up; no text of his since
+    int step = 0;                      // (Sun 20 Dec, B7) 0 = the first tip is next, 1 = the second
+  };
+  Tip g_tip; // (the game's own logic thread only)
+
+  struct Icon
+  {
+    uint32_t hud = 0, scene = 0, element = 0, calls = 0;
+    float sx = 1.0f, sy = 1.0f;
+    bool hidden = false, looked = false;
+  };
+  Icon g_icon[4];
+
+  std::string TextOfId(PPCContext &ctx, uint8_t *base, uint32_t id)
+  {
+    rex::CallFrame frame(ctx);
+    const uint32_t s = rex::ppc::stack_push(frame.ctx, base, std::string(64, '\0').data(), 64);
+    frame.ctx.r3.u64 = s;
+    sub_8262E740(frame.ctx, base);
+    frame.ctx.r3.u64 = id;
+    frame.ctx.r4.u64 = s;
+    sub_8264FF00(frame.ctx, base);
+    std::string out;
+    const uint32_t t = L32(base, s);
+    for (uint32_t i = 0; Ok(base, t + i * 2, 2) && i < 300; ++i)
+    {
+      const uint16_t c = uint16_t(base[t + i * 2] << 8 | base[t + i * 2 + 1]);
+      if (!c)
+      {
+        break;
+      }
+      out += c >= 32 && c < 127 ? std::string(1, char(c)) : fmt::format("<{:04X}>", c);
+    }
+    if (t && L32(base, s + 8) != 0xFFFFFFFFu) // (as Rare lets it go at the end of 822F6DA0)
+    {
+      frame.ctx.r3.u64 = t;
+      sub_8262ED18(frame.ctx, base);
+    }
+    return out;
+  }
+
+  void IconTick(PPCContext &ctx, uint8_t *base, uint32_t hud)
+  {
+    const bool hide = !REXCVAR_GET(pdz_hud_briefing_icon_Sun20Dec);
+    const uint32_t scene = L32(base, hud);
+    Icon *ic = nullptr;
+    for (Icon &i : g_icon)
+    {
+      ic = i.hud == hud ? &i : ic;
+    }
+    for (Icon &i : g_icon)
+    {
+      ic = !ic && !i.hud ? &i : ic;
+    }
+    if (!ic || (!hide && !ic->hidden))
+    {
+      return;
+    }
+    if (ic->hud != hud || ic->scene != scene)
+    {
+      *ic = Icon{};
+      ic->hud = hud, ic->scene = scene;
+    }
+    if (!scene)
+    {
+      return;
+    }
+    const bool check = ic->hidden && ++ic->calls % 120 == 0; // (a new HUD scene can get the old one's handle)
+    if (ic->hidden == hide && !check)
+    {
+      return;
+    }
+    Xui x(ctx, base);
+    if (check && ic->hidden && hide)
+    {
+      float sx = 0, sy = 0;
+      if (x.Text(ic->element, "Id") == "imageObjectiveMessages" && x.GetVec(ic->element, "Scale", sx, sy) && sx < 0.01f)
+      {
+        return;
+      }
+      ic->hidden = ic->looked = false;
+    }
+    if (!ic->looked)
+    {
+      ic->looked = true;
+      ic->element = x.Find(scene, "imageObjectiveMessages");
+      if (ic->element && (!x.GetVec(ic->element, "Scale", ic->sx, ic->sy) || ic->sx < 0.01f))
+      {
+        ic->sx = ic->sy = 1.0f;
+      }
+      REXLOG_INFO("pdz_hud_icon: the briefing picture {} in HUD {:08X} (scale {:.2f} {:.2f})", ic->element ? "found" : "NOT found", hud, ic->sx, ic->sy);
+    }
+    if (!ic->element)
+    {
+      return;
+    }
+    x.SetVec(ic->element, "Scale", hide ? 0.001f : ic->sx, hide ? 0.001f : ic->sy);
+    ic->hidden = hide;
+    float sx = -1, sy = -1;
+    x.GetVec(ic->element, "Scale", sx, sy);
+    REXLOG_INFO("pdz_hud_icon: the briefing picture is {} (scale now {:.3f} {:.3f})", hide ? "off" : "as Rare's", sx, sy);
+  }
+
+  std::string TipButton(const char *bind, const char *pad, bool keys)
+  {
+    std::string v = keys ? rex::cvar::GetFlagByName(bind) : std::string();
+    if (v.empty())
+    {
+      return pad;
+    }
+    std::string out;
+    for (const char c : v)
+    {
+      out += c == ',' ? std::string(" or ") : std::string(1, c);
+    }
+    return out;
+  }
+
+  void TipTick(PPCContext &ctx, uint8_t *base, uint32_t hud)
+  {
+    const int test = REXCVAR_GET(pdz_test_tip_Sun20Dec);
+    const uint32_t game = L32(base, 0x82D6BFD8);
+    if (test)
+    {
+      REXCVAR_SET(pdz_test_tip_Sun20Dec, 0);
+      const uint32_t jo = L32(base, 0x82E3C3E4);
+      if (test == 1)
+      {
+        for (uint32_t id = 0x4003E; id <= 0x40054; ++id)
+        {
+          REXLOG_INFO("pdz_cover_tip: Rare's text {:05X}: '{}'", id, TextOfId(ctx, base, id));
+        }
+      }
+      else if (Ok(base, jo, 0x1D70))
+      {
+        g_tip = Tip{true, test == 2, jo, LF(base, kGame + 0x6C), -1.0f};
+        REXLOG_INFO("pdz_cover_tip: test: as if Rare's cover tip ({}) came up now, level {}", test == 2 ? "Toggle" : "Hold", Ok(base, game, 26) ? base[game + 25] : 255);
+      }
+    }
+    if (!g_tip.pending)
+    {
+      return;
+    }
+    const float now = LF(base, kGame + 0x6C);
+    if (!Ok(base, g_tip.player, kParticipantOf + 4) || now < g_tip.shown || now - g_tip.shown > 120.0f)
+    {
+      g_tip = Tip{}; // another level, or Rare's texts never left the screen
+      return;
+    }
+    if (HudOf(base, g_tip.player) != hud)
+    {
+      return;
+    }
+    if (pdz::squadcross::RareTextUp(base, g_tip.player))
+    {
+      g_tip.clear = -1.0f;
+      return;
+    }
+    if (g_tip.clear < 0.0f)
+    {
+      g_tip.clear = now;
+    }
+    if (now - g_tip.clear < 0.5f)
+    {
+      return;
+    }
+    const uint32_t player = g_tip.player;
+    const bool out = g_tip.toggle && REXCVAR_GET(pdz_cover_roll_out_Tue01Dec), in = REXCVAR_GET(pdz_cover_roll_into_cover_Wed02Dec);
+    // (Sun 20 Dec, B7) two tips, one after the other: out of cover, then into it
+    const bool first = out && g_tip.step == 0;
+    const Tip was = g_tip;
+    g_tip = Tip{};
+    if (!REXCVAR_GET(pdz_cover_roll_tip_Sun20Dec) || (!out && !in))
+    {
+      return;
+    }
+    if (first && in)
+    {
+      g_tip = Tip{true, was.toggle, player, now, -1.0f, 1};
+    }
+    const bool keys = pdz::mouse::MouseIsLastDevice();
+    const std::string dodge = TipButton("keybind_left_shoulder", "Left Bumper", keys), a = TipButton("keybind_a", "A", keys);
+    const std::string stick = keys ? std::string("movement keys") : std::string("Left Stick");
+    // (the owner's wording in Rare's own terms: his tips say "Press Left Bumper to dodge", "Left Stick", "Press and hold A")
+    const std::string text = first ? fmt::format("Dodge out of cover by pressing {}. Use the {} to select your direction.", dodge, stick)
+                                   : fmt::format("Hold {} while dodging to enter nearby cover.", a);
+    const uint32_t id = 0x5A5A8000u | (uint32_t(std::hash<std::string>{}(text)) & 0x7FFFu);
+    if (!pdz::allytalk::SetLabel(id, text.c_str()))
+    {
+      return;
+    }
+    rex::CallFrame frame(ctx);
+    const uint32_t at = rex::ppc::stack_push(frame.ctx, base, std::string(8, '\0').data(), 8);
+    S32(base, at, id);
+    S32(base, at + 4, first ? kTipDodge : kTipCoverHold); // Rare's pictures: the dodge, and A held down for cover
+    frame.ctx.r3.u64 = player;
+    frame.ctx.r4.u64 = at;
+    __imp__sub_822F6DA0(frame.ctx, base);
+    REXLOG_INFO("pdz_cover_tip: shown after Rare's: '{}' ({})", text, keys ? "keyboard" : "controller");
+  }
+} // namespace
+
+REX_HOOK_RAW(sub_822F6DA0)
+{
+  const uint32_t player = ctx.r3.u32, at = ctx.r4.u32;
+  const uint32_t id = Ok(base, at, 8) ? L32(base, at) : 0, scene = id ? L32(base, at + 4) : 0;
+  __imp__sub_822F6DA0(ctx, base);
+  const bool toggle = scene == kTipCoverToggle || scene == kTipLeaveToggle, hold = scene == kTipCoverHold || scene == kTipLeaveHold;
+  const uint32_t game = L32(base, 0x82D6BFD8);
+  const int level = Ok(base, game, 26) ? base[game + 25] : 255;
+  REXLOG_INFO("pdz_cover_tip: Rare's tip {:05X} (picture {:08X}){}, level {}", id, scene,
+              toggle ? ": cover, Toggle" : hold ? ": cover, Hold" : "", level);
+  if ((toggle || hold) && level == 0 && !pdz::squadcross::SplitScreen(base))
+  {
+    g_tip = Tip{true, toggle, player, LF(base, kGame + 0x6C), -1.0f};
+  }
+  else if (g_tip.pending)
+  {
+    g_tip.clear = -1.0f; // (another tip of his: ours waits for it)
+  }
+}
+
 // Rare's HUD message update (hud), every frame per HUD: with pdz_squad_cross_log_Mon30Nov, the HUD's layout logged once
 // per HUD scene, on any level (for placing the cross clear of Rare's HUD).
 REX_EXTERN(__imp__sub_823B2390);
@@ -840,6 +1099,11 @@ REX_HOOK_RAW(sub_823B2390)
 {
   const uint32_t hud = ctx.r3.u32;
   __imp__sub_823B2390(ctx, base);
+  if (Ok(base, hud, 0x1A0))
+  {
+    IconTick(ctx, base, hud);
+    TipTick(ctx, base, hud);
+  }
   static uint32_t s_dumped = 0;
   if (!Log() || !Ok(base, hud, 4))
   {

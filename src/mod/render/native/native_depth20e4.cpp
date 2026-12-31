@@ -506,7 +506,7 @@ namespace pdz::native::depth20e4
 
   uint32_t CurrentMode() { return uint32_t(std::clamp(REXCVAR_GET(pdz_native_depth20e4), 0, 2)); }
 
-  void Constants(const RenderState &rs, bool polygonal, uint32_t resolution_scale, float out[4])
+  void Constants(const RenderState &rs, bool polygonal, float resolution_scale, float out[4])
   {
     reg::PA_SU_SC_MODE_CNTL sc;
     sc.value = rs.su_sc_mode_cntl;
@@ -530,7 +530,7 @@ namespace pdz::native::depth20e4
       front_offset = back_offset = rs.poly_offset_front_offset;
     }
     // xenos::kPolygonOffsetScaleSubpixelUnit (1/16) times the resolution scale: the derivatives are per host pixel.
-    const float scale_factor = (1.0f / 16.0f) * float(resolution_scale ? resolution_scale : 1);
+    const float scale_factor = (1.0f / 16.0f) * (resolution_scale > 0.0f ? resolution_scale : 1.0f);
     out[0] = front_scale * scale_factor;
     out[1] = front_offset;
     out[2] = back_scale * scale_factor;
@@ -796,6 +796,39 @@ namespace pdz::native::depth20e4
       return false;
     }
     return g_compiler.Compile(source, dxil, errors, cache_path);
+  }
+
+  bool CompileStandalone(const std::string &source, std::vector<uint8_t> &dxil, std::string &errors)
+  {
+    dxil.clear();
+    auto create = reinterpret_cast<DxcCreateInstanceProc>(dxc::CreateProc());
+    IDxcCompiler3 *c = nullptr;
+    if (!create || FAILED(create(CLSID_DxcCompiler, __uuidof(IDxcCompiler3), reinterpret_cast<void **>(&c))) || !c)
+    {
+      errors = "no shader compiler (dxcompiler.dll + dxil.dll, see pdz_native_dxc_dir)";
+      return false;
+    }
+    const bool ok = CompileWith(c, source, dxil, errors);
+    c->Release();
+    return ok;
+  }
+
+  std::string CompileIdentity()
+  {
+    // The arguments are CompileWith's, written out by hand: CHANGE BOTH TOGETHER (the number first). The profile is the
+    // source's own first line, so it is part of the text.
+    dxc::CreateProc(); // (loads the compiler if nothing has yet: LoadedFrom is its folder)
+    const std::filesystem::path dir = dxc::LoadedFrom();
+    // (Fri 18 Dec, item A) by what the files HOLD, not by their dates: a copy or an unzip changes a date, and the programs a
+    // release ships would all be compiled again on every player's first start
+    auto stamp = [&dir](const char *name) {
+      std::ifstream f(dir / name, std::ios::binary);
+      const std::vector<char> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      return fmt::format("{}:{:016x}", bytes.size(), bytes.empty() ? 0ull : uint64_t(XXH3_64bits(bytes.data(), bytes.size())));
+    };
+    return fmt::format("args 1: -E main -HV 2021 -all-resources-bound -Wno-ignored-attributes -Qstrip_reflect -Qstrip_debug | "
+                       "dxcompiler {} | dxil {}",
+                       stamp("dxcompiler.dll"), stamp("dxil.dll"));
   }
 
   bool IsSignedDxil(const std::vector<uint8_t> &dxil) { return IsSignedContainer(dxil); }

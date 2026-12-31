@@ -13,7 +13,13 @@ REXCVAR_DECLARE(bool, pdz_manga_look_Tue01Dec);
 namespace pdz::native::manga
 {
   thread_local uint16_t g_mesh_tag = 0;
-  bool TagsOn() { return REXCVAR_GET(pdz_manga_look_Tue01Dec); }
+  thread_local bool g_capture_only = false;
+  thread_local uint16_t g_pt_tags = 0;
+  thread_local uint32_t g_pt_object = 0;
+  thread_local uint32_t g_census_model = 0;
+  bool FxWantsIds(); // native_manga_Tue01Dec.cpp (styles: the 90s preset's rim wants the ids)
+
+  bool TagsOn() { return REXCVAR_GET(pdz_manga_look_Tue01Dec) || FxWantsIds(); }
 
   void MeshCallBegin(PPCContext &ctx, uint8_t * /*base*/)
   {

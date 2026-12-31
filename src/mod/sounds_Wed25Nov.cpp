@@ -145,6 +145,15 @@ REXCVAR_DEFINE_BOOL(pdz_snd_frag_lower, false, "Gameplay",
                     "Restored sound (Thu 26 Nov night, off until the census proves the moment silent): putting the frag "
                     "grenade away (grenade_lower) plays Rare's GUNS_FRAG_GRENADE_LOWER as the animation starts")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_INT32(pdz_test_props_near_Sun20Dec, 0, "Testing",
+                     "TESTING TOOL (Sun 20 Dec): each new value N > 0 lists every world object within N metres of Jo with its model and the "
+                     "animations in its slots; N < 0 = every object in the level whose model name has valve or wheel in it. Objects listed within 6 m "
+                     "are then watched: each new animation in their slots is logged")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_snd_valve_own_turn_Sun20Dec, true, "Gameplay",
+                    "Restored sound: the River and Rooftops wheel valves play Rare's STOCK_VALVE_TURN while their own animation turns them (needs "
+                    "pdz_snd_valve_turn). false = silent, as in the original")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_snd_anim_probe, false, "Testing",
                     "TESTING TOOL (Wed 25 Nov): log every animation slot start of a character or prop (name, object, "
                     "owner) whose name is of interest, and the watched slots' time ten times a second")
@@ -713,6 +722,19 @@ namespace pdz::animsnd
   };
   Scan g_scan;
   std::unordered_map<uint32_t, uint32_t> g_scan_seen; // object -> the setup it had when it was found not a cylinder
+  // (Sun 20 Dec, B8; the owner's log 129 and 20 Dec: the River and Rooftops valves silent) These valves are doors of Rare's class 11 ("Use" opens
+  // them), and their turn (prop_electrical_Waterwheel_Open) is in their slot from the level's load, standing still at 0; a press makes its
+  // time run, so no slot ever starts. Each such valve is found once and its own animation's time watched: the sound plays while it moves.
+  struct Wheel
+  {
+    uint32_t prop = 0, sound = 0;
+    float t = -1.0f;
+    std::chrono::steady_clock::time_point moved{}, retry{};
+    bool turning = false;
+  };
+  std::vector<Wheel> g_wheels;
+  std::string SlotNames(const uint8_t *base, uint32_t owner);
+
   void ScanStep(const uint8_t *base)
   {
     const uint32_t world = R32(base, kGame + 24);
@@ -768,6 +790,18 @@ namespace pdz::animsnd
       if (auto it = g_scan_seen.find(o); it != g_scan_seen.end() && it->second == setup)
         continue;
       const std::string m = ModelOf(base, o);
+      if (Load32(base, o + 12) == 11 && g_wheels.size() < 16 && (Has(m, "water_level_controller") || Has(m, "valve") || Has(m, "waterwheel")))
+      {
+        bool known = false;
+        for (const Wheel &w : g_wheels)
+          known |= w.prop == o;
+        if (!known)
+        {
+          g_wheels.push_back({o});
+          REXLOG_INFO("pdz_snd_valve: wheel valve {:08X} '{}' at ({:.0f} {:.0f} {:.0f}) is watched; its animation:{}", o, m, LoadF(base, o + 48), LoadF(base, o + 52),
+                      LoadF(base, o + 56), SlotNames(base, o));
+        }
+      }
       if (REXCVAR_GET(pdz_snd_anim_probe))
       {
         static std::unordered_map<std::string, int> s_models;
@@ -790,8 +824,124 @@ namespace pdz::animsnd
     }
   }
 
+  // (Sun 20 Dec, B8) the animations in an object's slots now
+  std::string SlotNames(const uint8_t *base, uint32_t owner)
+  {
+    const uint32_t set = R32(base, R32(base, owner + 72) + 4);
+    if (!Rd(base, set, 48))
+    {
+      return {};
+    }
+    const uint32_t arr = Load32(base, set + 12), head = Load32(base, set + 20);
+    int32_t idx = head >= arr ? int32_t((head - arr) >> 3) : -1;
+    std::string names;
+    t_any_alignment = true;
+    for (int n = 0; idx >= 0 && idx < 256 && n < 24; ++n)
+    {
+      const uint32_t node = arr + uint32_t(idx) * 8;
+      if (!Rd(base, node, 8))
+        break;
+      const uint32_t slot = Load32(base, node + 4);
+      idx = int16_t((uint16_t(base[node + 2]) << 8) | base[node + 3]);
+      if (Rd(base, slot, 0x140))
+        names += " [" + EntryName(base, Load32(base, slot + 244)) + "]";
+    }
+    t_any_alignment = false;
+    return names;
+  }
+  void PropsNear(uint8_t *base)
+  {
+    static int s_was = 0;
+    static std::vector<std::pair<uint32_t, std::string>> s_watch;
+    const int want = REXCVAR_GET(pdz_test_props_near_Sun20Dec);
+    if (want != s_was)
+    {
+      s_was = want;
+      s_watch.clear();
+      if (want != 0)
+        ForWorld(base, 16384, [&](uint32_t o) {
+          float at[3];
+          Pos(base, o, at);
+          const float d = JoDist(base, at);
+          const std::string model = ModelOf(base, o);
+          if (want > 0 ? d <= float(want) : want < -1 ? Load32(base, o + 12) == 11 : Has(model, "valve") || Has(model, "wheel") || Has(model, "water_level"))
+          {
+            const std::string slots = SlotNames(base, o);
+            REXLOG_INFO("pdz_test_props: {:08X} class {} model '{}' at ({:.0f} {:.0f} {:.0f}), {:.1f} m; animations:{}", o, Load32(base, o + 12), model, at[0], at[1],
+                        at[2], d, slots.empty() ? " none" : slots);
+            if (d <= 6.0f)
+              s_watch.push_back({o, slots});
+          }
+          return true;
+        });
+    }
+    if (want == 999) // Jo's place, 10 times a second
+    {
+      static std::chrono::steady_clock::time_point s_next{};
+      const uint32_t jo = R32(base, kPlayerOne);
+      if (std::chrono::steady_clock::now() >= s_next && Rd(base, jo, 0x2000))
+      {
+        s_next = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+        REXLOG_INFO("pdz_test_props: Jo at ({:.0f} {:.0f} {:.0f}), roll timer {:.2f}, stance {:.0f}, cover {}, height {:.1f}", LoadF(base, jo + 48), LoadF(base, jo + 52), LoadF(base, jo + 56),
+                    LoadF(base, jo + 0xF14), LoadF(base, jo + 0x1684), Load32(base, jo + 0x1CA4), LoadF(base, jo + 0x1678));
+      }
+      return;
+    }
+    // a class 11 object within 6 m: every word of it, its slot and its sampler that changes, at most 4 lines each
+    struct Words
+    {
+      uint32_t at = 0;
+      std::vector<uint32_t> was;
+      std::vector<int> lines;
+    };
+    static std::unordered_map<uint64_t, Words> s_words;
+    if (s_watch.empty())
+      s_words.clear();
+    for (auto &w : s_watch)
+    {
+      if (!Rd(base, w.first, 0x400) || Load32(base, w.first + 12) != 11)
+        continue;
+      const uint32_t ao = R32(base, w.first + 72), set = R32(base, ao + 4);
+      const uint32_t node = Rd(base, set, 48) ? Load32(base, set + 20) : 0, slot = Rd(base, node, 8) ? Load32(base, node + 4) : 0;
+      const uint32_t parts[5] = {w.first, ao, set, slot, Rd(base, slot, 0x140) ? Load32(base, slot + 16) : 0};
+      static const char *const kPart[5] = {"object", "anim object", "slot set", "slot", "sampler"};
+      static const uint32_t kSize[5] = {0x500, 0x100, 0x80, 0x140, 0x140};
+      for (int p = 0; p < 5; ++p)
+      {
+        if (!Rd(base, parts[p], kSize[p]))
+          continue;
+        Words &k = s_words[(uint64_t(w.first) << 3) | uint64_t(p)];
+        const size_t n = kSize[p] / 4;
+        const bool fresh = k.at != parts[p] || k.was.size() != n;
+        if (fresh)
+          k.at = parts[p], k.was.assign(n, 0), k.lines.assign(n, 0);
+        for (size_t i = 0; i < n; ++i)
+        {
+          const uint32_t v = Load32(base, parts[p] + uint32_t(i) * 4);
+          if (!fresh && v != k.was[i] && k.lines[i] < 4)
+          {
+            ++k.lines[i];
+            REXLOG_INFO("pdz_test_props: {:08X} {} +{:#x}: {:08X} ({:.4f}) -> {:08X} ({:.4f})", w.first, kPart[p], i * 4, k.was[i], std::bit_cast<float>(k.was[i]), v,
+                        std::bit_cast<float>(v));
+          }
+          k.was[i] = v;
+        }
+      }
+    }
+    for (auto &w : s_watch)
+    {
+      const std::string slots = Rd(base, w.first, 0x60) ? SlotNames(base, w.first) : std::string();
+      if (slots != w.second)
+      {
+        REXLOG_INFO("pdz_test_props: {:08X} model '{}': its animations are now:{}", w.first, ModelOf(base, w.first), slots.empty() ? " none" : slots);
+        w.second = slots;
+      }
+    }
+  }
+
   void Tick(PPCContext &ctx, uint8_t *base)
   {
+    PropsNear(base);
     const auto now = std::chrono::steady_clock::now();
     // A new level: everything of the old one is forgotten (the kept sounds were stopped by restored_voice's level end).
     {
@@ -809,9 +959,49 @@ namespace pdz::animsnd
         for (Roller &r : g_rollers)
           pdz::snd::Stop(ctx, base, r.sound);
         g_rollers.clear();
+        for (Wheel &w : g_wheels)
+          pdz::snd::Stop(ctx, base, w.sound);
+        g_wheels.clear();
         g_scan = {};
         g_scan_seen.clear();
       }
+    }
+    for (Wheel &w : g_wheels)
+    {
+      if (!Rd(base, w.prop, 0x60))
+        continue;
+      const uint32_t set = R32(base, R32(base, w.prop + 72) + 4);
+      const uint32_t arr = Rd(base, set, 48) ? Load32(base, set + 12) : 0, node = arr ? Load32(base, set + 20) : 0;
+      const uint32_t slot = node >= arr && Rd(base, node, 8) ? Load32(base, node + 4) : 0;
+      const float t = Rd(base, slot, 0x140) ? LoadF(base, slot + 0xA4) : -1.0f; // the slot's own time, 0..1 (River: 1.33 s)
+      if (w.t >= 0.0f && t >= 0.0f && std::fabs(t - w.t) > 1e-6f)
+        w.moved = now;
+      w.t = t;
+      bool held = false; // (the older rule, a slot that starts, has it already)
+      for (const Held &h : g_held)
+        held |= h.owner == w.prop;
+      const bool turning = !held && On() && REXCVAR_GET(pdz_snd_valve_turn) && REXCVAR_GET(pdz_snd_valve_own_turn_Sun20Dec) && now - w.moved < std::chrono::milliseconds(100);
+      if (turning && (!w.sound || !pdz::snd::Alive(base, w.sound)) && now >= w.retry)
+      {
+        w.retry = now + std::chrono::milliseconds(500);
+        pdz::snd::Stop(ctx, base, w.sound);
+        float at[3];
+        Pos(base, w.prop, at);
+        pdz::snd::Result why{};
+        pdz::snd::NextRangeM(10.0f); // (Rare's "_DOOR_" rule, as the other valve rules)
+        w.sound = pdz::snd::Start(ctx, base, "XACT_SOUNDBANK_STOCK_VALVE_TURN", at, -1.0f, why, 12);
+        pdz::snd::NextRangeM(0.0f);
+        if (!w.turning)
+          REXLOG_INFO("pdz_snd_valve: the valve {:08X} at ({:.0f} {:.0f} {:.0f}) starts to turn, Jo {:.1f} m away: STOCK_VALVE_TURN {}", w.prop, at[0], at[1], at[2],
+                      JoDist(base, at), w.sound ? "started" : pdz::snd::Text(why));
+      }
+      if (!turning && w.turning)
+      {
+        pdz::snd::Stop(ctx, base, w.sound);
+        w.sound = 0;
+        REXLOG_INFO("pdz_snd_valve: the valve {:08X} has stopped turning (at {:.3f} of its turn): the sound stops", w.prop, t);
+      }
+      w.turning = turning;
     }
     // The held animation sounds: stopped when the slot ends, changes or fades out; they follow their object.
     for (size_t i = 0; i < g_held.size();)

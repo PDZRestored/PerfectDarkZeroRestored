@@ -66,6 +66,10 @@ REXCVAR_DEFINE_INT32(pdz_native_draw_dump_vs_consts, 12, "Render",
                      "Native renderer diagnostic: VS float constants c0.. logged per dumped draw (c252..c255 are added).");
 REXCVAR_DEFINE_INT32(pdz_native_draw_dump_ps_consts, 4, "Render",
                      "Native renderer diagnostic: PS float constants c0.. logged per dumped draw.");
+REXCVAR_DEFINE_BOOL(pdz_native_draw_dump_null_Mon07Dec, false, "Testing",
+                    "Native renderer diagnostic (Mon 7 Dec, track A, the glass log): let pdz_native_draw_dump run under the null GPU "
+                    "backend (the native renderer as the only output), with pdz_native_record_thread off. For reading a material's "
+                    "textures and constants. Off = refused under the null backend, as before");
 
 namespace pdz::native::drawdump
 {
@@ -682,7 +686,7 @@ namespace pdz::native::drawdump
 
   void NewFrame()
   {
-    if (pdz::gpusync::NullBackend() || recthread::Active())
+    if ((pdz::gpusync::NullBackend() && !REXCVAR_GET(pdz_native_draw_dump_null_Mon07Dec)) || recthread::Active())
     {
       // graphics_backend null, or pdz_native_record_thread (the dump reads guest memory around the draw): refused (stage 2 M1: no stage-1 diagnostics without the plugin; logged once by
       // native_present.cpp).

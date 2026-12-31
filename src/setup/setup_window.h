@@ -18,12 +18,25 @@ namespace pdz::setup_ui
     std::wstring line1, line2;
     double progress = 0.0;   // 0..1; below 0: busy without a known amount
     bool done = false;       // the worker finished: the window closes
+    bool can_cancel = false; // the one loading box shows its Cancel button only for work that stops for it
     std::atomic<bool> cancel{false}; // the Cancel button (or closing the window) asks the worker to stop
   };
 
   // Shows the window and runs `work` on a worker thread until it returns; the window closes then. Returns false if the
   // window couldn't be created (the work still runs, without a window).
   bool RunWithProgress(const std::wstring &title, State &state, const std::function<void(State &)> &work);
+
+  // (Mon 21 Dec, the owner 09:18: "about 4 separate pop-up boxes when loading the game") ONE LOADING BOX: opened after the
+  // settings window, on a thread of its own, and kept until the game's first picture. While it is open every
+  // RunWithProgress shows its work in it, as one stage of one bar. pdz_one_loading_box_Mon21Dec; off = a window for each.
+  bool LoadingBoxOn();
+  void LoadingBoxOpen();
+  bool LoadingBoxIsOpen();
+  // The next stage: its share of the bar (0..1) and its name for the player. The log gets the seconds of the one before.
+  // Between counts, and where a stage has none, the bar creeps on with `typical_s`, never to the stage's end.
+  void LoadingBoxStage(double from, double to, const std::wstring &name, double typical_s = 5.0);
+  void LoadingBoxClose(const char *why);
+  void LoadingBoxFirstPicture(); // once a Swap: the first one closes the box
 
   // Our message boxes (theme.h), with the same text and buttons as Windows' ones.
   int Error(const std::wstring &title, const std::wstring &text); // MessageBoxW result (0: not shown)

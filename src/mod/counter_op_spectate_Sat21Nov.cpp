@@ -513,6 +513,7 @@ namespace pdz::skel
 {
   void OnCamera(PPCContext &ctx, uint8_t *base, uint32_t mgr, double step); // skeleton_smooth_Thu26Nov.cpp
 }
+void PdzCoverExitCamera_Sat19Dec(PPCContext &ctx, uint8_t *base, uint32_t mgr, double step); // cover_round_Tue01Dec.cpp
 REX_HOOK_RAW(sub_8220C0D8)
 {
   const uint32_t mgr = ctx.r3.u32;
@@ -526,6 +527,7 @@ REX_HOOK_RAW(sub_8220C0D8)
   pdz::mountlog::OnCameraUpdate(base, mgr, step);
   pdz::sscan::OnCameraUpdate(base, mgr);
   pdz::skel::OnCamera(ctx, base, mgr, step);
+  PdzCoverExitCamera_Sat19Dec(ctx, base, mgr, step);
   if (g.on && !g.in_extra && mgr == g.jo_mgr && Ptr(g.mgr))
   {
     // Sun 22 Nov night (audit): only while the manager is still his and our chase mode is still its top (a reload can

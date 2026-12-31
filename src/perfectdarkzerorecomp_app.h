@@ -26,9 +26,17 @@
 #include "debug_tools.h"
 #include "game_cvars.h"
 #include "mod/render/gpu_sync.h"
+#include "mod/render/native/native_safe_exit_Wed09Dec.h" // (Wed 9 Dec) safe exit at window close
 #include "mod/render/game_thread_sampler.h" // pdz_guest_profile's total at close
 #include "mod/render/guest_ip_profile.h"    // pdz_guest_ip_profile's file at close
+#include "mod/render/native/native_streamline_Sat05Dec.h"
 #include "mod/render/native/native.h" // ApplyNativeDefault (native renderer as the default)
+#include "mod/render/native/pt_card_Tue22Dec.h" // PathTracingStartGuard
+#include "mod/render/native/native_pipeline.h" // (Sun 20 Dec night, B1) PrepareBeforeGameStarts
+namespace pdz::developer
+{
+  void Apply(); // developer_Sun20Dec.cpp (Sun 20 Dec night, B3)
+}
 #ifndef PDZ_NO_MODS
 #include "local_profiles.h"
 #include "mod/live_toggles.h"
@@ -51,6 +59,8 @@ namespace sound_census { void Shutdown(); } // mod/sound_census_Tue17Nov.cpp (pd
 #include "mod/render/native/native_dxc.h"
 #include "mod/render/native/native_generate.h"
 #include "setup/setup_window.h"
+#include "mod/pt_inspector_Mon07Dec.h"
+#include <rex/input/input_system.h>
 
 const char *PdzBuildCommit(); // build_info.cpp
 const char *PdzBuildTime();
@@ -156,6 +166,10 @@ public:
                                          REXCVAR_GET(graphics_backend) != "null")
                                      : REXCVAR_GET(pdz_native_renderer);
       std::string why;
+      if (!safe && native_wanted && !REXCVAR_GET(pdz_setup_quiet))
+      {
+        pdz::setup_ui::LoadingBoxOpen(); // (Mon 21 Dec) one box from here to the game's first picture
+      }
       if (!safe && native_wanted &&
           !pdz::native::generate::PreparePackages({game_root_, update_root_, user_root_, PdzBuildCommit()}, why))
       {
@@ -171,6 +185,7 @@ public:
                               L"in the newest log.");
         }
       }
+      pdz::setup_ui::LoadingBoxStage(0.12, 0.35, L"Starting your graphics card", 10.0); // the D3D12 device: 5-15 s here
       if (safe)
       {
         rex::cvar::SetFlagByName("pdz_native_renderer", "false");
@@ -183,6 +198,7 @@ public:
     // Native renderer as the default (2026-10-29): with pdz_native_renderer set nowhere, the null backend and
     // the native render profile (mod/render/native/native.h, ApplyNativeDefault).
     pdz::native::ApplyNativeDefault(backend);
+    pdz::native::streamline::Install(); // (Sat 5 Dec) path tracing's Reflex and frame generation, before the device exists
     if (backend != "any" && !config.gpu_plugin.empty())
     {
       config.graphics = rex::system::LoadGpuPlugin(config.gpu_plugin, backend);
@@ -230,6 +246,9 @@ public:
     }
   }
 
+  // (Sun 20 Dec night, B1) path tracing prepared before the game's first instruction: no intro or sound behind the bar
+  void OnPreLaunchModule() override { pdz::native::PrepareBeforeGameStarts(); }
+
   void OnCreateDialogs(rex::ui::ImGuiDrawer *drawer) override
   {
     // Registered before OnPostSetup reloads the settings files, so the key
@@ -252,6 +271,10 @@ public:
     // The keyboard's stick keys follow the in-game controller layout (src/mod/mnk_layout.h).
     pdz::mnk_layout::Attach(window());
     pdz::native::RegisterMarkBind(); // test aid: bind_mark_spot (F12), capture + pdz_mark line
+    // (Mon 7 Dec, p25) path tracing's material inspector: bind_pt_inspector_Mon07Dec (Pause) and both stick clicks
+    pdz::inspector::Init(drawer, [this]() -> rex::input::InputSystem * {
+      return runtime() ? static_cast<rex::input::InputSystem *>(runtime()->input_system()) : nullptr;
+    });
     // The release version in the title (the SDK set "PDZRestored <SDK build stamp>").
     if (window())
     {
@@ -265,6 +288,7 @@ public:
   void OnPostSetup() override
   {
     utils::LoadSettingsFiles();
+    pdz::developer::Apply(); // (Sun 20 Dec night, B3) the developer tools only with settings\developer.toml
     pdz::rumble::Apply(); // pdz_rumble -> the SDK's vibration, after the settings reload (src/mod/rumble_Mon30Nov.cpp)
     if (test_log_level_raised_)
     {
@@ -314,6 +338,7 @@ public:
 #ifdef PDZ_PGO_GEN
     pdz::pgo::WriteProfiles();
 #endif
+    pdz::native::safeexit::Run("window closing"); // (Wed 9 Dec) GPU idle, Streamline / NGX closed, then the SDK's end
     return true;
   }
 
@@ -423,6 +448,7 @@ public:
         rex::cvar::SetFlagByName("pdz_safe_mode", "true");
       }
     }
+    pdz::native::PathTracingStartGuard(); // (Tue 22 Dec) path tracing asked for on a PC that cannot run it: off for this session
     // (Wed 2 Dec) the Gameplay tab's Original / Restored as a whole column of switches (gameplay_preset_Wed02Dec.cpp)
     pdz::gameplay_preset::Apply();
     pdz::screens::FitWindow(); // (Thu 3 Dec) never a window bigger than its screen
@@ -555,6 +581,7 @@ public:
     }
     pdz::first_run::LogSummary();
     pdz::settings_ui::LogSummary();
+    pdz::native::PathTracingLogStart(); // (Tue 22 Dec) can this PC run path tracing (asked by the settings window or the start guard)
     pdz::screens::LogFit();
     pdz::gameplay_preset::LogStart();
     // (Wed 2 Dec) the disc's languages and the one in use

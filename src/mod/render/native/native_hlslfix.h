@@ -744,6 +744,298 @@ namespace pdz::native::hlslfix
   }
 
   constexpr const char *kFogDistanceMarker = "// native_hlslfix.h: true-distance fog";
+  // (Fri 4 Dec, path tracing) Rare's water and mirror programs look their reflection up in a picture of a mirrored view,
+  // pushed about by the ripples. With this patch the program reads a reflection traced for its own pixel instead
+  // (g_Reserved.y bit 31), and can write its rippled normal and depth for the tracer (bit 30). With both bits clear it
+  // is Rare's program unchanged. The normal is the register of the term right after the lookup (1 - n.z).
+  // (Fri 11 Dec, features: pdz_pt_water_fresnel_Fri11Dec, g_Reserved.y bit 29 with bit 31) WATER'S OWN REFLECTANCE. Rare's
+  // water programs weigh their mirror picture by the water's light x a constant x (1 + (1 - n.z)^2): the same share at every
+  // angle (about a seventh at the Mansion's pool at night, tinted by the night light), so a traced mirror ray's light came
+  // out near black. With bit 29 the program draws its own part alone (the picture read as black) and then mixes, as light
+  // (the exponent between screen values and light: pt::LightExponent, 2.2 x 0.858), water's two parts: the mirror ray's
+  // light x F and the program's own part x (1 - F), F = the traced pixel's fourth channel (Schlick, index 1.33, at Rare's
+  // rippled normal: 2 % straight on, rising at a glancing view; + 2 = no exponent). A blended draw (bit 28: source alpha /
+  // inverse source alpha) keeps Rare's share of what is behind the water in the (1 - F) part: its alpha becomes
+  // 1 - (1 - F)(1 - a). `fresnel` says the program has the plain shape (no other texture between the lookup and its weight
+  // constant: 28 of the 30; the two with a mask texture keep Rare's weights).
+  // (Mon 14 Dec, Part 2: pdz_pt_sea_rare_uv_Mon14Dec, g_Reserved.y bit 27 with bit 30) in place of the normal the program writes
+  // RARE'S OWN REFLECTION COORDINATE (the lookup's own argument: the projective place of its pixel pushed by its animated ripple
+  // texture) as (u, v, 2, depth): the tracer then traces the ray Rare's mirror picture holds at that place. When the argument
+  // cannot be read the normal is written as before.
+  inline bool PatchWaterPixel(const std::string &hlsl, int slot, std::string &out, std::string &why, bool *fresnel = nullptr)
+  {
+    if (fresnel)
+    {
+      *fresnel = false;
+    }
+    why.clear();
+    if (hlsl.find("pdz_water_normal") != std::string::npos)
+    {
+      return false;
+    }
+    const size_t main_at = hlsl.find("void main("), attribute = hlsl.rfind("[shader(\"pixel\")]", main_at);
+    const size_t decl = main_at != std::string::npos && attribute != std::string::npos ? attribute : main_at; // (before main's attribute)
+    const std::string call = "tfetch2D(g_Texture2D[" + std::to_string(slot) + "], ";
+    const size_t at = main_at == std::string::npos ? main_at : hlsl.find(call, main_at);
+    const size_t test = hlsl.rfind("alphaTest(oC0.w);");
+    if (at == std::string::npos || test == std::string::npos || test < at || hlsl.find(call, at + 1) != std::string::npos ||
+        hlsl.find("in float4 iPos : SV_Position", main_at) == std::string::npos)
+    {
+      why = "not one lookup of the reflection view";
+      return false;
+    }
+    const size_t line = hlsl.rfind('\n', at) + 1, end = hlsl.find('\n', at);
+    const size_t first = hlsl.find_first_not_of(" \t", line), eq = hlsl.find(".xyz = ", first), semi = hlsl.find(';', at);
+    const size_t n_at = hlsl.find(".z + ", at), n_from = n_at == std::string::npos ? n_at : hlsl.rfind("= -r", n_at);
+    if (end == std::string::npos || eq == std::string::npos || eq > at || semi > end || n_from == std::string::npos || n_at - n_from > 8 || n_at - at > 1600)
+    {
+      why = "the lookup's line or the normal after it not as expected";
+      return false;
+    }
+    const std::string reg = hlsl.substr(first, eq - first), normal = hlsl.substr(n_from + 3, n_at - n_from - 3);
+    const std::string body = hlsl.substr(eq + 7, semi - eq - 7);
+    // (Mon 14 Dec) the lookup's coordinate: tfetch2D(texture, sampler, COORD, float2(...))
+    std::string coord;
+    {
+      const size_t s1 = body.find(", ", call.size()), s2 = s1 == std::string::npos ? s1 : body.find(", float2(", s1 + 2);
+      if (body.rfind(call, 0) == 0 && s1 != std::string::npos && s2 != std::string::npos && s2 - s1 - 2 < 40)
+      {
+        coord = body.substr(s1 + 2, s2 - s1 - 2);
+      }
+    }
+    const size_t weight_at = hlsl.find(" * c[", semi), other_at = hlsl.find("tfetch", semi);
+    const bool plain = weight_at != std::string::npos && weight_at - semi < 600 && (other_at == std::string::npos || other_at > weight_at);
+    if (fresnel)
+    {
+      *fresnel = plain;
+    }
+    const std::string mix =
+        !plain ? std::string()
+               : " if ((g_Reserved.y & 0xA0000000u) == 0xA0000000u) { float pdz_f = pdz_water_refl.w; float pdz_g = pdz_f > 1.5 ? 1.0 : 1.8876; "
+                 "pdz_f = saturate(pdz_f > 1.5 ? pdz_f - 2.0 : pdz_f); float pdz_a = (g_Reserved.y & 0x10000000u) != 0u ? saturate(oC0.w) : 1.0; "
+                 "float pdz_o = 1.0 - (1.0 - pdz_f) * (1.0 - pdz_a); "
+                 "oC0.xyz = pow(max(((1.0 - pdz_f) * pdz_a * pow(max(oC0.xyz, 0.0), pdz_g) + pdz_f * pow(max(pdz_water_refl.xyz, 0.0), pdz_g)) / max(pdz_o, 1e-4), 0.0), 1.0 / pdz_g); "
+                 "if ((g_Reserved.y & 0x10000000u) != 0u) { oC0.w = pdz_o; } }";
+    out = hlsl.substr(0, decl) + "static float4 pdz_water_normal = 0.0;\nstatic float4 pdz_water_refl = 0.0;\nstatic float4 pdz_water_uvw = 0.0;\n" + hlsl.substr(decl, first - decl) +
+          "{ pdz_water_normal = float4(" + normal + ".xyz, iPos.w); " +
+          (coord.empty() ? std::string() : "pdz_water_uvw = float4((" + coord + ").xy, 2.0, iPos.w); ") + "pdz_water_refl = (g_Reserved.y & 0x80000000u) != 0u ? g_Texture2D[" +
+          std::to_string(slot) + "].Load(int3(int2(iPos.xy), 0)) : float4(0.0, 0.0, 0.0, 0.0); " + reg +
+          ".xyz = (g_Reserved.y & 0x80000000u) != 0u ? ((g_Reserved.y & 0x20000000u) != 0u ? float3(0.0, 0.0, 0.0) : pdz_water_refl.xyz) : " + body +
+          "; }" + hlsl.substr(semi + 1, test + 17 - semi - 1) + mix + (coord.empty() ? std::string(" if ((g_Reserved.y & 0x40000000u) != 0u) { oC0 = pdz_water_normal; }")
+                         : std::string(" if ((g_Reserved.y & 0x40000000u) != 0u) { oC0 = (g_Reserved.y & 0x08000000u) != 0u ? pdz_water_uvw : pdz_water_normal; }")) +
+          hlsl.substr(test + 17);
+    return true;
+  }
+
+  // (Sat 5 Dec, path tracing) The game's surface programs work out a bumped direction in full and store two of its three parts, so
+  // a surface seen nearly edge-on (every floor, looking straight ahead) reflects the wrong way where a bump turns it past the edge.
+  // The third part's share from the bumps goes into the fourth channel, just above the 0 or 0.5 the surface programs write there (a
+  // flag), by less than half a step of 8 bits: a buffer of 8 bits rounds it away again. Decals don't write that channel: they leave
+  // the surface's own share. Their programs (a product there: their opacity) stay as they are.
+  // (Wed 16 Dec evening, B4: pdz_pt_normal_true_z_Wed16Dec) true_z: the whole third part instead of the bumps' share. The programs get
+  // two parts of the surface's direction but both tangents in full, and the direction stands square on those two: their cross product,
+  // on the side the two parts say. Rare's two parts are a little short (0.998 of a whole direction on the Lab's panels), so a third
+  // part rebuilt from them never falls under 0.063: up to 3.6 degrees off for a surface near edge-on to the picture's plane, and it
+  // changed with every degree the camera turned. Kept as z / 0.4 (beyond that the rebuilt one is good); nothing is written where the
+  // tangents cannot tell (the surface faces the camera, or no tangents: the old way).
+  // (Wed 30 Dec: pdz_pt_normal_fine_z_Wed30Dec) fine_z, with true_z: the third part kept FINELY and over its whole range. The fourth
+  // channel alone has about 103 values of 16 bits inside its part of an 8-bit step: over z -0.4 to 0.4 that was 0.46 degrees a value,
+  // and a mirror seen at a slant stood still for some frames of a turn, then jumped. Now the direction's ANGLE (asin z, -90 to 90
+  // degrees) is one whole number 0 to 10608: the fourth channel keeps number / 103 (the coarse step, 5 to 107 sixteen-bit values over
+  // Rare's 0 or 0.5, inside the old 0.02 to 0.42 of an 8-bit step), Rare's GLOSS EXPONENT's channel keeps the rest. In the surface
+  // programs that is oC1.z (oC1.x and oC1.y are the direction's own two parts and are never touched: the first try, db6aa857, wrote
+  // oC1.x, rounded the direction's left-right part to 8 bits on every surface and gave the readers no rest at all); the game's copy
+  // of this picture swaps red and blue, so the READERS find the exponent in the copy's first channel (a whole number of 255ths
+  // in the game's 8-bit copy) keeps the rest, 0 to 102, round the exponent as the 8-bit copy rounds it (-51 to +51 sixteen-bit values:
+  // 0.2 of an 8-bit step; at exponent 0 upwards only, at 255 downwards only). Both are written as whole 16-bit values, so nothing lies
+  // on a rounding edge, and the 8-bit copy of both channels is what it was. The third part is that of the direction made one long
+  // (the tangents' cross product and the bumps), so the readers can give the two stored parts the length that goes with it.
+  inline bool PatchBumpDepth(const std::string &hlsl, std::string &out, std::string &why, bool true_z = false, bool fine_z = false)
+  {
+    why.clear();
+    const size_t main_at = hlsl.find("void main("), decl = main_at == std::string::npos ? main_at : hlsl.rfind("[shader(\"pixel\")]", main_at);
+    if (decl == std::string::npos || hlsl.find("pdz_bump_z") != std::string::npos || hlsl.find("c[49]", main_at) != std::string::npos ||
+        hlsl.find("SV_Target1", main_at) == std::string::npos || hlsl.find("SV_Target2", main_at) != std::string::npos)
+    {
+      return false; // not one of them
+    }
+    const std::string store = "\toC1.xyzw = max(r";
+    const size_t o_at = hlsl.find(store, main_at), o_end = o_at == std::string::npos ? o_at : hlsl.find(';', o_at);
+    if (o_end == std::string::npos || hlsl.find("oC1.", o_end) != std::string::npos)
+    {
+      return false;
+    }
+    const size_t reg_end = hlsl.find('.', o_at + store.size() - 1);
+    const std::string reg = hlsl.substr(o_at + store.size() - 1, reg_end - o_at - store.size() + 1) + ".";
+    std::string flag; // what the fourth channel was last given
+    for (size_t at = o_at; flag.empty() && (at = hlsl.rfind("	" + reg, at)) != std::string::npos && at > main_at; --at)
+    {
+      const size_t eq = hlsl.find(" = ", at), semi = hlsl.find(';', at);
+      if (eq < semi && hlsl.substr(at, eq - at).find('w', reg.size() + 1) != std::string::npos)
+      {
+        flag = hlsl.substr(eq + 3, semi - eq - 3);
+      }
+    }
+    if (flag != "ps" && flag.rfind("select(", 0) != 0)
+    {
+      return false; // a decal, or a plain copy
+    }
+    // "rN.xy = rM.zz * rN.xy + rT.xy;" : rT = the tangents times the bump's x and y, all three parts
+    const size_t z_at = hlsl.rfind(".zz * r", o_at);
+    size_t cut = main_at;
+    std::string share;
+    if (z_at != std::string::npos && z_at > main_at)
+    {
+      const size_t end = hlsl.find(';', z_at), plus = hlsl.rfind(" + r", end), line = hlsl.rfind('\n', z_at);
+      if (plus != std::string::npos && plus > z_at && end - plus < 12 && hlsl.compare(end - 3, 3, ".xy") == 0 && hlsl.find(".xy = r", line) < z_at)
+      {
+        share = " pdz_bump_z = clamp(" + hlsl.substr(plus + 3, end - 3 - plus - 3) + ".z, -1.0, 1.0);";
+        cut = end + 1;
+        if (true_z)
+        {
+          // "rT.xyz = rM.xxx * rA.xyz;" then "rT.xyz = rM.yyy * rB.xyz + rT.xyz;" (A, B: the tangents, still the inputs iA, iB) and
+          // "rN.xy = rM.zz * rN.xy + rT.xy" (N: the direction's two parts, input iN)
+          const auto num = [&hlsl](size_t at) { // the digits at `at`
+            size_t e = at;
+            while (e < hlsl.size() && hlsl[e] >= '0' && hlsl[e] <= '9')
+            {
+              ++e;
+            }
+            return hlsl.substr(at, e - at);
+          };
+          const std::string t = num(plus + 4), n = num(z_at + 7), m = num(hlsl.rfind(" = r", z_at) + 4);
+          const std::string second = "\tr" + t + ".xyz = r" + m + ".yyy * r", first = "\tr" + t + ".xyz = r" + m + ".xxx * r";
+          const size_t s_at = hlsl.rfind(second, z_at), f_at = hlsl.rfind(first, z_at);
+          share.clear();
+          if (!t.empty() && !n.empty() && !m.empty() && s_at != std::string::npos && f_at != std::string::npos && s_at > main_at && f_at > main_at)
+          {
+            const std::string a = num(f_at + first.size()), b = num(s_at + second.size());
+            const auto input = [&hlsl, main_at](const std::string &r) { return hlsl.find("\tfloat4 r" + r + " = i" + r + ";", main_at) != std::string::npos; };
+            if (!a.empty() && !b.empty() && input(a) && input(b) && input(n))
+            {
+              share = " { float3 pdz_c = cross(i" + a + ".xyz, i" + b + ".xyz); float pdz_l = length(pdz_c); float pdz_s = dot(pdz_c.xy, i" + n +
+                      ".xy); if (pdz_l > 1e-6 && dot(i" + n + ".xy, i" + n + ".xy) > 0.04) { pdz_bump_have = 1.0; pdz_bump_z = clamp((r" + m +
+                      ".z * (pdz_s < 0.0 ? -pdz_c.z : pdz_c.z) / pdz_l + r" + t + ".z) / 0.4, -1.0, 1.0); } }";
+              if (fine_z)
+              {
+                share = " { float3 pdz_c = cross(i" + a + ".xyz, i" + b + ".xyz); float pdz_l = length(pdz_c); float pdz_s = dot(pdz_c.xy, i" + n +
+                        ".xy); if (pdz_l > 1e-6 && dot(i" + n + ".xy, i" + n + ".xy) > 0.04) { float3 pdz_u = r" + m +
+                        ".z * (pdz_s < 0.0 ? -pdz_c : pdz_c) / pdz_l + r" + t +
+                        ".xyz; pdz_bump_have = 1.0; pdz_bump_z = clamp(pdz_u.z / max(length(pdz_u), 1e-6), -1.0, 1.0); } }";
+              }
+            }
+          }
+        }
+      }
+    }
+    if (true_z)
+    {
+      if (share.empty())
+      {
+        return false; // no tangents: the two parts are all there is
+      }
+      // (fine_z: only over Rare's exact 0 or 0.5 in the fourth channel; anything else stays as he wrote it)
+      const std::string keep =
+          !fine_z ? std::string(" oC1.w += pdz_bump_have * (0.22 + 0.2 * pdz_bump_z) / 255.0;")
+                  : std::string(" if (pdz_bump_have > 0.5 && (oC1.w < 0.0001 || abs(oC1.w - 0.5) < 0.0001)) { float pdz_i = floor(saturate(asin(pdz_bump_z) * "
+                                "0.318309886 + 0.5) * 10608.0 + 0.5); float pdz_k = floor(pdz_i / 103.0); float pdz_f = pdz_i - 103.0 * pdz_k; float pdz_n = "
+                                "floor((floor(saturate(oC1.z) * 65535.0 + 0.5) + 128.5) / 257.0); oC1.w = ((oC1.w > 0.25 ? 32768.0 : 0.0) + 5.0 + pdz_k) / "
+                                "65535.0; oC1.z = (pdz_n * 257.0 + (pdz_n < 0.5 ? pdz_f : pdz_n > 254.5 ? pdz_f - 102.0 : pdz_f - 51.0)) / 65535.0; }");
+      out = hlsl.substr(0, decl) + "static float pdz_bump_z = 0.0;\nstatic float pdz_bump_have = 0.0;\n" + hlsl.substr(decl, cut - decl) + share +
+            hlsl.substr(cut, o_end + 1 - cut) + keep + hlsl.substr(o_end + 1);
+      return true;
+    }
+    out = hlsl.substr(0, decl) + "static float pdz_bump_z = 0.0;\n" + hlsl.substr(decl, cut - decl) + share + hlsl.substr(cut, o_end + 1 - cut) +
+          " oC1.w += (0.22 + 0.2 * pdz_bump_z) / 255.0;" + hlsl.substr(o_end + 1);
+    return true;
+  }
+
+  // (Sat 5 Dec, path tracing) The Mansion's waterfall: an animated lit sheet over a bent view of what is behind it, with no
+  // reflection in it at all. With g_Reserved.y bit 31 the light traced for this pixel (texture slot 8; a: the exponent between
+  // the game's screen values and light) is added on top, as far as the sheet's own opacity map has water there; bit 30 writes
+  // the sheet's rippled normal and depth. With both clear it is the game's program unchanged.
+  constexpr uint64_t kWaterfallShader = 0x817614D843481392ull;
+  inline bool PatchWaterfall(const std::string &hlsl, std::string &out, std::string &why)
+  {
+    why.clear();
+    if (hlsl.find("pdz_water_normal") != std::string::npos)
+    {
+      return false;
+    }
+    const std::string n_line = "r2.xyz = r9.www * r2.xyz + r10.xyz;", a_line = "r10.xyzw = tfetch2D(g_Texture2D[2], g_Samplers[2], r5.xy, float2(0, 0)).xyzw;",
+                      last = "alphaTest(oC0.w);";
+    // (Fri 18 Dec, item 6a) the sheet's own sun term: its N.L (kept before Rare multiplies its shadow-map lookup in) x the traced
+    // shadow, where the water trace sent one (the texture's alpha = exponent + 4 x (1 + 15 x seen)); else Rare's own
+    const std::string nl_line = "r9.zw = r9.zw * r7.ww;", sun_line = "if (boolConst(128u))";
+    const size_t main_at = hlsl.find("void main("), decl = main_at == std::string::npos ? main_at : hlsl.rfind("[shader(\"pixel\")]", main_at);
+    const size_t n_at = hlsl.find(n_line), a_at = hlsl.find(a_line), test = hlsl.rfind(last);
+    if (decl == std::string::npos || n_at == std::string::npos || a_at == std::string::npos || test == std::string::npos || !(main_at < n_at && n_at < a_at && a_at < test) ||
+        hlsl.find(n_line, n_at + 1) != std::string::npos || hlsl.find(a_line, a_at + 1) != std::string::npos || hlsl.find("g_Texture2D[8].", main_at) != std::string::npos)
+    {
+      why = "the waterfall's lines not as expected";
+      return false;
+    }
+    const size_t n_end = n_at + n_line.size(), a_end = a_at + a_line.size(), t_end = test + last.size();
+    const size_t nl_at = hlsl.find(nl_line, a_end), sun_at = nl_at == std::string::npos ? nl_at : hlsl.find(sun_line, nl_at);
+    const bool sun_ok = nl_at != std::string::npos && sun_at != std::string::npos && sun_at < test && hlsl.find(nl_line, nl_at + 1) == std::string::npos;
+    std::string body = hlsl.substr(a_end, t_end - a_end);
+    if (sun_ok)
+    {
+      const size_t nl_end = nl_at + nl_line.size() - a_end, s_at = sun_at - a_end;
+      body = body.substr(0, nl_end) + " pdz_sun_nl = r9.z;" + body.substr(nl_end, s_at - nl_end) +
+             "if (pdz_sun_nl >= 0.0 && (g_Reserved.y & 0x80000000u) != 0u) { float pdz_k = floor(g_Texture2D[8].Load(int3(int2(iPos.xy), 0)).w * 0.25); "
+             "if (pdz_k >= 1.0) { r9.z = pdz_sun_nl * saturate((pdz_k - 1.0) / 15.0); } }\n\t" +
+             body.substr(s_at);
+    }
+    out = hlsl.substr(0, decl) + "static float4 pdz_water_normal = 0.0;\nstatic float pdz_water_cover = 0.0;\nstatic float pdz_sun_nl = -1.0;\n" +
+          hlsl.substr(decl, n_end - decl) +
+          " pdz_water_normal = float4(r2.xyz, iPos.w);" + hlsl.substr(n_end, a_end - n_end) + " pdz_water_cover = saturate(r10.w);" + body +
+          " if ((g_Reserved.y & 0x80000000u) != 0u) { float4 pdz_l = g_Texture2D[8].Load(int3(int2(iPos.xy), 0)); if (pdz_l.w >= 1.0) { "
+          "float pdz_e = pdz_l.w - 4.0 * floor(pdz_l.w * 0.25); "
+          "oC0.xyz = pow(pow(max(oC0.xyz, 0.0), pdz_e) + pdz_l.xyz * pdz_water_cover, 1.0 / pdz_e); } }"
+          " if ((g_Reserved.y & 0x40000000u) != 0u) { oC0 = pdz_water_normal; }" +
+          hlsl.substr(t_end);
+    return true;
+  }
+
+  // (Sat 19 Dec night, pdz_pt_water_bare_Sat19Dec) Rare's water with NO reflection picture: one moving ripple map (volume slot 0) over a
+  // lit colour texture (slot 2) and a soft edge, nothing it mirrors: the Outpost's channels. As the waterfall's: with g_Reserved.y bit
+  // 31 the light traced for this pixel (slot 8, free in all three) is added; the draw is blended over what lies behind by its
+  // alpha, which a reflection on the surface is not lessened by: divided out. 3944b323 (the channel the owner marked) bends the picture
+  // behind it itself and reads it in slot 8: the light comes in slot 9 there. Bit 30 writes the rippled normal and depth.
+  constexpr uint64_t kBareWater[] = {0x1194CE98F20D353Cull, 0x5D327E42223C21F8ull, 0xD69AC83CCD0D592Eull, 0x3944B323D5CEAD1Dull};
+  inline bool IsBareWater(uint64_t hash) { return hash == kBareWater[0] || hash == kBareWater[1] || hash == kBareWater[2] || hash == kBareWater[3]; }
+  inline uint32_t BareWaterSlot(uint64_t hash) { return hash == kBareWater[3] ? 9u : 8u; }
+  inline bool PatchBareWater(const std::string &hlsl, uint32_t slot, std::string &out, std::string &why)
+  {
+    const std::string tex = "g_Texture2D[" + std::to_string(slot) + "]";
+    why.clear();
+    if (hlsl.find("pdz_water_normal") != std::string::npos)
+    {
+      return false;
+    }
+    const std::string last = "alphaTest(oC0.w);";
+    const size_t main_at = hlsl.find("void main("), decl = main_at == std::string::npos ? main_at : hlsl.rfind("[shader(\"pixel\")]", main_at);
+    const size_t n_at = main_at == std::string::npos ? main_at : hlsl.find(".www * r2.xyz + r1", main_at), test = hlsl.rfind(last);
+    const size_t n_end = n_at == std::string::npos ? n_at : hlsl.find(';', n_at);
+    if (decl == std::string::npos || n_end == std::string::npos || test == std::string::npos || !(n_end < test) ||
+        hlsl.compare(hlsl.rfind('\n', n_at) + 1, 10, "\tr2.xyz = ") != 0 || hlsl.find(".www * r2.xyz + r1", n_at + 1) != std::string::npos ||
+        hlsl.find(tex + ".", main_at) != std::string::npos || hlsl.find(tex + ",", main_at) != std::string::npos)
+    {
+      why = "the water's lines not as expected";
+      return false;
+    }
+    const size_t t_end = test + last.size();
+    out = hlsl.substr(0, decl) + "static float4 pdz_water_normal = 0.0;\n" + hlsl.substr(decl, n_end + 1 - decl) +
+          " pdz_water_normal = float4(r2.xyz, iPos.w);" + hlsl.substr(n_end + 1, t_end - n_end - 1) +
+          " if ((g_Reserved.y & 0x80000000u) != 0u) { float4 pdz_l = " + tex + ".Load(int3(int2(iPos.xy), 0)); if (pdz_l.w >= 1.0 && oC0.w > 0.0) { "
+          "float pdz_e = pdz_l.w - 4.0 * floor(pdz_l.w * 0.25); float pdz_a = clamp(oC0.w, 0.1, 1.0); "
+          "oC0.xyz = pow(pow(max(oC0.xyz, 0.0), pdz_e) + pdz_l.xyz / pow(pdz_a, pdz_e), 1.0 / pdz_e); } }"
+          " if ((g_Reserved.y & 0x40000000u) != 0u) { oC0 = pdz_water_normal; }" +
+          hlsl.substr(t_end);
+    return true;
+  }
+
   // The text every fogged material shader ends its fog factor with (after the register and its component).
   constexpr const char *kFogFactorTail = " * c[30].x + c[30].y);";
 

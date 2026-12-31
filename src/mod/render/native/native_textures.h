@@ -71,7 +71,8 @@ namespace pdz::native
     bool volume_of_array = false;               // Texture3D copy of a 2D / stacked texture (tfetch3D on it)
     uint32_t volume_layers = 1;                 // array layers of the source (depth = layers * replicas)
     D3D12_CPU_DESCRIPTOR_HANDLE rtv{};          // mirrors only
-    uint32_t scale = 1;                         // mirrors only
+    float scale = 1.0f;                         // mirrors only
+    HostTexture *versions = nullptr;            // mirrors: the same one at another scale (a ring; null = only this one)
     uint64_t generation = 0;                    // mirrors: bumped by every resolve into it
     uint64_t last_used_frame = 0;
     // pdz_native_texture_watch (overnight 30-31 Oct): armed = the base level's pages are write-watched and nothing
@@ -167,6 +168,7 @@ namespace pdz::native
     // The texture a bound sampler's fetch constant refers to, ready for sampling (transitioned to
     // PIXEL|NON_PIXEL shader resource on the open command list). Null view when unsupported (logged once
     // per format), when the fetch constant is not a texture fetch, or when there is no device.
+static inline thread_local bool soft_view = false; // (Sun 20 Dec) the next Lookup gives a view of the sizes of 4 x 4 and less
     TextureView Lookup(const FetchDecoded &fetch);
 
     // The same 2D or stacked texture as a Texture3D, for shaders that sample it with tfetch3D: on Xenos that reads
@@ -188,7 +190,8 @@ namespace pdz::native
     // scale on first use (the format follows the guest texture format: 8-bit unorm formats -> R8G8B8A8,
     // float formats -> R16G16B16A16_FLOAT / R16G16_FLOAT / R16_FLOAT / R32_FLOAT, depth formats ->
     // R32_FLOAT). Subsequent Lookups of the same guest texture serve this mirror without any upload.
-    HostTexture *GetMirror(const FetchDecoded &fetch);
+    // scale: the host scale wanted (0 = the mirror's own); a mirror keeps one version per scale (SetSceneScale).
+    HostTexture *GetMirror(const FetchDecoded &fetch, float scale = 0.0f);
     // The mirror previously created for the guest texture object (by its fetch constant: exact key base, format,
     // width, height), or nullptr. Stale mirrors (an ordinary texture uploaded over the range since the last
     // resolve) are not returned; GetMirror revives them.
@@ -200,7 +203,7 @@ namespace pdz::native
     // Writes a host RGBA8 image (host scale `scale`, point-sampled down) into the guest texture's level-0
     // memory in its own layout (tiling, endian): the de-rez snapshot readback. 8_8_8_8 textures only.
     void WriteGuestLevel0(const FetchDecoded &fetch, const uint8_t *rgba, uint32_t row_pitch_bytes,
-                          uint32_t scale);
+                          float scale);
 
     // Frame maintenance (called from OnSwap): evicts upload-cache textures unused for a while.
     void EndFrame(uint64_t frame_index);

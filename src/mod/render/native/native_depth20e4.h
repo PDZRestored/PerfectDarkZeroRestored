@@ -32,7 +32,7 @@ namespace pdz::native::depth20e4
   // The ROV's edram_poly_offset_front / back for this draw (command_processor.cpp:4545-4581): x, y = front face
   // (slope scale per host pixel = register scale / 16 * resolution scale, offset in guest depth units), z, w =
   // back face. Lines / points use the front registers for both faces when poly_offset_para_enable is set.
-  void Constants(const RenderState &rs, bool polygonal, uint32_t resolution_scale, float out[4]);
+  void Constants(const RenderState &rs, bool polygonal, float resolution_scale, float out[4]);
 
   // Whether the draw should be drawn with the variant (mode, D24FS8 depth bound, depth test on; mode 1 also needs
   // a non-zero offset on some face).
@@ -62,6 +62,12 @@ namespace pdz::native::depth20e4
   // prepare workers with it (they write that file).
   bool CompilePixelShader(const std::string &source, std::vector<uint8_t> &dxil, std::string &errors,
                           const std::string *cache_path = nullptr);
+  // (Tue 15 Dec, the path tracer's shader cache) ANY thread: the same compile with a compiler of the call's own, made and
+  // released here. Reads nothing of the collecting passes' state (never a placeholder) and counts nothing.
+  bool CompileStandalone(const std::string &source, std::vector<uint8_t> &dxil, std::string &errors);
+  // What a compile's DXIL depends on besides the source text: the arguments, and the compiler DLLs (their sizes and
+  // times). A disk cache of compiled sources puts it into its key. Any thread.
+  std::string CompileIdentity();
   // A DXBC container whose hash is set (signed by dxil.dll; CreateGraphicsPipelineState rejects unsigned DXIL).
   bool IsSignedDxil(const std::vector<uint8_t> &dxil);
   // Compiles run so far by CompilePixelShader and the variants (the first-use log tells a compile from a disk read).

@@ -19,7 +19,7 @@ namespace pdz::native
   {
     uint32_t guest = 0;            // D3DSurface*
     uint32_t width = 0, height = 0; // guest pixels
-    uint32_t scale = 1;
+    float scale = 1.0f;
     uint32_t host_width = 0, host_height = 0;
     uint32_t tex_format = 0;       // xenos::TextureFormat of the header (+20)
     bool depth = false;
@@ -40,6 +40,7 @@ namespace pdz::native
     uint64_t last_used_frame = 0;       // NativeDevice::frame_index() of the last Lookup / bind (eviction)
     // EDRAM aliasing (Surfaces::InheritEdram): when this surface last became the owner of its EDRAM tiles.
     uint64_t write_stamp = 0;
+    HostSurface *versions = nullptr;    // the same surface at another scale (a ring; null = only this one; SetSceneScale)
     uint64_t host_bytes = 0;            // the resource's allocation size; filled by the memory log (0 = not yet)
     // A 7e3 colour surface created with D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS (pdz_native_7e3_blend 2 at its
     // creation): the 7e3 blend variant may bind it as a rasterizer-ordered view (native_blend7e3.h).
@@ -60,6 +61,7 @@ namespace pdz::native
       HostSurface *rt[4] = {};
       HostSurface *ds = nullptr;
     };
+    HostSurface *MotionSurface(const HostSurface &like, bool normals = false); // (DLSS) the 16-bit surface for the game's motion picture
     Bound GetBound(uint8_t *base, uint32_t device);
 
     // Records the barrier to `state` on the open list (RENDER_TARGET / DEPTH_WRITE for drawing,
@@ -130,4 +132,14 @@ namespace pdz::native
     Impl *impl_ = nullptr;
     Surfaces();
   };
+  // (Wed 9 Dec, TRACK B: pdz_pt_rr_particles_Wed09Dec) the last colour resolve into the texture at dst_base: the EDRAM
+  // surface it came from and how the resolve changed its values (render thread only). False: none seen
+  struct ColourResolveNote
+  {
+    uint32_t src_guest = 0;
+    float exp_scale = 1.0f;
+    bool source_7e3 = false, source_fixed16 = false;
+    uint32_t serial = 0; // (Wed 16 Dec, B7) counts up with every colour resolve
+  };
+  bool ColourResolveOf(uint32_t dst_base, ColourResolveNote &out);
 } // namespace pdz::native

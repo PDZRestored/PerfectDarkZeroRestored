@@ -50,7 +50,10 @@
 // guest may be waiting for the ring that thread consumes; never the render mutex on that thread) keeps the two
 // producers apart. Swap numbers: the native OnSwap count against the command processor's IssueSwap count (both from
 // 1, as the auto-diff's captures assume); their lead at each XE_SWAP is counted for the summary.
+#include "../../pt_audit_Tue15Dec.h" // (Tue 15 Dec) pdz_test_audit_Tue15Dec
+#include "../../motion_test_Mon14Dec.h" // (Mon 14 Dec) pdz::motion::Frame for the pdz_seq lines
 #include "../ultrawide_Mon30Nov.h"
+#include "../../../setup/setup_window.h" // (Mon 21 Dec) the one loading box
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -84,6 +87,10 @@
 #include "../../guest_readable_Sat21Nov.h" // Sun 22 Nov night (audit): pdz::guestmem::Ok (the F12 mark's reads)
 #include "native.h"
 #include "../shadow.h"
+#include "native_streamline_Sat05Dec.h"
+#include "native_safe_exit_Wed09Dec.h" // (Wed 9 Dec) safe exit
+#include "native_pt_Wed02Dec.h"
+#include "native_fx_rt_Tue01Dec.h"
 #include "native_device.h"
 #include "native_passes.h"
 #include "native_postfx.h"
@@ -102,6 +109,13 @@
 
 // Trace on mark (0.9.2, transparency vs water captures by hand): an F12 mark also captures everything about its
 // frame.
+// (Mon 14 Dec, job Part 0: the motion test) a frame SEQUENCE: each change to a new value N > 0 takes the next N frames as marks,
+// one after another as fast as the capture allows (a capture still being written holds the next one back: the 'pdz_seq' line
+// of each says which swap it is and the motion's game frame then, pdz_test_motion_Mon14Dec)
+REXCVAR_DEFINE_INT32(pdz_test_seq_Mon14Dec, 0, "Testing",
+                     "TESTING TOOL (Mon 14 Dec): each change to a new value N > 0 takes the next N frames as marks (a sequence, as "
+                     "fast as the capture allows; pdz_seq lines name each one's swap and motion frame). 0 = off")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_INT32(pdz_test_mark, 0, "Testing",
                      "TESTING TOOL: each change to a new non-zero value takes one F12 mark (the game frame's PNG and "
                      "the pdz_mark line with the position), for input scripts: 'cvar <t> pdz_test_mark 1', then 2...")
@@ -114,7 +128,7 @@ REXCVAR_DEFINE_BOOL(pdz_trace_on_mark, false, "Testing",
                     "also go to logs\\marks\\trace_NNN\\trace.log; a label says when it is saved. Frame A also reads "
                     "back colour target 0 after each of the 64 draws from Rare's see-through depth rebuild (PS "
                     "675a96f9) on (trace_NNN\\draws, about 2.4 GB: which see-through draw paints what). The draw dump needs the "
-                    "GPU plugin and no record thread (C:\\Games\\PDZ_PLAY_TRACE.bat).");
+                    "GPU plugin and no record thread (the developer's trace launcher).");
 REXCVAR_DECLARE(std::string, pdz_native_draw_dump);
 REXCVAR_DECLARE(int32_t, pdz_native_draw_dump_frames);
 REXCVAR_DECLARE(int32_t, pdz_native_draw_dump_from);
@@ -267,10 +281,10 @@ namespace pdz::native
       width = tex.width;
       height = tex.height;
       const uint32_t output = OutputScale();
-      if (output && tex.scale > output && tex.width % tex.scale == 0 && tex.height % tex.scale == 0)
+      if (const uint32_t ts = uint32_t(tex.scale); output && ts > output && tex.width % ts == 0 && tex.height % ts == 0)
       {
-        width = tex.width / tex.scale * output;
-        height = tex.height / tex.scale * output;
+        width = tex.width / ts * output;
+        height = tex.height / ts * output;
       }
     }
 
@@ -473,7 +487,13 @@ namespace pdz::native
           return false;
         }
         ID3D12CommandList *lists[] = {s.list};
-        s.queue->ExecuteCommandLists(1, lists);
+        {
+          const safeexit::SubmitScope submit; // (Wed 9 Dec, safe exit)
+          if (!submit.skip)
+          {
+            s.queue->ExecuteCommandLists(1, lists);
+          }
+        }
         s.queue->Signal(s.fence, ++s.fence_value);
         s.allocator_fence[i] = s.fence_value;
         s.next_allocator = (i + 1) % kSlots;
@@ -1268,9 +1288,20 @@ namespace pdz::native
             chain.src_srv = view.srv;
             chain.lut_srv = p.lut_srv;
             chain.effect = postfx::PresentEffect();
+            streamline::ShowPlain(*dev, width, height, chain.src_srv); // (testing)
             postfx::Effect applied = postfx::Effect::kNone;
             const bool ok = RecordOutput(*dev, chain, width, height, applied);
             dev->Transition(output, state, rex::ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
+            // (Sat 5 Dec) frame generation: the same output without the HUD
+            if (streamline::Plain plain; ok && streamline::BeginPlain(*dev, width, height, out_width, out_height, plain))
+            {
+              postfx::ChainDesc bare = chain;
+              bare.output = plain.output;
+              bare.src_srv = plain.src;
+              postfx::Effect done = postfx::Effect::kNone;
+              const bool fine = RecordOutput(*dev, bare, width, height, done);
+              streamline::EndPlain(*dev, rex::graphics::null_gpu::FrameClockNs(), fine);
+            }
             // pdz_cutscene_black_detect: this Swap's front buffer sampled for the cutscene dump (off by default).
             if (pdz::csdump::WantBrightness(p.swaps))
             {
@@ -1445,6 +1476,8 @@ namespace pdz::native
       std::atomic<bool> g_bind_registered{false};
       bool g_key_was_down = false;
       uint32_t g_next = 0; // the next mark number; 0 = the folder not scanned yet
+      std::mutex g_last_mutex; // (Mon 7 Dec, p25) the last mark's native picture, for the material inspector's notes
+      std::string g_last_native;
       std::string g_dir;
 
       // TU3 guest data, read only. A value that does not look right is logged as "?".
@@ -1674,6 +1707,10 @@ namespace pdz::native
                                "0; 1 takes it, that swap then shows the emulated frame)";
         }
         r.native_path = fmt::format("{}\\mark_{:03}_native.png", dir, number);
+        {
+          std::lock_guard<std::mutex> lock(g_last_mutex);
+          g_last_native = r.native ? r.native_path : std::string();
+        }
         r.emulated_path = fmt::format("{}\\mark_{:03}_emulated.png", dir, number);
 
         const uint32_t game = Load32(base, kGameBlock);
@@ -1698,7 +1735,12 @@ namespace pdz::native
                              renderer, Flag("resolution_scale"),
                              native ? fmt::format(" (native {})", Scale()) : std::string(), Shadows());
         pdz::light_reach::RequestReport_Wed02Dec(); // (Wed 2 Dec) the light list at this mark, in the log
+        pdz::native::pt::MarkLightsWanted(); // (Fri 25 Dec, pdz_pt_mark_lights_log_Fri25Dec) Rare's lights round the camera, as the trace has them
         pdz::native::manga::ReportAtMark_Wed02Dec(); // (Wed 2 Dec) the look's clones so far
+        if (pdz::native::pt::ReadoutWanted()) // (Mon 7 Dec, part 3, testing tool) the material under the crosshair
+        {
+          REXLOG_INFO("pdz_pt_material at mark #{}: {}", number, pdz::native::pt::Readout());
+        }
         autodiff::StartMark(std::move(r));
       }
     } // namespace mark
@@ -1874,7 +1916,23 @@ namespace pdz::native
           pdz::r3::PointerPress();
         }
       }
+      // (Mon 14 Dec, testing tool) pdz_test_seq_Mon14Dec: one mark a swap while the sequence lasts (none while one is being taken)
+      static int32_t seq_seen = 0;
+      static int32_t seq_left = 0, seq_total = 0;
+      if (const int32_t n = REXCVAR_GET(pdz_test_seq_Mon14Dec); n != seq_seen)
+      {
+        seq_seen = n;
+        seq_left = seq_total = std::max(n, 0);
+      }
+      if (seq_left > 0 && !mark::g_presses.load(std::memory_order_relaxed) && !autodiff::MarkBusy() && tom::g.stage == 0)
+      {
+        --seq_left;
+        mark::g_presses.fetch_add(1, std::memory_order_relaxed);
+        REXLOG_INFO("pdz_seq: frame {} of {}: swap {}, motion {} frame {}", seq_total - seq_left, seq_total, autodiff::SwapCount() + 1,
+                    pdz::motion::Tag(), pdz::motion::Frame());
+      }
       autodiff::MarkOnSwap();
+      pdz::audit::Step(); // (Tue 15 Dec, testing tool) pdz_test_audit_Tue15Dec
       tom::Step(base);
       if (!mark::g_presses.load(std::memory_order_relaxed) || autodiff::MarkBusy() || tom::g.stage != 0)
       {
@@ -1953,6 +2011,10 @@ namespace pdz::native
   void RegisterMarkBind()
   {
     mark::g_bind_registered = true;
+    pt::NoteFullAtStart();
+    rex::ui::RegisterBind("bind_pt_full_toggle_Sat05Dec", "Delete",
+                          "Test aid: full path tracing off / on at once, to compare (only when it was on at the start)",
+                          [] { pt::ToggleFullKey(); });
     rex::ui::RegisterBind("bind_mark_spot", "F12",
                           "Test aid: mark this spot: full-resolution capture of the next frame (native, and emulated "
                           "too with the GPU plugin rendering) to logs/marks, and one pdz_mark log line (level, player "
@@ -1986,6 +2048,9 @@ namespace pdz::native
     // pdz_native_record_thread: the present delay counts from the game thread's Swap, not from the worker's OnSwap.
     const int64_t queued_us = recthread::CurrentSwapUs();
     g_present.swap_us = queued_us ? queued_us : pdz::gpusync::NowUs();
+    fxrt::HoldPoll();
+    setup_ui::LoadingBoxFirstPicture(); // (Mon 21 Dec) the one loading box ends here
+    pt::LatchFrame(); // (Fri 18 Dec night, item A) path tracing on or off, once for the whole next picture
     xeswap::g_game_swaps.store(++g_present.swaps, std::memory_order_release);
     g_present.staged_slot = -1;
     NoteRenderThread("swap");
@@ -2248,3 +2313,15 @@ REX_HOOK_RAW(sub_826F14A8)
   }
   __imp__sub_826F14A8(ctx, base);
 }
+
+namespace pdz::native
+{
+  // (Mon 7 Dec, p25) the material inspector: one F12-style mark (a full-resolution picture and the pdz_mark line), and the
+  // last mark's native picture path (empty: none yet, or the renderer was off)
+  void InspectorMarkPress() { mark::g_presses.fetch_add(1, std::memory_order_relaxed); }
+  std::string InspectorLastMarkPath()
+  {
+    std::lock_guard<std::mutex> lock(mark::g_last_mutex);
+    return mark::g_last_native;
+  }
+} // namespace pdz::native

@@ -68,20 +68,121 @@
 
 #include "../game_cvars.h"
 #include "mouse_look.h" // MouseIsLastDevice: a view change between hold frames is the mouse
+#include "snap_aim_Sat19Dec.h" // (Sat 19 Dec) snap aim from cover: CoverPoint
 
-REXCVAR_DEFINE_BOOL(pdz_cover_keep_aim_point_Tue01Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_keep_aim_point_Tue01Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets false)
                     "Cover: when Jo leans out (LT, or a tap of RT) the crosshair stays on the point it was on in cover "
                     "(a lantern, a guard), while the camera slides out with her, scoped or not. Moving the look stick "
                     "or the mouse during the lean takes over at once. Nothing under the crosshair (the sky): the view "
                     "keeps its direction. false = as before this switch (with pdz_cover_look_in_leans_Tue01Dec on the "
                     "view keeps its direction; off, Rare's own hold, which ignores characters)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_BOOL(pdz_cover_aim_anchor_Wed02Dec, false, "Gameplay",
+REXCVAR_DEFINE_BOOL(pdz_cover_aim_anchor_Wed02Dec, true, "Gameplay", // (Wed 30 Dec, 2.0: Restored's value is the default; Original sets false)
                     "Cover (needs pdz_cover_keep_aim_point_Tue01Dec): repeated pop-outs keep the SAME point: the first "
                     "pop-out's point is kept for the stay and Jo's camera is steered at it on the duck back too, so "
                     "tapping fire again and again never walks the crosshair away. The stick or the mouse picks a new "
                     "point. false = each pop-out captures where the view points (the aim could drift a little per cycle)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// (Fri 18 Dec night, item I, the owner: "crosshair on a guard's head, popped out to the left, the shot sailed straight past him") The point
+// a pop-out keeps was the first thing Rare's world ray or the bullets' ray met: a bush's hull or the cover's own edge, nearer
+// than the guard the player sees. From the shoulder that nearer point lies in another direction. With this on, the point is: with
+// a RED crosshair, where the crosshair's line passes the guard himself; otherwise where what is DRAWN under the crosshair is (Rare's depth).
+// (Sat 19 Dec, cover round A, part 2; the owner: aimed at a LANTERN from cover, popped out, the crosshair ended on the door frame; aimed at a
+// thin piece of debris, popped out, the crosshair moved off it.) His logs: the switch was OFF after a restart ("the point 7.7 m away
+// (Rare's world ray)": the wall behind the lantern, which no ray hits), and with it on the one centre pixel fell in the gap beside the
+// debris ("39.0 m away"). Now: ON by default; the depth is read over a small area at the crosshair's centre and the NEAREST surface
+// there counts (never nearer than 2.5 m: Jo and her own cover); and what is drawn NEARER than the rays' hit counts too (a lantern or
+// a strip no ray hits), not only what is farther.
+// (Sun 20 Dec, B1) THE CAUSE of every "fire from cover is off" report. Measured at the Datacore lens, Rare's code as it is against ours, 60
+// fps, 120 fps and path tracing with frame generation, a tap / a held pull / a pull with the look stick pushed 0.5: Rare's own hold ends
+// 0.09 deg off the point with the shot 1-3 cm off it in EVERY case, because it leaves the look stick alone for the 0.2 s of the lean. Our
+// pdz_cover_look_in_leans_Tue01Dec gave the stick back during the lean: 3.0-4.5 deg off and shots 38-48 cm off as soon as the stick was not
+// centred, at every frame rate; the keep-aim point, the anchor and the rest were repairs on top of that. With this switch Rare's hold
+// runs for the lean out and the lean back, for Jo, whatever those switches say. The stick works again the moment she is out.
+// (Sun 20 Dec night, A1; the owner 23:23: "it works perfectly in the original game, I don't just want to bolt fixes on") Measured at his Bridge
+// temple spot (-12488 160 6877), stick still, 10 LT pop-outs: with our cover-aim switches all off (Rare's code) each pop-out turns the view
+// +2.1 deg out and -2.1 deg back, net 0; with his settings (look in leans, keep aim point, anchor, queued fire, snappy, and the hold below)
+// every cycle left -3.0 deg: his drift. Alone: look in leans kept the first turn (+2.1) for good; the kept aim point left +0.1..0.2 a
+// cycle; queued fire and snappy alone: net 0. So with this switch the lean is Rare's own code again: the look stick during leans, the kept
+// aim point, the anchor and the Sun 20 Dec hold do not run, whatever the settings file says. Snap aim from cover only writes its target
+// into Rare's held point (Rare's steering does the rest). Queued fire (a tap fires) and snappy keep their own switches: neither turns the view.
+REXCVAR_DEFINE_BOOL(pdz_cover_aim_rare_Sun20Dec, true, "Gameplay",
+                    "Cover: leaning out and back uses Rare's own aim code, exactly as the original game: the crosshair is held on its point during "
+                    "the lean and comes back where it was, every time. Our older lean changes (the look stick during leans, the kept aim point, "
+                    "the cover anchor, the Sun 20 Dec hold) do not run. false = those switches as set (they made the aim drift about 3 degrees "
+                    "per pop-out)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// (Mon 21 Dec, fix job, item 1; the owner 12:37 / 12:39 on f63: "aim from cover still not fixed", "snap aim from cover is dead")
+// 1b, the dead snap: with pdz_cover_aim_rare_Sun20Dec on, the capture hook below returned before the snap was asked (its gate listed the
+//   older lean switches only), so no "COVER SNAP" line ever followed a press. Now, at Rare's capture for a lean-out, the snap's enemy
+//   point is written as the point Rare's lean holds: ONE step at the start of the pop-out; everything after it is Rare's code.
+// 1a, his marks 582-584 (Outpost, Jo entered from (2893 556 -4884), view yaw 5.9 pitch 0.5): reproduced to the decimal on f63 (5.90 ->
+//   6.92 out -> 3.90 back, pitch 0.50 / 0.92 / -0.32, ONCE; every later pop-out 3.90 -> 6.92 -> 3.90), and the SAME with every cover
+//   switch of ours off (5.90 -> 6.81 -> 3.78) and in the Original preset with path tracing off (5.90 -> 6.91 -> 3.89). It is Rare's own
+//   lean: in cover the crosshair line passes the cover's edge to a point 78.7 m away; when Jo is out Rare captures again along the view
+//   and finds a wall 4.6-5.7 m away under the crosshair, and the lean back is steered at that near point. Nothing of ours differs from
+//   Rare's path there, so there was nothing to remove. The same again with pdz_cover_aim_rare off too, at 60 fps (5.90 -> 6.87 -> 3.84).
+//   pdz_cover_lean_keeps_point_Mon21Dec (it goes beyond Rare: ON in Restored gameplay, never in the Original preset) keeps the lean-out's
+//   point for the lean back when the player has not aimed while out, so the view returns where it was (the owner's pass: within 0.3 deg).
+// One "pdz_cover: LEAN" line per pop-out says which code ran, the view at the press / out / back, the snap's target and Rare's points.
+REXCVAR_DEFINE_BOOL(pdz_cover_snap_rare_lean_Mon21Dec, true, "Gameplay",
+                    "Snap aim from cover while the lean is Rare's own code (pdz_cover_aim_rare_Sun20Dec): at the start of a left-trigger "
+                    "pop-out the enemy nearest the crosshair becomes the point Rare's lean holds the crosshair on. One step, then Rare's "
+                    "code alone. false = no snap from cover (as f58 to f63)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_lean_keeps_point_Mon21Dec, true, "Gameplay",
+                    "Cover, BEYOND Rare (false = Rare's own lean exactly; never applied in the Original gameplay preset): the point the "
+                    "crosshair was on when Jo leaned out is kept for the "
+                    "lean back too, unless the look stick, the mouse or a shot moved the view while she was out, so the view comes back "
+                    "exactly where it was. Rare captures a new point once she is out; where a near wall is under the crosshair then, his "
+                    "lean back ends a degree or two to the side (once; the original game does the same)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_lean_line_Mon21Dec, true, "Debug",
+                    "Log: one 'pdz_cover: LEAN' line per pop-out from cover: which lean code ran, the view's yaw and pitch at the press, "
+                    "out and back in cover, the snap's target or none, the distance of Rare's held point at each capture, the look stick")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DECLARE(bool, pdz_cover_look_in_leans_Tue01Dec);
+REXCVAR_DECLARE(std::string, pdz_gameplay_preset_Wed02Dec);
+REXCVAR_DEFINE_BOOL(pdz_cover_rare_hold_Sun20Dec, false, "Gameplay",
+                    "Cover: while Jo leans out (and back), the crosshair is held on the point it was on by Rare's own code, as in the original; "
+                    "the look stick takes over as soon as she is out. false = the look stick also moves the view during the lean (our change of "
+                    "1 Dec, which made the first shot miss)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_rare_hold_drawn_Sun20Dec, false, "Gameplay",
+                    "Cover, with pdz_cover_rare_hold_Sun20Dec: when what is DRAWN at the crosshair's centre is more than 0.5 m nearer or farther than "
+                    "the point Rare's ray found, Rare's code holds the crosshair on what is drawn. false = Rare's own point")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_aim_drawn_Fri18Dec, true, "Gameplay",
+                    "Cover (needs pdz_cover_keep_aim_point_Tue01Dec): leaning out keeps the crosshair on what the player SEES under it: "
+                    "the enemy when the crosshair is red, else what is drawn there (the nearest surface in a small area at the "
+                    "crosshair's centre). Off = the first thing a ray meets, which can be an unseen hull, or the wall behind a lantern "
+                    "no ray hits")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_cover_aim_drawn_area_px_Sat19Dec, 6.0, "Gameplay",
+                      "Cover, pdz_cover_aim_drawn_Fri18Dec: the depth is read this many pixels (of a 1280x720 picture) each way from the "
+                      "crosshair's centre and the nearest surface there counts, so a thin object beside the centre pixel is still "
+                      "taken. 0 = the centre pixel only (as before)")
+    .range(0.0, 10.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_aim_drawn_nearer_Sat19Dec, true, "Gameplay",
+                    "Cover, pdz_cover_aim_drawn_Fri18Dec: what is drawn under the crosshair also counts when it is NEARER than what the "
+                    "rays hit (a lantern or thin debris that no ray hits), from 2.5 m away. false = only when it is farther (as before)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_shot_waits_for_aim_Sat19Dec, true, "Gameplay",
+                    "Cover: the shot queued for the pop-out leaves once the crosshair is on the lean's point (within "
+                    "pdz_cover_shot_on_point_deg_Sat19Dec), at most 0.25 s after Jo is out. false = on the first frame she is out")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(pdz_cover_shot_on_point_deg_Sat19Dec, 0.3, "Gameplay",
+                      "Cover, pdz_cover_shot_waits_for_aim_Sat19Dec: how close (degrees) the crosshair must be to the lean's point")
+    .range(0.05, 5.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace pdz::native::fx
+{
+  float CrosshairDrawnCm();     // (native_fx_Tue01Dec.cpp) cm along the view, -1 = nothing / not known: the centre pixel
+  float CrosshairDrawnNearCm(); // the nearest surface in the small area round it that is at least 2.5 m away, -1 = none
+}
+int PdzCoverDrawnAreaPx_Sat19Dec() { return int(std::lround(std::clamp(double(REXCVAR_GET(pdz_cover_aim_drawn_area_px_Sat19Dec)), 0.0, 10.0))); }
+REX_EXTERN(sub_8254E1C0); // Rare's crosshair colour (viewer, object under the crosshair) -> 0 / 1 red / 2 green
 REXCVAR_DEFINE_DOUBLE(pdz_cover_keep_aim_range_m_Tue01Dec, 150.0, "Gameplay",
                       "Advanced: pdz_cover_keep_aim_point_Tue01Dec looks this far (m) for the point under the crosshair")
     .range(10.0, 500.0)
@@ -91,6 +192,7 @@ REXCVAR_DEFINE_BOOL(pdz_cover_aim_log_Tue01Dec, false, "Debug",
                     "shoulder, stance, cover type, scope, aim assist, and the crosshair's angle off the point at the "
                     "pop-out frame and at the end of the lean)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+bool PdzCoverDrawnDepthWanted_Fri18Dec() { return REXCVAR_GET(pdz_cover_aim_drawn_Fri18Dec) || REXCVAR_GET(pdz_cover_aim_log_Tue01Dec); }
 
 
 REX_EXTERN(__imp__sub_82505528);
@@ -152,7 +254,9 @@ namespace pdz::cover4
     const uint32_t game = L32(b, kGameInfo);
     return Ptr(game) && L32(b, game + 40) == 0;
   }
-  bool KeepOn() { return REXCVAR_GET(pdz_cover_keep_aim_point_Tue01Dec); }
+  bool AimRare() { return REXCVAR_GET(pdz_cover_aim_rare_Sun20Dec); }
+  bool RareHold() { return REXCVAR_GET(pdz_cover_rare_hold_Sun20Dec) && !AimRare(); }
+  bool KeepOn() { return REXCVAR_GET(pdz_cover_keep_aim_point_Tue01Dec) && !RareHold() && !AimRare(); }
   bool LogOn() { return REXCVAR_GET(pdz_cover_aim_log_Tue01Dec); }
 
   // The cover position by Rare's side / type / stance (the seven positions of the cover audit).
@@ -201,12 +305,13 @@ namespace pdz::cover4
     bool active = false;      // captured, the lean (and its blend) not over yet
     bool cancelled = false;   // the stick / mouse moved: B5's branch for the rest of it
     bool steered = false;     // Rare's steering ran this lean
+    uint32_t hold_frames = 0, steer_frames = 0; // (Sat 19 Dec) the lean's hold frames, and those Rare's steering ran on
     bool have_point = false;  // something under the crosshair within range
     bool popped = false, measured = false;
     uint32_t player = 0, camera = 0, frame = 0;
     V3 point{}, origin{};
     float rare_m = -1.0f, bullet_m = -1.0f, held_m = -1.0f;
-    const char *which = "";
+    std::string which;
     float last_yaw = 0.0f, last_pitch = 0.0f;
     bool have_last = false;
     float err_pop = -1.0f, err_end = -1.0f, zoom_last = 0.0f;
@@ -214,6 +319,8 @@ namespace pdz::cover4
     uint32_t shots = 0;
     std::string shot_text;
     uint32_t pop_frame = 0, end_frame = 0;
+    uint32_t guard = 0; // (item I) the enemy under the red crosshair at the capture
+    std::string drawn_text; // (Sat 19 Dec) what the depth said at the capture, for the lean-out line
     std::string assist;
     std::chrono::steady_clock::time_point at{};
     uint32_t count = 0;
@@ -295,6 +402,218 @@ namespace pdz::cover4
 
 using namespace pdz::cover4;
 
+// (Sat 19 Dec, snap aim round 5) the bullets' ray for the snap from cover, when Rare's depth has no answer about an enemy.
+static bool SnapCoverRay(PPCContext &ctx, uint8_t *base, const float from[3], const float to[3], float hit[3])
+{
+  V3 at{};
+  if (!BulletRay(ctx, base, V3{from[0], from[1], from[2]}, V3{to[0], to[1], to[2]}, at))
+  {
+    return false;
+  }
+  hit[0] = at.x, hit[1] = at.y, hit[2] = at.z;
+  return true;
+}
+
+// ======================================================================================================================
+// (Mon 21 Dec, fix job, item 1) One pop-out as it ran: the snap's one step at its start, the optional kept point, and one line.
+// ======================================================================================================================
+namespace
+{
+  struct PopOut
+  {
+    bool active = false;
+    uint32_t player = 0, count = 0;
+    bool rare_code = false; // pdz_cover_aim_rare_Sun20Dec at the press: the lean is Rare's own code
+    std::string code;       // which lean code, in words
+    float yaw_press = 0, pitch_press = 0, yaw_out = 0, pitch_out = 0, yaw_back0 = 0, pitch_back0 = 0;
+    bool out_seen = false, back_started = false, aimed_out = false;
+    bool out4 = false;                 // Jo's first frame fully out (state 4) is in the hold's record too: the lean's last step lands on it
+    float m_press = -1, m_out = -1, m_back = -1; // Rare's own point at each capture, m (-1 = his ray met nothing: the far point)
+    bool have_out = false, have_back = false;
+    bool snap = false, kept = false;
+    std::string snap_text;
+    V3 point{};                                   // the point held from the press: Rare's, or the snap's enemy
+    float hold_yaw = 0, hold_pitch = 0;           // the view after the newest frame of the camera hold
+    bool have_hold = false;
+    uint32_t hold_frames = 0, forced_frames = 0;  // frames of the camera hold; those our look-in-leans sent down the stick's branch
+    uint32_t hold_frame = 0xFFFFFFFFu;            // the game frame of the newest hold frame (82500F48 is passed on EVERY frame in cover)
+    float stick_lean = 0, stick_out = 0;          // the look stick's largest push during the leans / while out
+    uint32_t track_frames = 0;                    // (Mon 28 Dec) frames the look stick moved the held point on, and by how much
+    float track_yaw = 0, track_pitch = 0;
+  };
+  PopOut g_pop;
+  float Wrap(float d) { return d > 180.0f ? d - 360.0f : d < -180.0f ? d + 360.0f : d; }
+  float LookStick(const uint8_t *b, uint32_t player)
+  {
+    const uint32_t input = L32(b, player + kInputBlock);
+    if (!Ptr(input))
+    {
+      return 0.0f;
+    }
+    const float sx = LF(b, input + kLookX), sy = LF(b, input + kLookY);
+    return std::sqrt(sx * sx + sy * sy);
+  }
+  std::string Metres(bool have, float m)
+  {
+    return !have ? std::string("-") : m < 0.0f ? std::string("nothing (his far point)") : fmt::format("{:.1f} m", m);
+  }
+  // The line, and the pop-out is over. how = nullptr: Jo is back and settled in cover.
+  void PopOutLine(const uint8_t *base, const char *how)
+  {
+    PopOut &p = g_pop;
+    if (!p.active)
+    {
+      return;
+    }
+    p.active = false;
+    static uint32_t lines = 0;
+    if (!REXCVAR_GET(pdz_cover_lean_line_Mon21Dec) || lines++ >= 4000)
+    {
+      return;
+    }
+    const float yaw = LF(base, p.player + kViewYaw), pitch = LF(base, p.player + kViewPitch);
+    if (!p.out_seen && p.have_hold)
+    {
+      p.yaw_out = p.hold_yaw, p.pitch_out = p.hold_pitch, p.out_seen = true;
+    }
+    const float net = Wrap(yaw - p.yaw_press);
+    std::string view = fmt::format("yaw {:.2f} at the press", p.yaw_press);
+    if (p.out_seen)
+    {
+      view += fmt::format(", {:.2f} out ({:+.2f})", p.yaw_out, Wrap(p.yaw_out - p.yaw_press));
+    }
+    if (p.back_started && p.aimed_out)
+    {
+      view += fmt::format(", {:.2f} when the lean back began (the view moved while she was out: the stick, the mouse, a shot or Rare's aim assist)", p.yaw_back0);
+    }
+    if (how)
+    {
+      view += fmt::format(", {:.2f} now: {}", yaw, how);
+    }
+    else
+    {
+      view += fmt::format(", {:.2f} back in cover ({:+.2f}): net {:+.2f} deg", yaw, Wrap(yaw - (p.back_started ? p.yaw_back0 : p.yaw_out)), net);
+    }
+    // Rare's own step: no snap, nobody aimed, and the point he took once out is not the one he had at the press
+    const bool rare_step = !how && p.rare_code && !p.snap && !p.kept && !p.aimed_out && std::fabs(net) > 0.3f && p.stick_lean < 0.2f && p.stick_out < 0.2f;
+    REXLOG_INFO("pdz_cover: LEAN {} by {}: {} | pitch {:.2f} / {} / {:.2f} | snap: {} | Rare's point: {} at the press, {} once out, {} at the lean back{}{} | "
+                "camera hold {} frames ({} on Rare's own branch, {} sent to the stick's branch by look in leans) | look stick at most {:.2f} in the leans, "
+                "{:.2f} while out{}",
+                p.count, p.code, view, p.pitch_press, p.out_seen ? fmt::format("{:.2f}", p.pitch_out) : std::string("-"), pitch,
+                p.snap ? p.snap_text : std::string("none"), Metres(true, p.m_press), Metres(p.have_out, p.m_out), Metres(p.have_back, p.m_back),
+                p.kept ? " (the point of the press kept for the lean back: pdz_cover_lean_keeps_point_Mon21Dec)" : "",
+                rare_step ? " (RARE'S OWN STEP: once out, another surface was under the crosshair and Rare's code took it as the point)" : "",
+                p.hold_frames, p.hold_frames - p.forced_frames, p.forced_frames, p.stick_lean, p.stick_out,
+                p.track_frames ? fmt::format(" | the look stick moved the held point on {} frames of the leans, by {:+.2f} / {:+.2f} deg "
+                                             "(pdz_cover_lean_tracks_Mon28Dec)", p.track_frames, p.track_yaw, p.track_pitch)
+                               : std::string());
+  }
+  // At Rare's capture, after Rare's own ray (out_p = his hit, r3 = whether it hit). May replace the point (r3 = 1).
+  void PopOutCapture(PPCContext &ctx, uint8_t *base, uint32_t player, V3 from, V3 to, uint32_t out_p)
+  {
+    PopOut &p = g_pop;
+    const uint32_t state = L32(base, player + kState), prev = L32(base, player + kPrevState), target = L32(base, player + kTarget);
+    const bool hit = (ctx.r3.u32 & 0xFF) != 0;
+    const float m = hit ? Len(Sub(LV(base, out_p), from)) / 100.0f : -1.0f;
+    const float yaw = LF(base, player + kViewYaw), pitch = LF(base, player + kViewPitch);
+    const auto hold = [&](V3 at) {
+      SF(base, out_p, at.x);
+      SF(base, out_p + 4, at.y);
+      SF(base, out_p + 8, at.z);
+      ctx.r3.u64 = 1;
+    };
+    if (state == 2 && target == 4)
+    {
+      PopOutLine(base, "a new pop-out began");
+      p = PopOut{.count = p.count + 1};
+      p.active = true;
+      p.player = player;
+      p.rare_code = AimRare();
+      {
+        std::string on;
+        const auto add = [&](bool v, const char *name) {
+          if (v)
+          {
+            on += (on.empty() ? "" : ", ");
+            on += name;
+          }
+        };
+        add(REXCVAR_GET(pdz_cover_look_in_leans_Tue01Dec), "look in leans");
+        add(REXCVAR_GET(pdz_cover_keep_aim_point_Tue01Dec), "kept aim point");
+        add(REXCVAR_GET(pdz_cover_aim_anchor_Wed02Dec), "anchor");
+        add(REXCVAR_GET(pdz_cover_rare_hold_Sun20Dec), "the Sun 20 Dec hold");
+        p.code = p.rare_code ? fmt::format("RARE'S OWN lean code{}", on.empty() ? std::string() : fmt::format(" (on in the settings but NOT run: {})", on))
+                             : (on.empty() ? std::string("RARE'S OWN lean code (pdz_cover_aim_rare_Sun20Dec off and none of our lean switches on)")
+                                          : fmt::format("OUR older lean code ({})", on));
+      }
+      p.yaw_press = yaw, p.pitch_press = pitch;
+      p.m_press = m;
+      p.point = hit ? LV(base, out_p) : to;
+      // 1b: the snap's one step. The enemy nearest the crosshair (picked as out of cover) becomes the point Rare's lean holds.
+      const V3 d = Sub(to, from);
+      const float dl = Len(d);
+      if (p.rare_code && REXCVAR_GET(pdz_cover_snap_rare_lean_Mon21Dec) && dl > 1.0f)
+      {
+        const float f3[3] = {from.x, from.y, from.z}, d3[3] = {d.x / dl, d.y / dl, d.z / dl};
+        float sp[3] = {};
+        if (pdz::snap::CoverPoint(ctx, base, player, f3, d3, sp, &SnapCoverRay))
+        {
+          p.point = V3{sp[0], sp[1], sp[2]};
+          hold(p.point);
+          p.snap = true;
+          p.snap_text = fmt::format("{} at {:.1f} m, {:.1f} deg off the crosshair at the press", pdz::snap::CoverWho(player),
+                                    Len(Sub(p.point, from)) / 100.0f, AngleDeg(d, Sub(p.point, from)));
+        }
+      }
+      return;
+    }
+    if (!p.active || p.player != player)
+    {
+      return;
+    }
+    if (state == 4 && prev == 2)
+    {
+      p.m_out = m, p.have_out = true; // (the end of the lean-out: Rare's capture from where she is now)
+    }
+    else if (state == 2 && target == 3 && prev == 4)
+    {
+      p.m_back = m, p.have_back = true;
+      p.back_started = true;
+      p.yaw_back0 = yaw, p.pitch_back0 = pitch;
+      if (p.have_hold)
+      {
+        const float oy = p.hold_yaw, op = p.hold_pitch;
+        p.yaw_out = oy, p.pitch_out = op, p.out_seen = true;
+        p.aimed_out = std::fabs(Wrap(yaw - oy)) > 0.02f || std::fabs(pitch - op) > 0.02f;
+      }
+      // beyond Rare (Restored gameplay only): nobody aimed while she was out, so the lean back is steered at the point of the press
+      if (p.rare_code && REXCVAR_GET(pdz_cover_lean_keeps_point_Mon21Dec) && REXCVAR_GET(pdz_gameplay_preset_Wed02Dec) != "original" &&
+          p.have_hold && !p.aimed_out)
+      {
+        hold(p.point);
+        p.kept = true;
+      }
+    }
+    else if (state == 3 && prev == 2 && p.kept)
+    {
+      hold(p.point); // (the rest of the lean back's camera blend ends on the same point)
+    }
+  }
+} // namespace
+
+// (cover_round_Tue01Dec.cpp's hook before 82500C84, every frame of the cover camera's hold) forced = our look in leans sent it down the stick's branch
+void PdzCoverPopOutHoldFrame_Mon21Dec(uint32_t player, bool forced)
+{
+  PopOut &p = g_pop;
+  if (p.active && player == p.player)
+  {
+    p.hold_frame = L32(Base(), kFrameCounter);
+    ++p.hold_frames;
+    p.forced_frames += forced ? 1 : 0;
+  }
+}
+
+static void LeanTrackCapture(const uint8_t *base); // (Mon 28 Dec, at the file's end)
 // A1: Rare's capture ray at the start of a lean (r3 = &from, r4 = &to, r5 = &hit out, r6 = the player; r3 = hit).
 REX_HOOK_RAW(sub_82505528)
 {
@@ -302,7 +621,12 @@ REX_HOOK_RAW(sub_82505528)
   const bool capture = uint32_t(ctx.lr) == kCaptureCallReturn && SoloPlayerOne(base, player);
   const V3 from = capture ? LV(base, from_p) : V3{}, to = capture ? LV(base, to_p) : V3{};
   __imp__sub_82505528(ctx, base);
-  if (!capture || !(KeepOn() || LogOn()))
+  if (capture)
+  {
+    LeanTrackCapture(base); // (Mon 28 Dec) the look stick does not move the point on a capture frame
+    PopOutCapture(ctx, base, player, from, to, out_p); // (Mon 21 Dec) the snap's one step, the line's numbers
+  }
+  if (!capture || !(KeepOn() || RareHold() || LogOn()))
   {
     return;
   }
@@ -368,6 +692,7 @@ REX_HOOK_RAW(sub_82505528)
     ctx.r3.u64 = 1;
     return;
   }
+  bool seen = false; // (item I) the point comes from what is seen
   if (lean_out)
   {
     l = Lean{.count = l.count + 1};
@@ -398,6 +723,105 @@ REX_HOOK_RAW(sub_82505528)
     else
     {
       l.which = rare_hit && rare_d < 200.0f ? "nothing past 2 m (Rare pushes its near hit out x4)" : "nothing within range (the sky / far): direction kept";
+    }
+    // (Fri 18 Dec night, item I) what the player sees under the crosshair: the enemy (red), else what is drawn
+    float guard_m = -1.0f;
+    // (Sat 19 Dec) the centre pixel, or the nearest surface in the small area round it when that is clearly nearer (a thin object
+    // beside the centre pixel)
+    const float drawn_mid = pdz::native::fx::CrosshairDrawnCm();
+    const float drawn_near = PdzCoverDrawnAreaPx_Sat19Dec() > 0 ? pdz::native::fx::CrosshairDrawnNearCm() : -1.0f;
+    const bool thin = drawn_near > 0.0f && (!(drawn_mid > 0.0f) || drawn_near < drawn_mid - std::max(30.0f, 0.03f * drawn_mid));
+    const float drawn_cm = thin ? drawn_near : drawn_mid;
+    {
+      constexpr uint32_t kUnder = 0x1F34, kPosition = 48;
+      const uint32_t under = L32(base, player + kUnder);
+      if (Ptr(under))
+      {
+        rex::CallFrame frame(ctx);
+        frame.ctx.r3.u64 = player;
+        frame.ctx.r4.u64 = under;
+        sub_8254E1C0(frame.ctx, base);
+        if (frame.ctx.r3.u32 == 1)
+        {
+          const uint32_t owner = L32(base, under + 0x5C);
+          const V3 at = LV(base, under + kPosition);
+          const uint32_t who = Len(Sub(at, from)) > 1.0e5f && Ptr(owner) ? owner : under; // (a part of them: its owner)
+          const V3 to_g = Sub(LV(base, who + kPosition), from);
+          const float flat = dir0.x * dir0.x + dir0.z * dir0.z;
+          const float t = flat > 0.05f * dl * dl ? (to_g.x * dir0.x + to_g.z * dir0.z) / flat * dl
+                                                 : (to_g.x * dir0.x + to_g.y * dir0.y + to_g.z * dir0.z) / dl; // (looking steeply up or down)
+          if (t > 100.0f && t <= range)
+          {
+            l.guard = who;
+            guard_m = t / 100.0f;
+          }
+        }
+      }
+      const uint32_t views0 = L32(base, kViews);
+      const V3 cam0 = Ptr(views0) ? LV(base, views0 + 948) : from;
+      const float t_drawn = drawn_cm > 0.0f ? drawn_cm + ((cam0.x - from.x) * dir0.x + (cam0.y - from.y) * dir0.y + (cam0.z - from.z) * dir0.z) / dl : -1.0f;
+      // what is drawn counts only when it is FARTHER than the ray's hit (an unseen hull stopped the ray). Nearer, the crosshair is on the
+      // cover's own corner, a leaf or Jo, which the ray passes beside (measured at the Nightclub docks: the corner 1.6-2.2 m, the ray 2.7-8.3 m)
+      // (Sat 19 Dec) and when it is NEARER than the ray's hit, from 2.5 m (Jo and her own cover's corner are nearer than that): a
+      // lantern or a strip of debris that no ray hits, with the wall behind it held until now
+      const bool farther = l.have_point && t_drawn > l.held_m * 100.0f + 30.0f;
+      const bool nearer = REXCVAR_GET(pdz_cover_aim_drawn_nearer_Sat19Dec) && t_drawn >= 250.0f && (!l.have_point || t_drawn < l.held_m * 100.0f - 30.0f);
+      const float t_seen = guard_m > 0.0f ? guard_m * 100.0f : (farther || nearer) ? t_drawn : -1.0f;
+      l.drawn_text = fmt::format("drawn at the crosshair: centre pixel {:.1f} m, nearest in the area {:.1f} m; the rays' point {:.1f} m", drawn_mid / 100.0f,
+                                 drawn_near / 100.0f, l.have_point ? l.held_m : -1.0f);
+      if (LogOn())
+      {
+        REXLOG_INFO("pdz_cover_aim: pop-out {}: Rare's ray {:.1f} m, bullets' ray {:.1f} m, the enemy under the red crosshair {:.1f} m, drawn under the "
+                    "crosshair {:.1f} m (centre pixel {:.1f} m, nearest in the area {:.1f} m); kept by the old rule: {:.1f} m; the new rule is {}", l.count,
+                    l.rare_m, l.bullet_m, guard_m, t_drawn / 100.0f, drawn_mid / 100.0f, drawn_near / 100.0f, l.held_m,
+                    REXCVAR_GET(pdz_cover_aim_drawn_Fri18Dec) ? "ON" : "off");
+      }
+      if (KeepOn() && REXCVAR_GET(pdz_cover_aim_drawn_Fri18Dec) && t_seen > 100.0f && t_seen <= range && !(an.valid && an.player == player && AnchorOn()))
+      {
+        l.have_point = true;
+        l.point = V3{from.x + dir0.x / dl * t_seen, from.y + dir0.y / dl * t_seen, from.z + dir0.z / dl * t_seen};
+        l.held_m = t_seen / 100.0f;
+        l.which = guard_m > 0.0f ? "the enemy under the red crosshair"
+                  : thin         ? "what is drawn at the crosshair: the nearest surface in the small area (a thin object beside the centre pixel)"
+                  : nearer       ? "what is drawn under the crosshair (nearer than anything the rays hit)"
+                                 : "what is drawn under the crosshair";
+        seen = true;
+      }
+    }
+    // (Sun 20 Dec, B1) Rare's hold, on what is drawn where his ray met something else (the centre pixel only, from 2.5 m)
+    if (RareHold() && REXCVAR_GET(pdz_cover_rare_hold_drawn_Sun20Dec) && drawn_mid > 0.0f)
+    {
+      const uint32_t views1 = L32(base, kViews);
+      const V3 cam1 = Ptr(views1) ? LV(base, views1 + 948) : from;
+      const float t = drawn_mid + ((cam1.x - from.x) * dir0.x + (cam1.y - from.y) * dir0.y + (cam1.z - from.z) * dir0.z) / dl;
+      if (t >= 250.0f && t <= range && (!l.have_point || std::fabs(t - l.held_m * 100.0f) > 50.0f))
+      {
+        l.have_point = true;
+        l.point = V3{from.x + dir0.x / dl * t, from.y + dir0.y / dl * t, from.z + dir0.z / dl * t};
+        l.which = fmt::format("what is drawn at the crosshair's centre (Rare's point was {:.1f} m away)", l.held_m);
+        l.held_m = t / 100.0f;
+        seen = true;
+      }
+    }
+    // (Sat 19 Dec, snap aim from cover) the left trigger's pop-out ends ON the enemy nearest the crosshair: snap_aim_Sat19Dec.cpp
+    // picks him as out of cover (cone, range, drawn in Rare's depth, cooldown, scoped rule) along this camera's crosshair line;
+    // his point is the held point and the stay's NEW anchor (an older anchor is dropped), so the lean and the snap do not fight.
+    if (KeepOn() || RareHold()) // (Mon 21 Dec: with Rare's own lean the snap's one step is PopOutCapture's, above)
+    {
+      const float f3[3] = {from.x, from.y, from.z}, d3[3] = {dir0.x / dl, dir0.y / dl, dir0.z / dl};
+      float sp[3] = {};
+      if (pdz::snap::CoverPoint(ctx, base, player, f3, d3, sp, &SnapCoverRay))
+      {
+        if (an.valid || an.measure)
+        {
+          DropAnchor("snap aim took a new target");
+        }
+        l.have_point = true;
+        l.point = V3{sp[0], sp[1], sp[2]};
+        l.held_m = Len(Sub(l.point, from)) / 100.0f;
+        l.which = "snap aim: the enemy nearest the crosshair";
+        seen = true; // (written to Rare's held point below)
+      }
     }
     // 1a: a later pop-out of the same stay takes the anchor (no new capture from a view that may have drifted)
     if (an.valid && an.player == player && AnchorOn())
@@ -434,6 +858,7 @@ REX_HOOK_RAW(sub_82505528)
                     "pop-outs and every duck-back aim at it until the stick / mouse moves or Jo leaves this end",
                     EndName(an.end), (type_now & 0x18) ? "tall cover" : "low cover", an.crouched ? "crouched" : "standing",
                     type_now, l.held_m, l.which);
+        REXLOG_INFO("pdz_cover: ANCHOR set: {}", l.drawn_text);
       }
     }
     else if (an.measure)
@@ -444,7 +869,14 @@ REX_HOOK_RAW(sub_82505528)
     }
   }
   // The held point for Rare's steering: ours when it is the bullets' (only with the switch on).
-  if (KeepOn() && use_bullet)
+  if (seen)
+  {
+    SF(base, out_p, l.point.x);
+    SF(base, out_p + 4, l.point.y);
+    SF(base, out_p + 8, l.point.z);
+    ctx.r3.u64 = 1;
+  }
+  else if (KeepOn() && use_bullet)
   {
     SF(base, out_p, bullet_at.x);
     SF(base, out_p + 4, bullet_at.y);
@@ -461,6 +893,32 @@ REX_HOOK_RAW(sub_82505528)
                   state, prev, target, rare_d / 100.0f, bullet_d / 100.0f, KeepOn() && use_bullet ? ": the bullets' hit held" : "");
     }
   }
+}
+
+// (Sun 20 Dec night, A1) for cover_round_Tue01Dec.cpp: the lean is Rare's own code (B5's look in leans and its shoulder-swap keep do not run)
+bool PdzCoverAimRare_Sun20Dec() { return AimRare(); }
+
+// (Sun 20 Dec, B1) Rare's own hold for this frame of the cover camera's hold? Every frame of it passes here: the lean out, the lean back and
+// the rest of their blend are Rare's; the swap to the other shoulder, the crouch toggle and the entry keep B5's free look.
+bool PdzCoverRareHold_Sun20Dec(uint32_t player)
+{
+  static bool s_lean = false;
+  if (!RareHold())
+  {
+    return false;
+  }
+  const uint8_t *b = Base();
+  const uint32_t state = L32(b, player + kState);
+  if (state == 2)
+  {
+    const uint32_t target = L32(b, player + kTarget);
+    s_lean = target == 4 || (target == 3 && L32(b, player + kPrevState) == 4);
+  }
+  else if (state != 3 && state != 4)
+  {
+    s_lean = false;
+  }
+  return s_lean;
 }
 
 // A1: the steering decision at 82500C84 (cover_round_Tue01Dec.cpp's B5 hook asks first): 1 = Rare's steering (r11 =
@@ -482,6 +940,7 @@ int PdzCoverKeepAimSteer_Tue01Dec(uint32_t player)
   {
     return 0;
   }
+  ++l.hold_frames;
   uint8_t *b = Base();
   // the stick or the mouse since the last hold frame: the player aims
   if (!l.cancelled)
@@ -508,12 +967,48 @@ int PdzCoverKeepAimSteer_Tue01Dec(uint32_t player)
     return 0;
   }
   l.steered = true;
+  ++l.steer_frames;
   return 1;
+}
+
+// (Sat 19 Dec, cover round A) may the shot queued for the pop-out leave now? True once the crosshair is on the lean's point (or
+// there is no point to be on: nothing under the crosshair, the player aims himself, the lean is over). deg = the angle, -1 = no point.
+bool PdzCoverShotMayLeave_Sat19Dec(uint8_t *base, uint32_t player, float &deg)
+{
+  deg = -1.0f;
+  const Lean &l = g_lean;
+  if (!KeepOn() || !l.active || l.player != player || !l.have_point || l.cancelled)
+  {
+    return true;
+  }
+  const uint32_t views = L32(base, kViews);
+  if (!Ptr(views))
+  {
+    return true;
+  }
+  const V3 cam = LV(base, views + 948);
+  deg = AngleDeg(Sub(LV(base, player + kAutoAim + kAimPoint), cam), Sub(l.point, cam));
+  return !REXCVAR_GET(pdz_cover_shot_waits_for_aim_Sat19Dec) || !(deg > float(REXCVAR_GET(pdz_cover_shot_on_point_deg_Sat19Dec)));
 }
 
 // A1, at 82500F48 (after either branch wrote the view): the view the hold left, to see the next frame's mouse.
 void PdzCoverKeepAimAfterHold_Tue01Dec(PPCRegister &r31)
 {
+  // (Mon 21 Dec) the view each frame of the HOLD left. This place is passed on every frame in cover, so only a frame the hold's own
+  // test (82500C84, PdzCoverPopOutHoldFrame_Mon21Dec) was reached on counts: the view after it is the stick's, the mouse's or a shot's.
+  // The first frame she is fully out counts too: the lean's last step is written on it, with the hold's test no longer reached.
+  if (PopOut &p = g_pop; p.active && r31.u32 == p.player)
+  {
+    const uint8_t *pb = Base();
+    const bool first_out = !p.back_started && !p.out4 && L32(pb, r31.u32 + kState) == 4;
+    if (first_out || p.hold_frame == L32(pb, kFrameCounter))
+    {
+      p.hold_yaw = LF(pb, r31.u32 + kViewYaw);
+      p.hold_pitch = LF(pb, r31.u32 + kViewPitch);
+      p.have_hold = true;
+      p.out4 = p.out4 || first_out;
+    }
+  }
   Lean &l = g_lean;
   if (!l.active || r31.u32 != l.player)
   {
@@ -529,6 +1024,27 @@ void PdzCoverKeepAimAfterHold_Tue01Dec(PPCRegister &r31)
 // point (the measurement), and the bend held off while the view steers. True = drop the bend.
 bool PdzCoverKeepAimAfterAim_Tue01Dec(uint8_t *base, uint32_t player, uint32_t autoaim)
 {
+  if (PopOut &p = g_pop; p.active && player == p.player) // (Mon 21 Dec) the pop-out's line: the look stick, and its end
+  {
+    const uint32_t st = L32(base, player + kState);
+    const float stick = LookStick(base, player);
+    if (st == 2)
+    {
+      p.stick_lean = std::max(p.stick_lean, stick);
+    }
+    else if (st == 4)
+    {
+      p.stick_out = std::max(p.stick_out, stick);
+    }
+    if (st == 0 || st == 1 || st == 5)
+    {
+      PopOutLine(base, p.back_started ? "Jo left cover during the lean back" : "Jo left cover while she was out");
+    }
+    else if (p.back_started && st == 3 && LF(base, player + kBlendTimer) <= 0.0f)
+    {
+      PopOutLine(base, nullptr);
+    }
+  }
   Lean &l = g_lean;
   Anchor &an = g_anchor;
   bool back_hold = false;
@@ -653,6 +1169,23 @@ bool PdzCoverKeepAimAfterAim_Tue01Dec(uint8_t *base, uint32_t player, uint32_t a
     l.measured = true;
     l.end_frame = frame;
     l.err_end = err;
+    // (Sat 19 Dec) one always-on line per lean-out: was the view steered at the point on every frame, and where the crosshair ended
+    if (KeepOn() && l.have_point && AnchorLine())
+    {
+      REXLOG_INFO("pdz_cover: ANCHOR lean-out {} at shoulder {}: {} ({} of {} frames); the crosshair {} off the point on the first frame out, {} "
+                  "at the end of the lean-out; the point {:.1f} m away ({})",
+                  l.count, EndName(l.end),
+                  l.cancelled ? "the player aimed (look stick / mouse): steering stopped" : l.steer_frames == l.hold_frames && l.steer_frames ? "steered at the point on EVERY frame"
+                                                                                           : l.steer_frames ? "steered on SOME frames only" : "NOT steered",
+                  l.steer_frames, l.hold_frames, l.err_pop >= 0.0f ? fmt::format("{:.2f} deg", l.err_pop) : std::string("-"),
+                  err >= 0.0f ? fmt::format("{:.2f} deg", err) : std::string("-"), l.held_m, l.which);
+    }
+    if (RareHold() && l.have_point && AnchorLine())
+    {
+      REXLOG_INFO("pdz_cover: RARE'S HOLD, lean-out {} at shoulder {}: the crosshair {} off the point on the first frame out, {} at the end of the "
+                  "lean-out; the point {:.1f} m away ({}); {}", l.count, EndName(l.end), l.err_pop >= 0.0f ? fmt::format("{:.2f} deg", l.err_pop) : std::string("-"),
+                  err >= 0.0f ? fmt::format("{:.2f} deg", err) : std::string("-"), l.held_m, l.which, l.drawn_text);
+    }
     if (LogOn())
     {
       const uint32_t side = L32(base, player + kSide), type = L32(base, player + kType);
@@ -686,8 +1219,10 @@ bool PdzCoverKeepAimAfterAim_Tue01Dec(uint8_t *base, uint32_t player, uint32_t a
 // A1: one hitscan shot (ai_behaviour_debug.cpp's sub_8223FC00 hook, before Rare's: r3 the shooter, r5 &origin, r6
 // &aim point), log only: how far Jo's shot line passes the captured point during a lean. (Measured Tue 1 Dec night:
 // Rare's shot goes along the camera's crosshair line, so a crosshair on the point is a shot through it; no correction.)
+static void LeanTrackShot(const uint8_t *base, uint32_t shooter, uint32_t origin_p, uint32_t aim_p); // (Mon 28 Dec, at the file's end; log only)
 void PdzCoverKeepAimShot_Tue01Dec(uint8_t *base, uint32_t shooter, uint32_t origin_p, uint32_t aim_p)
 {
+  LeanTrackShot(base, shooter, origin_p, aim_p);
   Lean &l = g_lean;
   if (!l.active || !l.have_point || l.measured || !LogOn() || !Ptr(origin_p) || !Ptr(aim_p))
   {
@@ -709,6 +1244,12 @@ void PdzCoverKeepAimShot_Tue01Dec(uint8_t *base, uint32_t shooter, uint32_t orig
   if (l.shot_text.size() < 200)
   {
     l.shot_text += fmt::format("{}{:.0f} cm", l.shot_text.empty() ? "" : ", ", lp * std::sin(AngleDeg(to_a, to_p) * 0.0174533f));
+    if (Ptr(l.guard)) // (item I) how far to the side of the enemy's middle the shot's line goes
+    {
+      const V3 to_g = Sub(LV(base, l.guard + 48), o);
+      const float flat = std::sqrt(to_a.x * to_a.x + to_a.z * to_a.z);
+      l.shot_text += fmt::format(" (beside the enemy's middle: {:.0f} cm)", flat > 1.0f ? std::fabs(to_g.x * to_a.z - to_g.z * to_a.x) / flat : -1.0f);
+    }
   }
 }
 // ======================================================================================================================
@@ -763,4 +1304,201 @@ void PdzCoverFireStepLog_Tue01Dec(PPCRegister &r27, PPCRegister &r28, PPCRegiste
               Ptr(mode) ? int(b[mode + 45]) : -1, Ptr(mode) ? int(b[mode + 46]) : -1, Ptr(mode) ? int(b[mode + 52]) : -1,
               L32(b, player + kState), L32(b, player + kTarget), LF(b, player + kZoom), held, pressed,
               int32_t(L32(b, r30.u32 + 0x524)), LF(b, r30.u32 + 0x554));
+}
+
+// ---- (Mon 28 Dec, the last job before 2.0, item 7; the owner: "her tracking left and right is stopping again as she leans in and out")
+// Since Sun 20 Dec the lean is Rare's own code: for the 0.2 s of a lean out or a lean back the view is set every frame from the cover
+// camera towards the point Rare holds (82500CE0-82500E0C), so what the look stick turned in that frame is thrown away: a player who follows
+// a walking guard feels the tracking stop. Approved by the owner: while she leans, the stick MOVES the point Rare's lean holds.
+//   - Rare's own look update (sub_825B3AC0, look_tuning.cpp's hook) still runs on every frame of the lean; what it turned the view by in
+//     that frame (Rare's look model: his turn speed, acceleration, sensitivity, the cover's own scale) is noted here.
+//   - On the next frame of Rare's hold the held point (+16 and +128 of the cover camera block, sub_825000E0's answer: Rare's capture
+//     stores it at both, 82500BD0; a change of +16 alone did not reach the view) is turned about the cover
+//     camera (+0x1C88) by exactly that yaw and pitch, at its own distance. Rare's hold then sets the view at it as always: the crosshair is
+//     on the point, and the shot goes along the crosshair's line (Rare's own, untouched). Spread is not touched.
+//   - Look stick at rest: nothing is written, the lean is byte for byte as before (a shot's kick and the aim assist are not the stick).
+//   - Not when the held point is within 2 m of Jo's place in cover (the crosshair was on her own cover; 2 m is Rare's own measure for
+//     "this is the cover wall"): seen from the cover camera a small turn of so near a point is a large one (measured: 2 deg became 7).
+//   - Not on a frame Rare captured a point (the capture is along the view, which already has that frame's turn), not in the Original
+//     gameplay preset, not with our older lean code (pdz_cover_aim_rare_Sun20Dec off).
+REXCVAR_DEFINE_BOOL(pdz_cover_lean_tracks_Mon28Dec, true, "Gameplay",
+                    "Cover, BEYOND Rare (never applied in the Original gameplay preset): while Jo leans out or back (about 0.2 s) the look "
+                    "stick keeps turning the aim, at Rare's own turn speed: it moves the point Rare's lean holds the crosshair on, so "
+                    "following a moving guard does not stop for the lean and the shot still goes where the crosshair is. Look stick at "
+                    "rest: exactly as before. false = Rare's lean exactly (the stick does nothing during the lean)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_cover_lean_tracks_log_Mon28Dec, false, "Debug",
+                    "Log: one 'pdz_cover: TRACK' line per frame of Rare's lean hold: the look stick, what Rare's look update turned the "
+                    "view by, whether the held point was moved, the view")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace
+{
+  constexpr uint32_t kCoverCamera = 0x1C88; // the cover camera's place this frame (Rare's hold reads it into f28-f30)
+  struct LeanTrack
+  {
+    uint32_t block_player = 0, block = 0, block_frame = 0xFFFFFFFFu; // sub_825000E0's answer this frame: the cover camera block
+    uint32_t look_player = 0;
+    float dyaw = 0, dpitch = 0;              // what Rare's look update turned the view by since the last frame of the hold, degrees
+    uint32_t hold_frame = 0xFFFFFFFFu;       // the newest game frame Rare's hold ran on
+    uint32_t capture_frame = 0xFFFFFFFFu;    // the newest game frame Rare captured a point on
+  };
+  LeanTrack g_track;
+} // namespace
+REX_EXTERN(__imp__sub_825000E0);
+// The cover camera block of a player (r3): one call per frame of the cover update, before the hold.
+REX_HOOK_RAW(sub_825000E0)
+{
+  const uint32_t player = ctx.r3.u32;
+  __imp__sub_825000E0(ctx, base);
+  if (player == L32(base, kPlayerOne))
+  {
+    g_track.block_player = player;
+    g_track.block = ctx.r3.u32;
+    g_track.block_frame = L32(base, kFrameCounter);
+  }
+}
+// (look_tuning.cpp, after Rare's on-foot look update) what it turned the owner's view by, degrees
+void PdzCoverLeanNoteLook_Mon28Dec(uint32_t owner, float dyaw, float dpitch)
+{
+  LeanTrack &t = g_track;
+  if (owner != t.look_player)
+  {
+    t.look_player = owner;
+    t.dyaw = t.dpitch = 0.0f;
+  }
+  t.dyaw += dyaw;
+  t.dpitch += dpitch;
+}
+// (the capture hook above, on Rare's capture for Jo)
+static void LeanTrackCapture(const uint8_t *base) { g_track.capture_frame = L32(base, kFrameCounter); }
+// (cover_round_Tue01Dec.cpp's hook before 82500C84, every frame of the cover camera's hold) rare_hold = Rare's hold branch runs next
+void PdzCoverLeanTrack_Mon28Dec(uint32_t player, bool rare_hold)
+{
+  LeanTrack &t = g_track;
+  uint8_t *b = Base();
+  const uint32_t frame = L32(b, kFrameCounter);
+  const float dyaw = t.look_player == player ? t.dyaw : 0.0f, dpitch = t.look_player == player ? t.dpitch : 0.0f;
+  t.dyaw = t.dpitch = 0.0f;
+  if (!rare_hold)
+  {
+    return;
+  }
+  const uint32_t since = frame - t.hold_frame;
+  t.hold_frame = frame;
+  const bool log = REXCVAR_GET(pdz_cover_lean_tracks_log_Mon28Dec);
+  const char *why = nullptr;
+  float stick = 0.0f;
+  if (since == 0)
+  {
+    return; // (the same game frame twice: nothing new)
+  }
+  if (since > 2)
+  {
+    why = "the first frame of this hold";
+  }
+  else if (t.capture_frame == frame)
+  {
+    why = "Rare captured a point on this frame";
+  }
+  else if (dyaw == 0.0f && dpitch == 0.0f)
+  {
+    why = "the look update turned nothing";
+  }
+  else if (!REXCVAR_GET(pdz_cover_lean_tracks_Mon28Dec))
+  {
+    why = "the switch is off";
+  }
+  else if (!AimRare() || REXCVAR_GET(pdz_gameplay_preset_Wed02Dec) == "original")
+  {
+    why = "not Rare's lean code, or the Original gameplay preset";
+  }
+  else if (!SoloPlayerOne(b, player) || t.block_frame != frame || t.block_player != player || !Ptr(t.block))
+  {
+    why = "not Jo alone, or no cover camera this frame";
+  }
+  else if (!((stick = LookStick(b, player)) > 0.0f))
+  {
+    why = "the look stick is at rest";
+  }
+  bool moved = false;
+  if (!why)
+  {
+    const V3 cam = LV(b, player + kCoverCamera);
+    const V3 v = Sub(LV(b, t.block + 128), cam);
+    const float h = std::sqrt(v.x * v.x + v.z * v.z), d = std::sqrt(h * h + v.y * v.y);
+    const float own = Len(Sub(LV(b, t.block + 128), LV(b, player + kCoverAnchor)));
+    if (own < 200.0f || !(d > 1.0f))
+    {
+      // The point is within 2 m of Jo's own place in cover (Rare's own measure for "this is the cover wall", 82500B58): the crosshair was
+      // on her own cover. From the cover camera a small turn of so near a point is a large one (measured: 2 deg became 7), so it is left alone.
+      why = "the held point is within 2 m of Jo (her own cover)";
+    }
+    else if (std::isfinite(d) && std::isfinite(dyaw) && std::isfinite(dpitch))
+    {
+      // Rare's hold: yaw = the angle of (x, z) from +z, pitch = minus the rise (82500CE0-82500DF8); the view's fields are degrees
+      const float k = 0.017453292f;
+      const float yaw = std::atan2(v.x, v.z) + dyaw * k;
+      const float pitch = std::clamp(-std::atan2(v.y, h) + dpitch * k, -1.5f, 1.5f);
+      const V3 at{cam.x + d * std::sin(yaw) * std::cos(pitch), cam.y - d * std::sin(pitch), cam.z + d * std::cos(yaw) * std::cos(pitch)};
+      // (Rare's capture stores the point twice, +16 and +128: 82500BD0. Measured: a change of +16 alone does not reach the view.)
+      for (const uint32_t at_p : {t.block + 16, t.block + 128})
+      {
+        SF(b, at_p, at.x);
+        SF(b, at_p + 4, at.y);
+        SF(b, at_p + 8, at.z);
+      }
+      if (PopOut &p = g_pop; p.active && p.player == player)
+      {
+        p.point = at; // (the point kept for the lean back is the one the player moved)
+        ++p.track_frames;
+        p.track_yaw += dyaw;
+        p.track_pitch += dpitch;
+      }
+      moved = true;
+    }
+    else
+    {
+      why = "no point to move";
+    }
+  }
+  if (log)
+  {
+    static uint32_t lines = 0;
+    if (lines++ < 6000)
+    {
+      REXLOG_INFO("pdz_cover: TRACK frame {} state {} -> {}: look stick {:.2f}, the look update turned {:+.3f} / {:+.3f} deg, view {:.3f} / {:.3f} "
+                  "before the hold: {}",
+                  frame, L32(b, player + kState), L32(b, player + kTarget), LookStick(b, player), dyaw, dpitch, LF(b, player + kViewYaw),
+                  LF(b, player + kViewPitch), moved ? "the held point MOVED by it" : why);
+    }
+  }
+}
+// (log only, pdz_cover_lean_tracks_log_Mon28Dec) a shot by Jo on a frame of Rare's lean hold: the shot's line against the crosshair's line
+// (the rendered camera towards the crosshair's far point) and against the point the lean holds
+static void LeanTrackShot(const uint8_t *base, uint32_t shooter, uint32_t origin_p, uint32_t aim_p)
+{
+  if (!REXCVAR_GET(pdz_cover_lean_tracks_log_Mon28Dec) || !Ptr(origin_p) || !Ptr(aim_p))
+  {
+    return;
+  }
+  const LeanTrack &t = g_track;
+  const uint32_t jo = L32(base, kPlayerOne);
+  if (!Ptr(jo) || (shooter != jo && !(Ptr(shooter) && L32(base, shooter + 0x5C) == jo)))
+  {
+    return;
+  }
+  const uint32_t frame = L32(base, kFrameCounter);
+  if (frame - t.hold_frame > 2 || !Ptr(t.block))
+  {
+    return;
+  }
+  const V3 o = LV(base, origin_p), a = LV(base, aim_p), point = LV(base, t.block + 128);
+  const uint32_t views = L32(base, kViews);
+  const V3 cam = Ptr(views) ? LV(base, views + 948) : o;
+  const V3 cross = LV(base, jo + kAutoAim + kAimPoint);
+  const float dp = Len(Sub(point, o)), dc = Len(Sub(point, cam));
+  REXLOG_INFO("pdz_cover: TRACK SHOT frame {} (the hold's newest frame {}): the shot's line and the crosshair's line are {:.3f} deg apart | the held point is "
+              "{:.1f} m away: the shot's line passes it by {:.1f} cm, the crosshair's line by {:.1f} cm | switch {}",
+              frame, t.hold_frame, AngleDeg(Sub(a, o), Sub(cross, cam)), dp / 100.0f, dp * std::sin(AngleDeg(Sub(a, o), Sub(point, o)) * 0.0174533f),
+              dc * std::sin(AngleDeg(Sub(cross, cam), Sub(point, cam)) * 0.0174533f), REXCVAR_GET(pdz_cover_lean_tracks_Mon28Dec) ? "on" : "off");
 }

@@ -60,10 +60,10 @@ namespace pdz::native
     struct RtHead { UINT count, single_range, has_ds, pad; D3D12_CPU_DESCRIPTOR_HANDLE ds; };
     struct ClearDepthHead { D3D12_CPU_DESCRIPTOR_HANDLE view; D3D12_CLEAR_FLAGS flags; FLOAT depth; UINT stencil; UINT rects; };
     struct ClearColorHead { D3D12_CPU_DESCRIPTOR_HANDLE view; FLOAT rgba[4]; UINT rects, pad; };
-    // kCall: `fn` runs with the real list and the payload, in order
+    // kCall (effects lab, ported from the parked RT prototype): `fn` runs with the real list and the payload, in order
     // with everything else.
     using CallFn = void (*)(ID3D12GraphicsCommandList *list, const void *data);
-    struct Call { CallFn fn; uint8_t data[56]; };
+    struct Call { CallFn fn; uint8_t data[120]; }; // (Sun 6 Dec) 56 -> 120: the path tracing's ten root addresses
   } // namespace reclist
 
   class RecList
@@ -101,7 +101,7 @@ namespace pdz::native
       kBeginQuery,
       kEndQuery,
       kResolveQueryData,
-      kCall, // a function with a small payload, for calls with no record here
+      kCall, // the effects lab (native_fx_rt_Tue01Dec.cpp): a function with a small payload, for calls with no record here
       kCount
     };
 
@@ -261,7 +261,7 @@ namespace pdz::native
       }
       Put(Op::kOMSetStencilRef, &ref, sizeof(ref));
     }
-    // The effects lab: any other call on the list, in order (at most 56 bytes of arguments, copied).
+    // The effects lab: any other call on the list, in order (at most 120 bytes of arguments, copied).
     void Call(reclist::CallFn fn, const void *data, uint32_t bytes)
     {
       reclist::Call args{};

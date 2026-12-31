@@ -158,6 +158,10 @@ REXCVAR_DEFINE_BOOL(pdz_counterop_test_river_checkpoint, false, "Testing",
                     "'restart from checkpoint' bit 82E426F8 0x20 is set before the level script's Setup): the script "
                     "itself puts the agent and Jack at the hovercraft and Jack's own task goes to its gun")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_river_checkpoint_Fri25Dec, false, "Testing",
+                    "TESTING TOOL (Fri 25 Dec, the causes job, item 3): the same in single-player: the River starts from Rare's "
+                    "own mid-level checkpoint (the level's later state, Jo and Jack at the hovercraft). Give it at the start")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_INT32(pdz_counterop_test_river_agent_board, 0, "Testing",
                      "TESTING TOOL (counter-op, River): each change to a value above 0, while the agent is not in a "
                      "hovercraft: 1 = she is moved (Rare's move) onto her own hovercraft (script prop 7), 1.2 m above "
@@ -586,7 +590,7 @@ namespace counter_op_river
   // Round 13b r: TESTING TOOL, counter_op_triggers.cpp's Setup hook, before Rare's call.
   void PreSetup(uint8_t *base)
   {
-    if (!REXCVAR_GET(pdz_counterop_test_river_checkpoint) || !PdzCounterOpOn())
+    if (!(REXCVAR_GET(pdz_counterop_test_river_checkpoint) && PdzCounterOpOn()) && !REXCVAR_GET(pdz_test_river_checkpoint_Fri25Dec))
     {
       return;
     }

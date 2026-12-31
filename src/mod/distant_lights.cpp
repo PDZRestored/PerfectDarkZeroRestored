@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -57,6 +58,34 @@
 #include "../pdz_version.h"
 #include "guest_readable_Sat21Nov.h" // Sun 22 Nov night (audit): the room chain read only where mapped
 
+// (Fri 25 Dec, the causes job, item 2: which of Rare's lights lights a face) TESTING, off by default
+REXCVAR_DEFINE_INT32(pdz_test_rare_light_Fri25Dec, 0, "Testing",
+                     "TESTING TOOL (Fri 25 Dec): Rare lights everything with its level lights drawn one by one. Not 0: each time "
+                     "the number changes, every light Rare draws in the next quarter second is logged once ('pdz_rare_light:' "
+                     "lines: its id, kind, place, reach, colour, distance from the eye), and the lights named in "
+                     "pdz_test_rare_light_skip_Fri25Dec are left out of Rare's own picture and of the traced lights. 0 = off "
+                     "(nothing is read)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(pdz_test_rare_light_skip_Fri25Dec, "", "Testing",
+                      "TESTING TOOL (Fri 25 Dec), with pdz_test_rare_light_Fri25Dec not 0: light ids (as the list prints them, "
+                      "hex, comma separated) left out. 'keep:' before the ids = every OTHER light is left out. Read ten times "
+                      "a second")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_river_key_Wed30Dec, false, "Testing",
+                    "TESTING (Wed 30 Dec): the developer key Backspace steps through the River test (pdz_test_river_step_Fri25Dec). "
+                    "Off (the default, in every copy) = Backspace does nothing")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_INT32(pdz_test_river_step_Fri25Dec, 0, "Testing",
+                     "TESTING (Fri 25 Dec, the causes job, River: the flicker on the hovercraft ride): the step of the River test. "
+                     "The developer key Backspace moves to the next one; each step changes ONE thing of the path tracing and shows "
+                     "its name on screen and in the log. 0 = normal (everything as it was). (Sat 26 Dec, the River rocks) 1 to 4 = one "
+                     "of that day's four changes OFF: 1 the rock's shine starts at the depth's point again, 2 the level's rounding is "
+                     "not counted, 3 cut-out layers are passed again, 4 the motion comes from the depth's point again. 5 / 6 = which "
+                     "piece (white = two traced surfaces within 1 cm / 5 cm), 7 = Rare's blended layers not in the colour guide, 8 = "
+                     "not lit as their surface, 9 = the bounced light's level by place off, 10 = flashes (sparks, shots, explosions) "
+                     "give no light")
+    .range(0, 10)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_fix_distant_lights, false, "Gameplay",
                     "Game fix (Rare's bug, on a real Xbox 360 too): lights (lit windows, lamps) are kept or dropped by "
                     "their straight distance from the camera instead of their depth along the view direction, so "
@@ -205,6 +234,89 @@ namespace pdz::transwater
 {
   void ShowStatus(const std::string &text, int seconds); // the on-screen label (transparency_water.cpp)
 }
+
+// (Fri 25 Dec, the causes job, River: pdz_test_river_step_Fri25Dec) THE HOVERCRAFT RIDE'S FLICKER, FOR THE TESTER'S OWN RIDE.
+// The fault shows on the tester's ride at the level's end (third person, the craft at speed, its flames) and in none of the
+// scripted runs, so the test goes to where the fault is: one key (Backspace) steps through views and rules of the path
+// tracing, ONE changed at a time, the step's name on screen and in the log. Step 0 puts everything back as it was.
+// Nothing here changes anything unless the key is pressed or the switch is set
+namespace pdz::river_test
+{
+  struct Step
+  {
+    const char *label;
+    const char *name[2];
+    const char *value[2];
+  };
+  constexpr Step kSteps[] = {
+      {"River test 0 of 10: NORMAL (today's four changes ON)", {nullptr, nullptr}, {nullptr, nullptr}},
+      // (Sat 26 Dec, the River rocks) that day's four changes, each OFF as its own step: the tester starts with them on
+      {"River test 1 of 10: OFF: the shine on the rock is tested from the traced rock (it is tested from the depth picture again)",
+       {"pdz_pt_highlight_on_traced_Sat26Dec", nullptr}, {"false", nullptr}},
+      {"River test 2 of 10: OFF: the level's own rounding is counted (the same allowance on every level again)",
+       {"pdz_pt_round_level_Sat26Dec", nullptr}, {"false", nullptr}},
+      {"River test 3 of 10: OFF: rays start on a cut-out layer (they start on the surface under it again)",
+       {"pdz_pt_start_cutout_Sat26Dec", nullptr}, {"false", nullptr}},
+      {"River test 4 of 10: OFF: the picture's motion comes from the traced rock (it comes from the depth picture again)",
+       {"pdz_pt_motion_traced_Sat26Dec", nullptr}, {"false", nullptr}},
+      {"River test 5 of 10: which piece (flat colours). WHITE = two traced surfaces within 1 cm of each other",
+       {"pdz_pt_dlss_view_Fri04Dec", "pdz_test_pt_guide_pieces_Fri25Dec"}, {"4", "1"}},
+      {"River test 6 of 10: which piece (flat colours). WHITE = two traced surfaces within 5 cm of each other",
+       {"pdz_pt_dlss_view_Fri04Dec", "pdz_test_pt_guide_pieces_Fri25Dec"}, {"4", "2"}},
+      {"River test 7 of 10: Rare's blended layers (snow on rock) are NOT in the colour guide", {"pdz_pt_layer_guide_Tue22Dec", nullptr}, {"false", nullptr}},
+      {"River test 8 of 10: Rare's blended layers do NOT take their surface's light", {"pdz_pt_layer_light_as_base_Tue22Dec", nullptr}, {"false", nullptr}},
+      {"River test 9 of 10: the bounced light's level by place is OFF", {"pdz_pt_bounce_rare_level_Fri18Dec", nullptr}, {"false", nullptr}},
+      {"River test 10 of 10: flashes (sparks, shots, explosions) give NO light", {"pdz_pt_full_flash_lights_Thu03Dec", nullptr}, {"false", nullptr}},
+  };
+  constexpr int kStepCount = int(sizeof(kSteps) / sizeof(kSteps[0]));
+  constexpr const char *kCvars[] = {"pdz_pt_dlss_view_Fri04Dec",         "pdz_test_pt_guide_pieces_Fri25Dec",
+                                    "pdz_pt_layer_guide_Tue22Dec",       "pdz_pt_layer_light_as_base_Tue22Dec",
+                                    "pdz_pt_bounce_rare_level_Fri18Dec", "pdz_pt_full_flash_lights_Thu03Dec",
+                                    "pdz_pt_highlight_on_traced_Sat26Dec", "pdz_pt_round_level_Sat26Dec",
+                                    "pdz_pt_start_cutout_Sat26Dec",      "pdz_pt_motion_traced_Sat26Dec"};
+  constexpr size_t kCvarCount = sizeof(kCvars) / sizeof(kCvars[0]);
+  std::atomic<int> g_applied{0};
+  std::mutex g_mutex;
+  bool g_saved_once = false;
+  std::string g_saved[kCvarCount];
+
+  void Apply(int step)
+  {
+    step = step < 0 || step >= kStepCount ? 0 : step;
+    if (step == g_applied.load(std::memory_order_relaxed))
+    {
+      return; // (the every-frame case: one compare)
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (step == g_applied.load(std::memory_order_relaxed))
+    {
+      return;
+    }
+    if (!g_saved_once)
+    {
+      for (size_t i = 0; i < kCvarCount; ++i)
+      {
+        g_saved[i] = rex::cvar::GetFlagByName(kCvars[i]);
+      }
+      g_saved_once = true;
+    }
+    for (size_t i = 0; i < kCvarCount; ++i)
+    {
+      rex::cvar::SetFlagByName(kCvars[i], g_saved[i]);
+    }
+    const Step &s = kSteps[step];
+    for (int i = 0; i < 2; ++i)
+    {
+      if (s.name[i])
+      {
+        rex::cvar::SetFlagByName(s.name[i], s.value[i]);
+      }
+    }
+    g_applied.store(step, std::memory_order_relaxed);
+    REXLOG_INFO("pdz_river_test: {}", s.label);
+    pdz::transwater::ShowStatus(s.label, 8);
+  }
+} // namespace pdz::river_test
 
 namespace
 {
@@ -422,9 +534,98 @@ namespace
     return f;
   }
 
+  // (Fri 25 Dec, pdz_test_rare_light_Fri25Dec) the leave-out list, read ten times a second while the tool is on
+  struct TestLights
+  {
+    std::mutex m;
+    std::vector<uint32_t> ids;
+    bool keep = false;
+    int listed_for = 0;
+    std::chrono::steady_clock::time_point read{}, list_until{};
+    std::vector<uint64_t> logged;
+  } g_test_lights;
+  // true = this light is left out. Also logs the light once when a list was asked for (list = Rare's own draw of it)
+  bool TestLightOut(const uint8_t *base, uint32_t light, uint32_t view, uint32_t b, bool list)
+  {
+    const int mode = REXCVAR_GET(pdz_test_rare_light_Fri25Dec);
+    if (mode == 0 || !light)
+    {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(g_test_lights.m);
+    TestLights &t = g_test_lights;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - t.read > std::chrono::milliseconds(100))
+    {
+      t.read = now;
+      std::string s = REXCVAR_GET(pdz_test_rare_light_skip_Fri25Dec);
+      t.keep = s.rfind("keep:", 0) == 0;
+      if (t.keep)
+      {
+        s.erase(0, 5);
+      }
+      t.ids.clear();
+      for (size_t at = 0; at < s.size();)
+      {
+        const size_t end = std::min(s.find(',', at), s.size());
+        const unsigned long id = std::strtoul(s.substr(at, end - at).c_str(), nullptr, 16);
+        if (id)
+        {
+          t.ids.push_back(uint32_t(id));
+        }
+        at = end + 1;
+      }
+      if (mode != t.listed_for)
+      {
+        t.listed_for = mode;
+        t.list_until = now + std::chrono::milliseconds(250);
+        t.logged.clear();
+        REXLOG_INFO("pdz_rare_light: list {} asked: every light Rare draws in the next 0.25 s, once each; {} ids {}", mode, t.ids.size(),
+                    t.keep ? "kept (all others left out)" : "left out");
+      }
+    }
+    const bool named = std::find(t.ids.begin(), t.ids.end(), light) != t.ids.end();
+    const bool out = t.keep ? !named : named;
+    if (list && base && now < t.list_until && b <= 1)
+    {
+      const uint64_t key = (uint64_t(view) << 32) | light;
+      if (std::find(t.logged.begin(), t.logged.end(), key) == t.logged.end() && t.logged.size() < 4096)
+      {
+        t.logged.push_back(key);
+        const uint32_t v = light + kViewPos + 12 * (2 * view + b), rgb = light + b * 16 + kRgb;
+        const double x = LoadF(base, v), y = LoadF(base, v + 4), z = LoadF(base, v + 8);
+        REXLOG_INFO("pdz_rare_light: list {} view {} id {:08X} {} world ({:.0f} {:.0f} {:.0f}) reach {:.0f} colour ({:.3f} {:.3f} {:.3f}) from the eye {:.0f} cm (view space {:.0f} {:.0f} {:.0f}){}",
+                    mode, view, light, Load32(base, light + kType) == 0 ? "spot" : "point", LoadF(base, light + kWorldPos), LoadF(base, light + kWorldPos + 4),
+                    LoadF(base, light + kWorldPos + 8), LoadF(base, light + kRadius), LoadF(base, rgb), LoadF(base, rgb + 4), LoadF(base, rgb + 8),
+                    std::sqrt(x * x + y * y + z * z), x, y, z, out ? " LEFT OUT" : "");
+      }
+    }
+    return out;
+  }
+
   // Rare's draw with the light's colour (this buffer's copy) scaled for the one call.
   template <typename Original> void DrawFaded(PPCContext &ctx, uint8_t *base, Original original)
   {
+    // (Fri 25 Dec, pdz_test_rare_light_Fri25Dec, testing) a light on the leave-out list is drawn black
+    if (REXCVAR_GET(pdz_test_rare_light_Fri25Dec) != 0)
+    {
+      const uint32_t tl = ctx.r6.u32, tv = ctx.r10.u32 & 0xFF, tb = Load32(base, kRenderBuffer);
+      if (TestLightOut(base, tl, tv, tb, true) && tl && tb <= 1)
+      {
+        const uint32_t rgb = tl + tb * 16 + kRgb;
+        const uint32_t saved[3] = {LoadRaw32(base, rgb), LoadRaw32(base, rgb + 4), LoadRaw32(base, rgb + 8)};
+        for (int i = 0; i < 3; ++i)
+        {
+          StoreF(base, rgb + 4 * i, 0.0f);
+        }
+        original(ctx, base);
+        for (int i = 0; i < 3; ++i)
+        {
+          StoreRaw32(base, rgb + 4 * i, saved[i]);
+        }
+        return;
+      }
+    }
     if (Step() == 0)
     {
       original(ctx, base);
@@ -600,8 +801,21 @@ namespace
   int g_changed = 0;           // lights whose drawn / dropped state the fix changed in this build
 } // namespace
 
+void PdzPtGatherLights(const uint8_t *base); // native_pt_lights_Fri04Dec.cpp (full path tracing; off = one test)
 REX_HOOK_RAW(sub_82606268)
 {
+  struct AtEnd
+  {
+    const uint8_t *base;
+    bool main_view;
+    ~AtEnd()
+    {
+      if (main_view)
+      {
+        PdzPtGatherLights(base);
+      }
+    }
+  } at_end{base, (ctx.r10.u32 & 0xFF) == 0};
   const int want = REXCVAR_GET(pdz_distant_lights_log);
   if (want > 0)
   {
@@ -645,6 +859,10 @@ REX_HOOK_RAW(sub_82606268)
                             : step >= kAll ? std::numeric_limits<float>::infinity()
                                                  : float(range * kStepFactor[step]),
                             std::memory_order_relaxed);
+  }
+  if (pass == 0)
+  {
+    pdz::river_test::Apply(REXCVAR_GET(pdz_test_river_step_Fri25Dec)); // (Fri 25 Dec: one compare a frame while the step stands)
   }
   g_report = false;
   if (pass == 0 && g_report_in.load(std::memory_order_relaxed) > 0 &&
@@ -1270,6 +1488,12 @@ REX_HOOK_RAW(sub_82628F10)
 REX_HOOK_RAW(sub_826048F0) { DrawLight(ctx, base, __imp__sub_826048F0); }
 REX_HOOK_RAW(sub_82605488) { DrawLight(ctx, base, __imp__sub_82605488); }
 
+// (Fri 25 Dec, pdz_test_rare_light_Fri25Dec, testing) for the traced lights: is this light (Rare's light record) left out
+namespace pdz::test_rare_light
+{
+  bool Out(uint32_t light) { return REXCVAR_GET(pdz_test_rare_light_Fri25Dec) != 0 && TestLightOut(nullptr, light, 0, 2, false); }
+} // namespace pdz::test_rare_light
+
 namespace pdz::beam_fade
 {
   bool Before(PPCContext &ctx, uint8_t *base); // render/beam_fade_Mon16Nov.cpp (pdz_far_lighting_beams_no_fade)
@@ -1310,6 +1534,23 @@ namespace pdz::light_reach
   {
     g_window = window;
     g_title = std::string("PDZRestored ") + PDZ_RESTORED_VERSION;
+    rex::ui::RegisterBind("bind_river_test_Fri25Dec", "Backspace",
+                          "Testing: the River test, next step (one path tracing rule changed at a time; pdz_test_river_step_Fri25Dec)", []
+                          {
+      if (!REXCVAR_GET(pdz_test_river_key_Wed30Dec))
+      {
+        return; // (Wed 30 Dec) the key does nothing unless asked for
+      }
+      static auto last = std::chrono::steady_clock::time_point{};
+      const auto now = std::chrono::steady_clock::now();
+      if (now - last < std::chrono::milliseconds(300))
+      {
+        return; // a held key repeats
+      }
+      last = now;
+      const int next = (pdz::river_test::g_applied.load(std::memory_order_relaxed) + 1) % pdz::river_test::kStepCount;
+      REXCVAR_SET(pdz_test_river_step_Fri25Dec, next);
+      pdz::river_test::Apply(next); });
     rex::ui::RegisterBind("bind_light_draw_distance", "F6",
                           "Testing (needs pdz_far_lighting_key): far lighting, next step (Rare, no cap, + full lighting, + hidden "
                           "beams, + all hidden rooms)", []

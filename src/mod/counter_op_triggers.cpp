@@ -49,7 +49,6 @@
 #include "render/game_pace.h"   // SpLevelName
 #include <string>
 #include "guest_readable_Sat21Nov.h" // Sat 21 Nov evening: names read only mapped memory
-#include "squad_orders_Sun29Nov.h" // Sun 29 Nov night: squad orders
 
 REXCVAR_DEFINE_BOOL(pdz_counterop_block_triggers, true, "Gameplay",
                     "Counter-Operative (default on): the level's own triggers meant for the agent ignore player 2: a "
@@ -466,11 +465,7 @@ REX_EXTERN(__imp__sub_82294680);
 REX_HOOK_RAW(sub_82294680)
 {
   SoloScripts solo(base);
-  const uint32_t task = ctx.r3.u32;
-  pdz::squad::TaskBefore(ctx, base, pdz::squad::kBridge, task); // Sun 29 Nov night: squad orders
-  ctx.r3.u64 = task;
   __imp__sub_82294680(ctx, base);
-  pdz::squad::TaskAfter(ctx, base, pdz::squad::kBridge, task);
 }
 
 // Round 9 (item 0): Datacore's lift never came down. The lift is called by the script when the last scientist's
@@ -507,11 +502,7 @@ REX_EXTERN(__imp__sub_822CF218);
 REX_HOOK_RAW(sub_822CF218)
 {
   SoloScripts solo(base);
-  const uint32_t task = ctx.r3.u32;
-  pdz::squad::TaskBefore(ctx, base, pdz::squad::kEscape, task);
-  ctx.r3.u64 = task;
   __imp__sub_822CF218(ctx, base);
-  pdz::squad::TaskAfter(ctx, base, pdz::squad::kEscape, task);
 }
 // Outpost: an ally's task; holds while the partner's body stands beside him
 // (Sun 29 Nov night: written out, with the squad orders' calls before and after Rare's update.)
@@ -519,11 +510,7 @@ REX_EXTERN(__imp__sub_8236C4C0);
 REX_HOOK_RAW(sub_8236C4C0)
 {
   SoloScripts solo(base);
-  const uint32_t task = ctx.r3.u32;
-  pdz::squad::TaskBefore(ctx, base, pdz::squad::kOutpost, task);
-  ctx.r3.u64 = task;
   __imp__sub_8236C4C0(ctx, base);
-  pdz::squad::TaskAfter(ctx, base, pdz::squad::kOutpost, task);
 }
 
 // Round 10 (item 1): "where Rare uses co-op settings for the AI because there are two players, Counter-Op uses the
@@ -644,9 +631,55 @@ namespace
   }
 } // namespace
 
+// (Thu 24 Dec, the tester's order of 12:20; Datacore's round-door cutscene did not start) Always-on, log only: each level message of type 7
+// (the script's area volumes) and type 8 (its level events), the first 4 times each per level. On Datacore the script's message handler
+// (822FDE98) sets the bit that makes its tick flag the cutscene when event 156 arrives for player 1's character (822FEBF4: state word
+// +16 bit 0x8; player 2's is +24 bit 0x200).
+bool PdzJoWatchOn_Thu24Dec(); // hifps_movement_Mon14Dec.cpp
+namespace
+{
+  void WatchLevelMessage(const uint8_t *base, uint32_t manager, uint32_t source, uint32_t activator, uint32_t r6, uint32_t msg, uint32_t caller)
+  {
+    static uint32_t s_manager = 0, s_total = 0;
+    static uint8_t s_seen[2][256][2] = {};
+    const uint8_t type = base[msg + 1], event = base[msg + 2], flag = base[msg + 3];
+    if (type != 7 && type != 8)
+    {
+      return;
+    }
+    if (manager != s_manager)
+    {
+      s_manager = manager;
+      s_total = 0;
+      std::memset(s_seen, 0, sizeof(s_seen));
+    }
+    uint8_t &n = s_seen[type - 7][event][flag ? 1 : 0];
+    if (n >= 4 || s_total >= 1500)
+    {
+      return;
+    }
+    ++n;
+    ++s_total;
+    const uint32_t one = Load32(base, kPlayerOne);
+    const uint32_t script = Load32(base, manager + kManagerScript);
+    const bool datacore = pdz::guestmem::Ok(base, script, 4) && Load32(base, script) == 0x820A1610u;
+    const auto who = [&](uint32_t a) { return Ptr(a) ? (a == one ? "player 1" : "another object") : "none"; };
+    REXLOG_INFO("pdz_watch: level message {}/{} flag {} (line {} of at most 4 for this one): source {:08X} ({}), activator {:08X} ({}), r6 {:08X} "
+                "({}), Rare's caller {:08X}{}",
+                uint32_t(type), uint32_t(event), uint32_t(flag), uint32_t(n), source, who(source), activator, who(activator), r6, who(r6), caller,
+                datacore && type == 8 && event == 156
+                    ? ": DATACORE: this is the event that sets the round-door cutscene's trigger bit when it arrives for player 1's character"
+                    : "");
+  }
+} // namespace
+
 REX_HOOK_RAW(sub_8214E520)
 {
   const uint32_t manager = ctx.r3.u32, activator = ctx.r5.u32, msg = ctx.r7.u32;
+  if (Ptr(msg) && Ptr(manager) && PdzJoWatchOn_Thu24Dec())
+  {
+    WatchLevelMessage(base, manager, ctx.r4.u32, activator, ctx.r6.u32, msg, uint32_t(ctx.lr));
+  }
   if (PdzCounterOpRunning() && REXCVAR_GET(pdz_counterop_block_triggers) && Ptr(msg) && Ptr(manager))
   {
     const uint8_t type = base[msg + 1], event = base[msg + 2];

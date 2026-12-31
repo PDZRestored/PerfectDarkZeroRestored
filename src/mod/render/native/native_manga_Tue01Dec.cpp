@@ -32,6 +32,8 @@
 #include "native_dxc.h" // NativeCacheDir
 #include "native_manga_gloss_Tue01Dec.h"
 
+REXCVAR_DECLARE(bool, pdz_fx_cg90_Tue01Dec);
+REXCVAR_DECLARE(double, pdz_fx_cg90_rim_Tue01Dec);
 REXCVAR_DEFINE_BOOL(pdz_manga_look_Tue01Dec, false, "Render",
                     "Manga look (optional, off): a stylised picture in homage to the game's early manga-influenced art "
                     "direction. Ink outlines from the scene depth, solid black in the darkest places, dot screentone "
@@ -1770,7 +1772,8 @@ float4 ps_sharpen(float4 pos : SV_Position) : SV_Target
       const Look k = Resolve();
       const int32_t dbg = REXCVAR_GET(pdz_manga_debug_Tue01Dec);
       g.want_ids = (On() && k.strength > 0.0f && k.outline_px > 0.0f &&
-                    (k.object_lines || k.char_scale != 1.0f || k.foliage < 1.0f || dbg == 3));
+                    (k.object_lines || k.char_scale != 1.0f || k.foliage < 1.0f || dbg == 3)) ||
+                   FxWantsIds();
       g.want_normals = k.strength > 0.0f && k.outline_px > 0.0f && (k.crease_deg > 0.0f || k.object_lines || dbg == 4 || dbg == 5);
       g.char_folds = On() && k.char_folds; // (overnight C3) read by MaterialSubstitute on the draws
       g.want_fx = On() && k.strength > 0.0f && k.fx_ink > 0.0f; // (overnight C4)
@@ -1933,6 +1936,22 @@ float4 ps_sharpen(float4 pos : SV_Position) : SV_Target
 
   bool On() { return REXCVAR_GET(pdz_manga_look_Tue01Dec); }
 
+  // (styles, Tue 1 Dec) the effects lab's 90s preset weights its rim by the object ids (characters: full): the id
+  // target is also written while only that preset is on.
+  bool FxWantsIds() { return REXCVAR_GET(pdz_fx_cg90_Tue01Dec) && REXCVAR_GET(pdz_fx_cg90_rim_Tue01Dec) > 0.0; }
+
+  D3D12_CPU_DESCRIPTOR_HANDLE IdsForFx(NativeDevice &dev, uint32_t &w, uint32_t &h)
+  {
+    if (!g.ids.res || g.ids_frame != dev.frame_index())
+    {
+      return {};
+    }
+    dev.Transition(g.ids.res, g.ids.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    w = g.ids_w;
+    h = g.ids_h;
+    return g.ids.srv;
+  }
+
   bool LogOn() { return REXCVAR_GET(pdz_manga_look_Tue01Dec) && REXCVAR_GET(pdz_manga_look_log_Tue01Dec); }
   bool SplitLogOn() { return REXCVAR_GET(pdz_manga_split_log_Tue01Dec); }
 
@@ -1948,7 +1967,7 @@ float4 ps_sharpen(float4 pos : SV_Position) : SV_Target
     // The scene depth: k_24_8_FLOAT (23) from a D24FS8 surface at least 1000 x 500 (the shadow maps are format 22
     // 1344 x 1344 from D24S8; planar reflections are small).
     const bool want = dst_fetch.format == 23 && src.depth_format == 1 && src.width >= 1000 && src.height >= 500 &&
-                      dst.width >= uint32_t(dx + w) * dst.scale;
+                      float(dst.width) >= float(dx + w) * dst.scale;
     if (log)
     {
       REXLOG_INFO("pdz_manga_log: depth resolve {:08X} {}x{} (depth format {}, scale {}) rect {},{} {}x{} -> {:08X} "
@@ -2004,10 +2023,10 @@ float4 ps_sharpen(float4 pos : SV_Position) : SV_Target
                   uint32_t(dst.resource_format), src.guest, src.width, src.height, src.scale);
     }
     // The resolved area, from the mirror (at the destination point) to the view's own place in the surface.
-    const uint32_t ds = dst.scale, ss = src.scale;
-    uint32_t left = uint32_t(dx) * ds, top = uint32_t(dy) * ds;
-    uint32_t cw = uint32_t(w) * ss, ch = uint32_t(h) * ss;
-    const uint32_t ox = uint32_t(sx) * ss, oy = uint32_t(sy) * ss;
+    const float ds = dst.scale, ss = src.scale;
+    uint32_t left = uint32_t(float(dx) * ds), top = uint32_t(float(dy) * ds);
+    uint32_t cw = uint32_t(float(w) * ss), ch = uint32_t(float(h) * ss);
+    const uint32_t ox = uint32_t(float(sx) * ss), oy = uint32_t(float(sy) * ss);
     if (left >= dst.width || top >= dst.height || ox >= hw || oy >= hh)
     {
       return;
@@ -2197,7 +2216,7 @@ float4 ps_sharpen(float4 pos : SV_Position) : SV_Target
   {
     if (!On())
     {
-      if (g.any)
+      if (g.any && !FxWantsIds())
       {
         ReleaseAll(dev);
       }
@@ -2520,7 +2539,7 @@ float4 ps_sharpen(float4 pos : SV_Position) : SV_Target
   bool IdDraw(const HostSurface *rt0, uint32_t rt_count, uint32_t blendcontrol0, uint32_t depthcontrol)
   {
     NativeDevice *dev = NativeDevice::Existing();
-    if (!On() || !dev || !rt0 || rt0->depth || rt_count == 0 || rt_count > 4)
+    if (!(On() || FxWantsIds()) || !dev || !rt0 || rt0->depth || rt_count == 0 || rt_count > 4)
     {
       return false;
     }

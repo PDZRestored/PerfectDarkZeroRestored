@@ -954,9 +954,16 @@ namespace lab_dark
 // hemisphere ambient's up axis c4). With local darkness on, the lamps that are out go to the native renderer in this
 // view's space for the draws this call records. Render thread; no logging unless pdz_lab_dark_log (at most every 5 s).
 void PdzCameraRollOnViewMatrix(const uint8_t *base, uint32_t matrix); // camera_roll_Sun29Nov.cpp
+void PdzPtNoteViewMatrix(const uint8_t *base, uint32_t matrix);       // transparency_water.cpp (full path tracing)
+namespace pdz::snap
+{
+  void NoteViewMatrix(const uint8_t *base, uint32_t matrix); // snap_aim_Sat19Dec.cpp
+}
 REX_HOOK_RAW(sub_826043E0)
 {
+  pdz::snap::NoteViewMatrix(base, ctx.r7.u32); // (Sat 19 Dec) snap aim's depth test: off / nobody asking = two tests
   PdzCameraRollOnViewMatrix(base, ctx.r7.u32); // (pdz_camera_roll_log_Sun29Nov, off: one load)
+  PdzPtNoteViewMatrix(base, ctx.r7.u32); // (Thu 3 Dec, full path tracing: off = one test)
   if (!REXCVAR_GET(pdz_lab_dark_patches) || !REXCVAR_GET(pdz_lab_dark_visual) ||
       !(REXCVAR_GET(pdz_lab_dark_visual_strength) > 0.0) || !VisualWanted(base))
   {

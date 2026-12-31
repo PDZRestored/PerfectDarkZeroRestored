@@ -7,8 +7,11 @@
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <thread>
+
+#include <fmt/format.h>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -40,6 +43,14 @@ REXCVAR_DEFINE_BOOL(pdz_progress_note_over_game, true, "Setup",
                     "While the renderer is prepared with the game window open (the first start after an update), a "
                     "small 'preparing' note is shown over the game window that never takes the focus (needs "
                     "pdz_fix_progress_over_game). false = no note, a black game window meanwhile (1.0.0)");
+
+// Mon 21 Dec (the owner 09:18): four windows one after the other at the start (settings, shaders, renderer, path tracing).
+REXCVAR_DEFINE_BOOL(pdz_one_loading_box_Mon21Dec, true, "Setup",
+                    "One loading box from the settings window to the game's first picture: one bar, each stage named, the "
+                    "same window all the time, and everything that must be prepared is done before the game starts. "
+                    "false = a window for each stage, and Rare's pipelines made during the intro, as before");
+REXCVAR_DEFINE_STRING(pdz_one_loading_box_pictures_Mon21Dec, "", "Setup",
+                      "Testing only: a folder the loading box writes a picture of itself into, once a stage");
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -262,8 +273,306 @@ namespace pdz::setup_ui
     return found;
   }
 
+  // ---- the one loading box (setup_window.h) ----
+  namespace
+  {
+    struct OneBox
+    {
+      std::mutex mutex;             // all but the atomics
+      State *work = nullptr;        // the running RunWithProgress's state
+      std::wstring name;            // the stage's name for the player
+      double from = 0.0, to = 0.0, shown = 0.0, typical_s = 5.0;
+      DWORD opened = 0, stage_at = 0;
+      int stages = 0;
+      std::atomic<bool> open{false}, close{false}, last_stage{false};
+      std::atomic<DWORD> last_at{0};
+      HANDLE ended = nullptr;       // the box's thread has destroyed its window
+    };
+    OneBox &Box()
+    {
+      static OneBox *b = new OneBox(); // never destroyed: its thread may outlive the exit
+      return *b;
+    }
+
+    std::string Narrow(const std::wstring &w) { return std::string(w.begin(), w.end()); }
+
+    // The box's own state, from the stage and the work running in it. Returns whether that work can be cancelled.
+    bool BoxState(State &own)
+    {
+      OneBox &b = Box();
+      std::lock_guard<std::mutex> lock(b.mutex);
+      std::wstring line = b.name, line2 = L"The first start, and the first after an update, takes longer than the others.";
+      double part = 0.9 * (1.0 - std::exp(-double(GetTickCount() - b.stage_at) / 1000.0 / b.typical_s));
+      bool can_cancel = false;
+      if (b.work)
+      {
+        std::lock_guard<std::mutex> work(b.work->mutex);
+        if (!b.work->line1.empty())
+        {
+          line = b.work->line1;
+        }
+        if (!b.work->line2.empty())
+        {
+          line2 = b.work->line2;
+        }
+        part = std::max(part, std::clamp(b.work->progress, 0.0, 1.0));
+        can_cancel = b.work->can_cancel;
+        if (own.cancel)
+        {
+          b.work->cancel = true;
+        }
+      }
+      b.shown = std::max(b.shown, b.from + (b.to - b.from) * part); // never backwards
+      std::lock_guard<std::mutex> mine(own.mutex);
+      own.line1 = line;
+      own.line2 = line2;
+      own.progress = b.shown;
+      return can_cancel;
+    }
+
+    void BoxThread()
+    {
+      OneBox &b = Box();
+      HINSTANCE inst = GetModuleHandleW(nullptr);
+      WNDCLASSW wc{};
+      wc.lpfnWndProc = Proc;
+      wc.hInstance = inst;
+      wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
+      wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+      wc.lpszClassName = L"PDZRestoredLoading";
+      RegisterClassW(&wc);
+      State own;
+      Ui ui;
+      ui.state = &own;
+      ui.dpi = theme::ScreenDpi();
+      BoxState(own);
+      RECT wr{0, 0, ui.px(560), ui.px(232)};
+      const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+      AdjustWindowRect(&wr, style, FALSE);
+      ui.window = CreateWindowExW(0, L"PDZRestoredLoading", L"PDZ Restored: loading", style,
+                                  (GetSystemMetrics(SM_CXSCREEN) - (wr.right - wr.left)) / 2,
+                                  (GetSystemMetrics(SM_CYSCREEN) - (wr.bottom - wr.top)) / 2, wr.right - wr.left,
+                                  wr.bottom - wr.top, nullptr, nullptr, inst, nullptr);
+      if (ui.window)
+      {
+        SetWindowLongPtrW(ui.window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&ui));
+        theme::ThemeTitleBar(ui.window);
+        ui.fonts = theme::MakeFonts(ui.dpi);
+        RECT rc{};
+        GetClientRect(ui.window, &rc);
+        const int bw = ui.px(112), bh = ui.px(40);
+        ui.button = CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW,
+                                    rc.right - ui.px(28) - bw, rc.bottom - ui.px(68) + (ui.px(68) - bh) / 2, bw, bh,
+                                    ui.window, reinterpret_cast<HMENU>(INT_PTR(kIdCancel)), inst, nullptr);
+        theme::EnableHover(ui.button);
+        ShowWindow(ui.window, SW_SHOWNORMAL);
+        SetForegroundWindow(ui.window);
+        SetTimer(ui.window, kTimer, 50, nullptr);
+      }
+      bool button = false, over_game = false;
+      uint32_t raised = 0;
+      std::wstring last_name;
+      DWORD capture_at = 0;
+      int captures = 0;
+      while (!b.close)
+      {
+        const bool can_cancel = BoxState(own);
+        if (!can_cancel && (own.cancel || ui.cancelled)) // nothing here stops for it: the next Cancel starts afresh
+        {
+          own.cancel = false;
+          ui.cancelled = false;
+          EnableWindow(ui.button, TRUE);
+        }
+        if (ui.window)
+        {
+          if (can_cancel != button)
+          {
+            button = can_cancel;
+            ShowWindow(ui.button, button ? SW_SHOWNA : SW_HIDE);
+          }
+          // Over the game window once that is there: above it without taking its focus (as pdz_progress_box_above_game)
+          if (const HWND game = GameWindow())
+          {
+            RECT r{};
+            GetWindowRect(ui.window, &r);
+            const HWND at = WindowFromPoint(POINT{(r.left + r.right) / 2, r.top + (r.bottom - r.top) / 3});
+            if (!over_game || (at == game || GetAncestor(at, GA_ROOT) == game))
+            {
+              raised += over_game ? 1u : 0u;
+              over_game = true;
+              SetWindowPos(ui.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+          }
+          if (const std::string folder = REXCVAR_GET(pdz_one_loading_box_pictures_Mon21Dec); !folder.empty())
+          {
+            std::wstring name;
+            {
+              std::lock_guard<std::mutex> lock(b.mutex);
+              name = b.name;
+            }
+            if (name != last_name)
+            {
+              last_name = name;
+              capture_at = GetTickCount() + 250;
+            }
+            if (capture_at && int32_t(GetTickCount() - capture_at) >= 0)
+            {
+              capture_at = 0;
+              theme::CaptureWindow(ui.window, (std::filesystem::path(folder) / fmt::format("loading_{}.bmp", ++captures)).wstring());
+            }
+          }
+        }
+        // the game never drew (it stopped on a message, or runs without our renderer): not over it for ever
+        if (b.last_stage && GetTickCount() - b.last_at > 30000)
+        {
+          std::thread([] { LoadingBoxClose("no picture of the game for 30 s"); }).detach();
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+          if (!ui.window || !IsDialogMessageW(ui.window, &msg))
+          {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+          }
+        }
+      }
+      if (ui.window)
+      {
+        KillTimer(ui.window, kTimer);
+        const HWND game = GameWindow();
+        const bool had_focus = GetForegroundWindow() == ui.window;
+        if (had_focus && game)
+        {
+          SetForegroundWindow(game); // from our own box only: another program keeps its focus
+        }
+        SetWindowLongPtrW(ui.window, GWLP_USERDATA, 0);
+        DestroyWindow(ui.window);
+        theme::FreeFonts(ui.fonts);
+        REXLOG_INFO("pdz_one_loading_box: the box's window is gone (put above the game window again {} time(s); it {} the "
+                    "focus; the game window is {})",
+                    raised, had_focus ? "had" : "did not have", !game ? "not there" : IsIconic(game) ? "MINIMISED" : "not minimised");
+      }
+      SetEvent(b.ended);
+    }
+  } // namespace
+
+  bool LoadingBoxOn() { return REXCVAR_GET(pdz_one_loading_box_Mon21Dec); }
+  bool LoadingBoxIsOpen() { return Box().open; }
+
+  void LoadingBoxOpen()
+  {
+    OneBox &b = Box();
+    if (!LoadingBoxOn() || b.open)
+    {
+      return;
+    }
+    b.name = L"Starting";
+    b.opened = b.stage_at = GetTickCount();
+    b.shown = b.from = b.to = 0.0;
+    b.close = false;
+    b.last_stage = false;
+    b.ended = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    b.open = true;
+    std::thread(BoxThread).detach();
+    REXLOG_INFO("pdz_one_loading_box: opened (pdz_one_loading_box_Mon21Dec): one box from here to the game's first picture");
+  }
+
+  void LoadingBoxStage(double from, double to, const std::wstring &name, double typical_s)
+  {
+    OneBox &b = Box();
+    if (!b.open)
+    {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(b.mutex);
+    const DWORD now = GetTickCount();
+    REXLOG_INFO("pdz_one_loading_box: stage '{}' took {:.1f} s; now '{}' ({:.1f} s after the box opened)", Narrow(b.name),
+                (now - b.stage_at) / 1000.0, Narrow(name), (now - b.opened) / 1000.0);
+    b.name = name;
+    b.from = from;
+    b.to = to;
+    b.typical_s = typical_s;
+    b.stage_at = now;
+    if (to >= 1.0)
+    {
+      b.last_at = now;
+      b.last_stage = true;
+    }
+  }
+
+  void LoadingBoxClose(const char *why)
+  {
+    OneBox &b = Box();
+    if (!b.open.exchange(false))
+    {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(b.mutex);
+      const DWORD now = GetTickCount();
+      REXLOG_INFO("pdz_one_loading_box: stage '{}' took {:.1f} s; closed: {}; {:.1f} s in all", Narrow(b.name),
+                  (now - b.stage_at) / 1000.0, why, (now - b.opened) / 1000.0);
+    }
+    b.close = true;
+  }
+
+  void LoadingBoxFirstPicture()
+  {
+    if (Box().open)
+    {
+      LoadingBoxClose("the game's first picture");
+    }
+  }
+
+  namespace
+  {
+    // RunWithProgress while the one box is open: the work on a worker, shown in the box; this thread (the game window's)
+    // keeps handling its messages.
+    void RunInBox(State &state, const std::function<void(State &)> &work)
+    {
+      OneBox &b = Box();
+      {
+        std::lock_guard<std::mutex> lock(b.mutex);
+        b.work = &state;
+      }
+      std::thread worker([&] {
+        work(state);
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.done = true;
+      });
+      for (;;)
+      {
+        {
+          std::lock_guard<std::mutex> lock(state.mutex);
+          if (state.done)
+          {
+            break;
+          }
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+          TranslateMessage(&msg);
+          DispatchMessageW(&msg);
+        }
+      }
+      worker.join();
+      std::lock_guard<std::mutex> lock(b.mutex);
+      b.work = nullptr;
+      b.shown = std::max(b.shown, b.to);
+    }
+  } // namespace
+
   bool RunWithProgress(const std::wstring &title, State &state, const std::function<void(State &)> &work)
   {
+    if (LoadingBoxIsOpen())
+    {
+      RunInBox(state, work);
+      return true;
+    }
     if (!REXCVAR_GET(pdz_progress_box_over_game) && REXCVAR_GET(pdz_fix_progress_over_game) && GameWindow())
     {
       // The game window is open: no window over it. This thread keeps handling the game window's messages while the
@@ -534,16 +843,19 @@ namespace pdz::setup_ui
 
   int Error(const std::wstring &title, const std::wstring &text)
   {
+    LoadingBoxClose("a message box");
     return theme::ShowMessage(nullptr, text, title, MB_ICONERROR, MB_OK);
   }
 
   void Info(const std::wstring &title, const std::wstring &text)
   {
+    LoadingBoxClose("a message box");
     theme::ShowMessage(nullptr, text, title, MB_ICONINFORMATION, MB_OK);
   }
 
   bool AskOkCancel(const std::wstring &title, const std::wstring &text)
   {
+    LoadingBoxClose("a message box");
     return theme::ShowMessage(nullptr, text, title, MB_ICONQUESTION, MB_OKCANCEL) == IDOK;
   }
 

@@ -1227,11 +1227,18 @@ REX_HOOK_RAW(sub_82504E50)
 }
 
 // sub_824FD738(player, &point, f1 = wall yaw, r6 = type): starts entering cover.
+float PdzCoverLowEntryBegin_Sun20Dec(uint8_t *base, uint32_t player);          // cover_round_Tue01Dec.cpp
+void PdzCoverLowEntryEnd_Sun20Dec(uint8_t *base, uint32_t player, float dir);
+void PdzCoverEntryPlace_Thu24Dec(PPCContext &ctx, uint8_t *base, uint32_t player); // cover_round_Tue01Dec.cpp
 REX_HOOK_RAW(sub_824FD738)
 {
+  const uint32_t low_player = ctx.r3.u32;
+  PdzCoverEntryPlace_Thu24Dec(ctx, base, low_player); // (Thu 24 Dec) the leave place is this entry's own
+  const float low_dir = PdzCoverLowEntryBegin_Sun20Dec(base, low_player); // (Sun 20 Dec, B2)
   if (!Enabled())
   {
     __imp__sub_824FD738(ctx, base);
+    PdzCoverLowEntryEnd_Sun20Dec(base, low_player, low_dir);
     return;
   }
   const uint32_t player = ctx.r3.u32;
@@ -1241,6 +1248,7 @@ REX_HOOK_RAW(sub_824FD738)
   const uint32_t caller = uint32_t(ctx.lr);
   const Vec3 before = LoadVec(base, player + kPosition);
   __imp__sub_824FD738(ctx, base);
+  PdzCoverLowEntryEnd_Sun20Dec(base, low_player, low_dir);
   const uint32_t state = LoadBe32(base, player + kCoverState);
   const uint32_t side = LoadBe32(base, player + kCoverSide);
   const Vec3 snap = LoadVec(base, player + kCoverEntrySnap);

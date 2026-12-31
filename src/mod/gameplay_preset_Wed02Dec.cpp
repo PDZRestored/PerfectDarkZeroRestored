@@ -15,7 +15,8 @@
 //               The settings file's own lines stay in the file and count again with Custom. A switch set on the command
 //               line is left alone.
 // Applied once at start, after the settings files and the settings window. At every level start the listed switches are
-// logged against the column, and the cover / squad settings against their 1.0.4 values.
+// logged against the column, and the cover / squad settings against their 1.0.4 values (since 2.0 eight cover rows are
+// Restored's and differ from 1.0.4 there: the line names them).
 #include <cstdlib>
 #include <string>
 
@@ -244,7 +245,8 @@ namespace pdz::gameplay_preset
                 col >= 0 ? "picked" : "each switch as set", match, checked,
                 differ ? fmt::format("; {} DIFFER:{}", differ, diffs) : std::string(": all match"));
     REXLOG_INFO("pdz_gameplay_preset: level {}: every switch ([O] = Original's value, [R] = Restored's):{}", level, lines);
-    // Cover and squad (Fri 4 Dec): 1.0.5 plays them as 1.0.4 did.
+    // Cover and squad (Fri 4 Dec): 1.0.5 played them as 1.0.4 did. (Wed 30 Dec) 2.0's Restored has eight cover rows of its
+    // own (gameplay_preset_table_Wed02Dec.h); this line still measures against 1.0.4 and lists what differs.
     int same = 0, n_new = 0, new_off = 0;
     std::string other, all;
     for (const CoverSquad &c : kCoverSquad)

@@ -7,10 +7,17 @@ As well as the PC version itself, it restores two multiplayer modes Rare left un
 gets bots playing Sabotage and allows matches with up to 31 bots. It adds Counter-Op, a two-player campaign mode,
 optional stealth on four missions, and sounds Rare recorded but the game never played.
 
+Version 2.0 adds an optional path-traced renderer: Rare's levels, lit by real light. It is off unless you turn it on,
+and it needs a strong NVIDIA RTX graphics card.
+
 No game files come with it. You need your own copy of the game.
 
 ## What you get
 
+- **Path tracing (new in 2.0, optional).** The game's light, shadows and reflections are worked out by following
+  rays of light through Rare's levels, with NVIDIA DLSS Ray Reconstruction, DLSS Frame Generation and NVIDIA Reflex.
+  Rare's levels, materials, colours, fog, HUD and menus are untouched, and it never changes how the game plays. Off
+  by default. See "Path tracing" below.
 - **Counter-Op.** A new two-player campaign mode, after the N64 original's Counter-Operative: player 1 is Jo,
   player 2 takes over the level's enemy guards one at a time, in split screen. Built on Rare's own co-op and
   multiplayer code, with special parts on most levels: a spiderbot on Datacore, Mai Hem on Mansion, one of the twins
@@ -24,6 +31,11 @@ No game files come with it. You need your own copy of the game.
 - **Sounds Rare recorded, now heard.** Body falls, footsteps, pigeons, flies, hums, the buzz of flickering
   fluorescent tubes, sparks, crate and cabinet knocks, bullets into water, the audioscope zoom, the torch click and
   more: only Rare's own recordings, only where Rare's game has the thing and the moment, each on its own switch.
+- **Rare's own snowfall (new in 2.0).** Rare finished a snowfall for the game, loaded it with every level and never
+  switched it on. In the Restored game it now falls on the Mansion, on River and on the multiplayer maps Tower and
+  Gasplant, with Rare's own flakes, amount and speed. It stops under roofs and arches. The Original preset has no
+  snow, as on the Xbox 360. With path tracing on, every flake is part of the traced scene and is lit by the light
+  around it. Found by Perfect Dark Zero: Reinstated.
 - **Two cut multiplayer modes restored.** Rare left Plant the Flag and Protection unfinished. Both are now
   finished and playable, with bots.
 - **Bots in Sabotage.** Sabotage shipped without bot support. Now bots play it too.
@@ -32,15 +44,18 @@ No game files come with it. You need your own copy of the game.
 - Both official map packs, from your own copies. A known fault in some copies of Map Pack One is repaired when you
   install it. The US Platinum Hits disc already has them.
 - A native Direct3D 12 renderer that matches the Xbox 360 picture, up to 4K.
-- **Far lighting.** Distant lights and lit windows stay lit instead of switching on as you get close. A Quality
-  preset adds longer sun shadows and full streetlight beams at a steady 60 fps.
+- **Far lighting.** Distant lights and lit windows stay lit instead of switching on as you get close.
 - 120 fps in the campaign, if your PC and screen can manage it. Multiplayer runs at 60 fps.
 - Built on Title Update 3, with all of Rare's fixes.
 - Dozens of bug fixes, including aiming, weapons, enemy AI, cover, missing speech and sounds, and menus.
   Cutscenes stay in sync with their sound.
+- New in 2.0: snap aim on the left trigger, rolls into and out of cover, and quicker cover: in the Restored game
+  Joanna gets into cover, leans out and leans back faster than on the Xbox 360. The Original game keeps Rare's timing.
+- New in 2.0: on the Nightclub, Rooftops and the Laboratory, Joanna gets over low edges at 60 and 120 fps as she does
+  on the Xbox 360. The other levels move as in 1.0.5.
 - A music choice for multiplayer matches, which can also play your own MP3s (see below).
-- A settings window with display, graphics, frame rate, gameplay, map pack and control options, including a field
-  of view slider, a Performance / Quality visual preset and an Original / Restored gameplay choice.
+- A settings window with display, graphics, path tracing, frame rate, gameplay, map pack and control options,
+  including a field of view slider and an Original / Restored gameplay choice.
 - Ultrawide (21:9 and 32:9) and 16:10 screens, the Steam Deck's included.
 - Safe mode, for when something goes wrong.
 - Designed for a controller. Mouse and keyboard work too, and every key, mouse button and the wheel can be rebound.
@@ -60,6 +75,16 @@ No game files come with it. You need your own copy of the game.
 - Optional: the two map packs, copied from your own Xbox 360. On the console they're in
   `Content\0000000000000000\4D5307D3\00000002`.
 
+### For path tracing (optional)
+
+- An NVIDIA GeForce RTX graphics card with a recent driver. Path tracing was built and tested on one PC, with an
+  RTX 5090. Slower RTX cards will run it more slowly, and nobody has measured by how much yet.
+- Frame generation needs an RTX 40 series card or newer.
+- AMD and Intel graphics cards can't use path tracing in 2.0. The rest of the game runs on them as before.
+- About 240 MB of disk space for PDZ Restored itself, and room for your graphics driver's own shader cache.
+
+Without path tracing, PDZ Restored needs what it needed before.
+
 ## Setting it up
 
 1. Unzip PDZ Restored into its own folder, for example `C:\Games\PDZRestored`.
@@ -70,6 +95,8 @@ No game files come with it. You need your own copy of the game.
    The very first start can take a little longer while Windows checks the new program. For about 5 of those
    seconds the game window is already open and black. That is the renderer getting ready, not a hang. The same
    happens once after each update.
+
+   With path tracing on, the very first start takes about 3 minutes (see "Path tracing" below).
 5. The settings window opens. Add your map packs on the Map packs tab if you have them, then press Play.
 
 After the first start you can delete the disc image from the `game` folder if you want the space back.
@@ -104,7 +131,8 @@ The Gameplay tab asks how you want to play. You can change your mind at any time
 - **Original** is Rare's Xbox 360 game as it shipped. You get a higher resolution, a higher frame rate, mouse and
   keyboard, and fixes for crashes and game-breaking problems. Nothing else.
 - **Restored** (the default) is the game as PDZ Restored intends it: Rare's bugs fixed, better guard cover, stealth,
-  help with aiming on a controller, and sounds Rare recorded but never used.
+  help with aiming on a controller, quicker cover, rolls into and out of cover, and sounds Rare recorded but never
+  used.
 - **Custom** lets you choose for yourself, in the window or in `settings\hardware.toml`. Nothing you set is changed.
 
 Original and Restored set all the gameplay switches each time the game starts. Your graphics, controls and display
@@ -121,9 +149,11 @@ their own row, "Restored modes and maps". They stay available in Original unless
   - **VRR** is for G-Sync or FreeSync. Only choose it if G-Sync or FreeSync is switched on in your graphics driver
     for this screen. It runs the campaign at up to 120 fps on any VRR screen.
   - **Off** can tear. It no longer speeds up the game's timing.
-- **Visual preset** (Graphics tab): Performance (the default) is Rare's look with distant lights fixed, at up to
-  120 fps. Quality adds longer shadows and full streetlight beams at a steady 60 fps. Custom lets you choose.
-- **Original or Restored** (Gameplay tab): see below.
+- **Two looks.** Rare's own picture (the default), with distant lights fixed, at up to 120 fps; or path tracing
+  (the Path tracing tab). The Quality preset of earlier versions is gone.
+- **Original or Restored** (Gameplay tab): see above.
+- **Cover rolls** (Gameplay tab, Custom): on in the Restored game, off in Original. If you turn the row off, it stays
+  off.
 - **Stealth** (Gameplay tab, part of Restored): on the Laboratory, the Nightclub docks, the Subway and the Mansion
   grounds, calm guards notice you more slowly in the dark and can be crept up on. Seen or loud, they are Rare's own
   guards. Off: guards as on the Xbox 360.
@@ -140,6 +170,42 @@ their own row, "Restored modes and maps". They stay available in Original unless
 - **The settings window** opens at every start until you tick "Don't show this again". To bring it back, hold Shift
   while starting the game, or use `PDZ Restored Settings.bat`.
 
+## Path tracing
+
+Path tracing lights the whole game by following rays of light: the sun, the sky and every lamp Rare placed give
+real, soft shadows, light bounces from one surface to the next, and water, metal, glass and polished floors
+reflect the real level. Rare's levels, materials, colours, fog, exposure, HUD and menus are untouched. It never
+changes how the game plays: enemies, hits, timing and the controls are the same with it on or off.
+
+- **It is off by default.** With it off, the game looks and plays as before.
+- **Turning it on:** the settings window's **Path tracing** tab: set **Path tracing** to On. It applies the next
+  time you start the game. On a PC that can't run it the row is greyed out and says why (no NVIDIA RTX card, no hardware ray
+  tracing, or the path tracing files are missing from the game's folder). The game asks the same question when it
+  starts, so it always starts: if path tracing can't run, you get Rare's own picture.
+- **Comparing:** in the game, the **Delete** key, or a click of the right stick (**R3**) on its own, switches
+  between path tracing and Rare's own picture at any time. This works in a session that was started with path
+  tracing on.
+- **The first start takes about 3 minutes.** Path tracing is made of 31 graphics programs. They come ready-made
+  with PDZ Restored, but your graphics driver must still turn each one into machine code for your card, and it
+  does that the first time it meets them. One box with a progress bar shows how far it is. Later starts take about
+  15 to 40 seconds. The long start comes back once after a new graphics driver, a new version of PDZ Restored, or
+  if `PDZRestored.exe` is renamed. It is not stuck while the bar moves: please give it five minutes.
+- **If it runs slowly: two more rows** on the same tab. Both apply the next time you start the game.
+  - **DLSS**: Quality (the default), Balanced, Performance or Ultra Performance. The game traces a smaller picture
+    and DLSS scales it up to your screen. Each step down is faster and softer. Try this first.
+  - **Frame generation**: On or Off. It is on by default when path tracing is on and your card can do it (an RTX 40
+    series card or newer); on other cards the row is greyed out and says why. The graphics card adds one picture
+    between every two of the game's own, so motion looks smoother. The game does not respond any faster.
+- **Multiplayer** runs with path tracing too, at up to 60 fps.
+
+**Please be aware:** path tracing has been built and tested on a single PC, with an NVIDIA RTX 5090 on a 4K
+screen. There, at 4K with DLSS Quality, the game's own frames came at 28 to 63 a second at five fixed views, before
+frame generation. It has not been tried on any other card. If you try it, please tell us your card, your
+resolution and the frame rate you get.
+
+Path tracing uses NVIDIA's own files, which come with PDZ Restored unchanged (`nvngx_dlssd.dll`,
+`nvngx_dlssg.dll` and the `sl.*.dll` files). They are loaded only when path tracing is on. See "Licences".
+
 ## Your own music in multiplayer
 
 Put your MP3 files in the `music` folder next to `PDZRestored.exe`. They appear in the multiplayer Music choice (the
@@ -150,8 +216,9 @@ volume slider. 0 dB is the level of Rare's own music. The campaign keeps its own
 
 ## Performance
 
-Most of the testing has been on one PC, with an NVIDIA graphics card. There it runs the campaign at 120 fps (the
-Quality preset at 60), and multiplayer, co-op and Counter-Op at 60. The campaign has also been seen at 120 fps on an
+Most of the testing has been on one PC, with an NVIDIA RTX 5090. There, without path tracing, it runs the campaign
+at 120 fps, and multiplayer, co-op and Counter-Op at 60. With path tracing on at 4K with DLSS Quality, the
+game's own frames came at 28 to 63 a second before frame generation. The campaign has also been seen at 120 fps on an
 AMD Ryzen 7 9800X3D with an RTX 5080.
 
 Slower PCs should hold 60 fps. How far above 60 you get depends mostly on your processor. AMD and Intel graphics
@@ -166,6 +233,51 @@ cards haven't been tested yet, so reports are very welcome.
 
 ## Known issues
 
+Path tracing (new in 2.0):
+
+- **Tested on one PC only**, with an RTX 5090. Slower cards have not been measured.
+- **NVIDIA RTX cards only.** AMD and Intel cards can't use path tracing in 2.0.
+- **It is demanding.** If it feels slow, choose DLSS Balanced or Performance on the Path tracing tab. The heaviest places are the Nightclub's dance floor, the Mansion and the first rooms of Trinity Escape.
+- **At 4K the heaviest places run slower with Frame generation off**, with some long frames. Not understood yet. DLSS Performance helps.
+- **The first start with it on takes about 3 minutes**, once per graphics driver and version.
+- **It must be on when the game starts.** Delete and R3 switch it off and on again, but can't turn it on for the first time in a session that started without it.
+- **Not tried with path tracing:** split screen, the Steam Deck.
+- **Fine noise on some far or dim surfaces while the view turns**, most visible on the Bridge and by the River. It settles when the view is still.
+- **The frame rate drops** right up close to a large metal surface. DLSS Balanced or Performance helps.
+- **Picture-in-picture views use the original lighting** (the alarm, kill and zip-wire insets).
+- **Joanna's hands** can show hard-edged shadows in first person.
+- **Hair seen close up from behind** (Joanna in the Mansion's opening cutscene) can show a dark, hard-edged round patch on the back of the head.
+- **Joanna's gun in third person** (in cover) can lose its reflections as the view turns, and can look too bright in a dark room.
+- **Falling snow is lit by the real light around it**, so in the open at night it is hard to see. Flakes close to the view look like small round dots.
+- **Zooming in with glass in view** can blur the picture for a moment.
+- **Shadows of things that are off screen** can change as you move.
+- **Nightclub:** the TV screens are not seen in reflections and do not light the room. The last cutscene is a little darker than the original.
+- **Mansion:** dark, hard-edged crack lines can show on some snowy rocks. A hard pale line near the tips of some rocks. The frosted round windows look paler than the original's. The foam of the first waterfall casts a hard shadow. The glass in the last room does not reflect.
+- **River:** in the last cutscene the glass inside the ship is too shiny and flickers green. The shadow of an object can stay after the object has been destroyed.
+- **Trinity Escape:** a faint dark band can follow the turning signs around the round doors.
+- **Jungle:** torchlight in the plank huts flickers more strongly than the original's, in hard-edged patches.
+- **Arena:** the podium's floor flickers at the end of the fight.
+- **Waterfalls** on the River and in the Jungle are not seen in reflections, and the traced light does not fall on them.
+- **Temple:** a faint square can be seen in the pool's splash.
+- **Outpost:** after the power is cut, lanterns still light the walls around them.
+- **Rooftops:** smoke can vanish at some angles.
+- **Subway:** the moonlight on the warehouse floor can change shape as the view turns.
+- **Bridge:** the hangar's metal floor plates do not have the original's sheen.
+- **Datacore:** the spiderbot's welding, or a burning wreck, lights the room for a few seconds only.
+- **Not reflecting or not lit yet:** helmet visors, some sunglasses, the Laboratory's hologram globe, the glass of the Subway's weapon boxes.
+
+The game itself:
+
+- **Trinity Escape:** a blast door can start to close, open again and then shut. Squad members can stay behind to fight; the level brings them to the lift. Once in testing, on an older build, the lift did not start: reload the checkpoint if that happens.
+- **Joanna can catch on low edges at high frame rates** on levels other than the Nightclub, Rooftops and Laboratory. If she gets stuck, roll.
+- **Ultrawide:** one player at 32:9 found the second mission stretched and the pause menu out of place. If you see this, set Aspect ratio to 16:9 on the Display tab.
+- A guard can step in and out of cover again and again (seen in the Subway car park).
+- In a cutscene the lighter's flame does not always follow the cigarette (the Laboratory's opening).
+- A roll into low cover from a standing start: Joanna can stand up for a moment before she crouches.
+- Now and then a press is not taken: a click of the left stick to crouch, or one pull of the trigger from cover.
+- Datacore: once in testing a cutscene did not start and Joanna then fell out of the level. It has not happened again, and the cause is not known.
+- Subway: the train's windows can flicker between dirty and mirror-like, with path tracing on or off.
+- Subway: the robot lifter's sound can go on after it has stopped (very likely in the original game too).
 - A diagonal shadow flicker at the end of the Bridge mission. It comes from the game's own shadows and is very likely
   in the original game too.
 - Menus and on-screen prompts show Xbox controller buttons, also when you play with mouse and keyboard.
@@ -181,9 +293,12 @@ cards haven't been tested yet, so reports are very welcome.
 - Subway: three red screens make no sound when shot.
 - Subway: a blue neon sign near the gate keeps glowing after it is shot (Rare's own bug).
 - Subway: stepping into the last train can take a second try at 120 fps.
-- Getting off the top of a ladder, the view can swing to one side before it straightens.
+- Getting on or off a ladder, the view can sometimes swing to one side before it straightens.
+- A roll out of cover in a corridor takes the wall that matches the one Joanna left. This has been tested in the
+  open and in one corridor, not at every corridor mouth.
+- If you turn the view while leaning out of cover, the aim moves by about 2 degrees once when you lean back in
+  (Rare's own rule). With the stick still, the aim comes back exactly.
 - Spiderbots make no sound when they fall: Rare recorded none.
-- The release page lists every known issue.
 
 ## How it was made
 
@@ -197,12 +312,19 @@ programming and testing.
 - **The ReXGlue SDK** and its authors, the recompilation toolkit and runtime it is built on.
 - **Xenia**, the Xbox 360 research project the SDK draws on.
 - **XenosRecomp** by hedge-dev, the shader translator built into PDZ Restored.
+- **NVIDIA**, for the technology path tracing is built with: DLSS Ray Reconstruction, DLSS Frame Generation,
+  Reflex and Streamline (NVIDIA's own files, unchanged), and RTXDI and SHaRC, whose compiled code chooses the lamps
+  that matter for each point and keeps the bounced light.
+- **NVIDIA RTX Remix**, whose open-source renderer was the reference for how a path tracer should treat an older
+  game's materials and lights; parts of its light sampling were adapted (MIT licence).
+- **Microsoft**, for DirectX Raytracing and the DirectX Shader Compiler.
 - **PDZ Reinstated / PerfectDark023**, for the idea behind the physics timing fix.
 - **2023PerfectDark**, for their contribution to the recompilation.
 - The authors of the libraries listed in `THIRD_PARTY_NOTICES.md`.
 
 PDZ Restored is an unofficial fan project. Perfect Dark Zero belongs to Rare and Microsoft, and this project is not
-made, approved or supported by them.
+made, approved or supported by them. NVIDIA does not make, endorse or support PDZ Restored. NVIDIA, GeForce, RTX,
+DLSS and Reflex are trademarks of NVIDIA Corporation.
 
 Made by a fan, out of love for Perfect Dark Zero and respect for the people at Rare who made it.
 
@@ -211,3 +333,16 @@ Made by a fan, out of love for Perfect Dark Zero and respect for the people at R
 The licences are in `LICENSE`, `THIRD_PARTY_NOTICES.md` and the `licenses` folder. PDZ Restored includes Microsoft's
 `dxil.dll` and `dxcompiler.dll`. By using or sharing PDZ Restored you agree to their terms (`licenses\dxc`,
 summarised in `THIRD_PARTY_NOTICES.md`).
+
+PDZ Restored also includes NVIDIA's files for path tracing, under NVIDIA's own licences (`licenses\nvidia-rtx-sdk`,
+`licenses\nvidia-streamline`, `licenses\nvidia-rtxdi`, `licenses\nvidia-sharc`):
+
+- NVIDIA's DLSS files (`nvngx_dlssd.dll`, `nvngx_dlssg.dll`), the Reflex parts inside `sl.reflex.dll`, and NVIDIA's
+  RTXDI and SHaRC as compiled code inside `PDZRestored.exe` are NVIDIA's proprietary software. They are not under
+  this project's MIT licence. You may use them only as part of PDZ Restored, on NVIDIA graphics cards where their
+  licences say so; you may not reverse engineer, decompile or disassemble them, remove their notices, or pass them
+  on by themselves. NVIDIA gives no warranty for them.
+- NVIDIA's Streamline files (`sl.*.dll`) are under NVIDIA's own MIT licence
+  (`licenses\nvidia-streamline\LICENSE.txt`).
+
+By using or sharing PDZ Restored you agree to those terms.

@@ -2,6 +2,7 @@
 // dumps, coverage log. Hot path: two hash-map lookups per draw (pixel by hash, vertex by (object, decl)).
 #include "native_shaders.h"
 #include "../cpu_placement.h"
+#include "../../../setup/setup_window.h" // (Mon 21 Dec) the one loading box
 #include "../../guest_readable_Sat21Nov.h" // Sun 22 Nov night (audit): pdz::guestmem::Ok
 
 namespace
@@ -57,7 +58,7 @@ REXCVAR_DEFINE_STRING(pdz_native_shader_fallback_dir, "", "Render",
                       "Native renderer: the second shader directory, tried for a file pdz_native_shader_dir lacks (its "
                       "..\\ucode holds the microcode the sibling variants read). Empty = none in a release; in a "
                       "developer's build (the exe inside the repo) the research cache "
-                      "C:\\Games\\PDZRenderResearch\\native\\cache\\hlsl. 'none' = no fallback (a cold or partial "
+                      "(native\\cache\\hlsl under PDZ_RENDER_RESEARCH_DIR). 'none' = no fallback (a cold or partial "
                       "cache test, stage1\\subagents\\m2_nohole.md).");
 REXCVAR_DEFINE_BOOL(pdz_native_shader_file_warm, true, "Render",
                     "Native renderer: read every file of the shader folders once at startup on a background thread "
@@ -107,7 +108,7 @@ REXCVAR_DEFINE_INT32(pdz_native_translate_sync_frame_ms, 1500, "Render",
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_native_shader_record, true, "Render",
                     "Native renderer: record every shader the draws bind, for the warm-cache tool "
-                    "(PDZRenderResearch\\native\\tools\\warm_shader_cache.py): <shader dir>\\record\\bound_<time>_<pid>.txt, "
+                    "(warm_shader_cache.py): <shader dir>\\record\\bound_<time>_<pid>.txt, "
                     "one line per (created VS, declaration) pair as it resolves (bound variant hash and how: cache, "
                     "sibling, translated, created, missed) and per pixel shader at its first lookup; the microcode of a "
                     "VS variant built from a sibling (no files of its own) goes beside it as <hash>.bin. Cold path: "
@@ -142,6 +143,8 @@ REXCVAR_DEFINE_BOOL(pdz_native_literals, false, "Render",
 
 namespace pdz::native
 {
+  static std::atomic<bool> g_files_being_read{false};
+  bool ShaderFilesBeingRead() { return g_files_being_read.load(); }
   namespace
   {
     constexpr uint32_t kMaxBindRetries = 8;       // draws a VS binding may stay pending before it is a miss
@@ -1021,6 +1024,8 @@ namespace pdz::native
         }
         used[v] = true;
       }
+      // (Tue 15 Dec, item 7) Rare's wind programs, by the constants they read (native_shaders.h)
+      s.wind_sway = s.is_vertex && used[17] && used[18] && used[21] && used[22] && used[23] && used[24] && used[25];
       std::string hlsl;
       if (!ReadText(hlsl_path, hlsl))
       {
@@ -1225,10 +1230,15 @@ namespace pdz::native
             roots.push_back((up / "ucode").string());
           }
         }
+        g_files_being_read.store(true);
         std::thread([roots]() {
           SetThreadDescription(GetCurrentThread(), L"PDZ shader file warm");
-          pdz::cpu::LowerBackgroundThread("shader file warm"); // pdz_background_priority
-          SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); // low I/O priority as well
+          const bool before_play = setup_ui::LoadingBoxOn(); // (Mon 21 Dec) read behind the loading box: nothing to give way to
+          if (!before_play)
+          {
+            pdz::cpu::LowerBackgroundThread("shader file warm"); // pdz_background_priority
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); // low I/O priority as well
+          }
           const auto t0 = std::chrono::steady_clock::now();
           std::vector<char> buf(1 << 20);
           uint64_t files = 0, bytes = 0;
@@ -1262,7 +1272,11 @@ namespace pdz::native
               ++files;
             }
           }
-          SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+          if (!before_play)
+          {
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+          }
+          g_files_being_read.store(false);
           REXLOG_INFO("pdz_native: shader file warm: {} files, {:.1f} MB read in {:.1f} s (background; first-use loads "
                       "now hit the OS file cache)",
                       files, double(bytes) / 1048576.0,

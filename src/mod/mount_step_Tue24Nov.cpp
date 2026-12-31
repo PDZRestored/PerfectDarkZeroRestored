@@ -15,6 +15,7 @@
 // most; a move whose animation already gives motion every frame is passed through untouched. What is still pending
 // when the game stops asking (the move is over) is dropped: under half a lump, a few cm.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -35,6 +36,14 @@ REXCVAR_DEFINE_BOOL(pdz_fix_mount_step, true, "Gameplay",
                     "takes as long and ends in the same place. Off = Rare's lumps")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_BOOL(pdz_mount_step_not_ladders_Wed30Dec, true, "Gameplay",
+                    "With pdz_fix_mount_step (Wed 30 Dec, the owner: getting on and off a ladder the view turned to the left; with "
+                    "pdz_fix_mount_step false it is right): the smoothing does not act on a ladder move: Rare's values as they are. A "
+                    "ladder move = the mover holds a ladder (its +412) at any frame of the move; decided for the whole move. Turrets, "
+                    "hardpoints and the other animated moves keep the smoothing. Both looks, Original and Restored. Off = ladders are "
+                    "smoothed too, as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 REX_EXTERN(__imp__sub_821EA010); // an animation layer's root motion since the last update (controller, &translation, &rotation, layer)
 
 namespace pdz::playermove
@@ -53,6 +62,7 @@ namespace
     float window = 0.0f;
     uint32_t history = 0; // bit 0 = the newest frame gave no motion
     bool holding = false;
+    bool ladder = false; // (Wed 30 Dec, pdz_mount_step_not_ladders_Wed30Dec) this move is a ladder's: seen once, kept to the move's end
     uint32_t lumps = 0, frames = 0, moves = 0;
     std::chrono::steady_clock::time_point last{};
   };
@@ -139,15 +149,54 @@ REX_HOOK_RAW(sub_821EA010)
     Reset(*p);
     p->history = 0;
     p->lumps = p->frames = 0;
+    p->ladder = false;
     ++p->moves;
   }
   p->last = now;
+  // (Wed 30 Dec, pdz_mount_step_not_ladders_Wed30Dec) the mover's +412 is the ladder while she is on it or getting on or off
+  // (+408 keeps the last ladder after she has walked away: not used)
+  bool ladder_now = false;
+  {
+    const uint8_t *w = base + mover + 412u;
+    ladder_now = (uint32_t(w[0]) | uint32_t(w[1]) | uint32_t(w[2]) | uint32_t(w[3])) != 0u;
+  }
+  if (ladder_now && !p->ladder)
+  {
+    p->ladder = true;
+    static std::atomic<uint32_t> s_said{0};
+    if (s_said.fetch_add(1, std::memory_order_relaxed) < 12u)
+    {
+      REXLOG_INFO("pdz_mount_step: mover {:08X}: this animated move is a ladder's (the mover holds ladder {:08X}): {}",
+                  mover, (uint32_t(base[mover + 412u]) << 24) | (uint32_t(base[mover + 413u]) << 16) | (uint32_t(base[mover + 414u]) << 8) | base[mover + 415u],
+                  REXCVAR_GET(pdz_mount_step_not_ladders_Wed30Dec) ? "not smoothed, Rare's values as they are (pdz_mount_step_not_ladders_Wed30Dec)"
+                                                                    : "smoothed (pdz_mount_step_not_ladders_Wed30Dec is off)");
+    }
+  }
+  const bool ladder_out = p->ladder && REXCVAR_GET(pdz_mount_step_not_ladders_Wed30Dec);
   float t[3] = {LoadF(base, out_t), LoadF(base, out_t + 4), LoadF(base, out_t + 8)};
   float q[4] = {LoadF(base, out_q), LoadF(base, out_q + 4), LoadF(base, out_q + 8), LoadF(base, out_q + 12)};
   if (!std::isfinite(t[0] + t[1] + t[2] + q[0] + q[1] + q[2] + q[3]))
   {
     Reset(*p);
     return;
+  }
+  if (ladder_out)
+  {
+    if (p->holding)
+    {
+      // movement still held back from the frames before the ladder was seen: handed over now, whole, with this frame's own
+      float m[4];
+      Mul(p->q, q, m);
+      StoreF(base, out_t, p->t[0] + t[0]);
+      StoreF(base, out_t + 4, p->t[1] + t[1]);
+      StoreF(base, out_t + 8, p->t[2] + t[2]);
+      StoreF(base, out_q, m[0]);
+      StoreF(base, out_q + 4, m[1]);
+      StoreF(base, out_q + 8, m[2]);
+      StoreF(base, out_q + 12, m[3]);
+    }
+    Reset(*p);
+    return; // Rare's values as they are
   }
   const bool empty = t[0] * t[0] + t[1] * t[1] + t[2] * t[2] < 1e-10f && std::fabs(q[3]) > 1.0f - 1e-7f;
   p->history = ((p->history << 1) | (empty ? 1u : 0u)) & 0x3Fu;

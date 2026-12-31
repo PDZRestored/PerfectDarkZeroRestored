@@ -2,10 +2,18 @@
 // vertex / index uploads, which are cached across frames by (guest address, length, content sample hash) in
 // persistent upload-heap chunks (GeometryCache). No heap allocation in steady state: the maps are reserved,
 // the per-frame tables are reused by key, constant buffers come from the device's frame upload ring.
+#include <map>
+#include <tuple>
+#include "../../motion_test_Mon14Dec.h" // (Mon 14 Dec) pdz::motion for the pdz_motion_glass lines
+#include "../../snap_aim_Sat19Dec.h" // (Sat 19 Dec) pdz::snap::DepthWanted
 #include "../ultrawide_Mon30Nov.h"
+#include "native_streamline_Sat05Dec.h"
+#include "native_hlslfix.h"
 #include "native_draw.h"
+#include "../game_pace.h" // SpLevelName
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -36,6 +44,10 @@
 #include "native_manga_Tue01Dec.h"
 #include "native_manga_cel_Tue01Dec.h"
 #include "native_fx_Tue01Dec.h"
+#include "native_fx_rt_Tue01Dec.h"
+#include "native_pt_Wed02Dec.h"
+#include "native_pt_glow_scaled_Sat05Dec.h" // (Sat 5 Dec) glow scaled by the vertex program's table value
+#include "native_pt_sky_Fri04Dec.h"
 #include "native_pipeline.h"
 #include "native_shaders.h"
 #include "native_surfaces.h"
@@ -45,6 +57,28 @@
 #include "native_view.h"
 #include "../frame_timing.h"
 
+REXCVAR_DEFINE_BOOL(pdz_pt_water_own_fog_Sun20Dec, true, "Render",
+                    "Full path tracing (Mon 21 Dec night, C2: the Bridge's far sea not hazed, marks 524 / 525): the water's traced picture is "
+                    "fogged by Rare's fog constants of the water's own draw. Before, it used those of the last solid surface drawn (inside "
+                    "the temple: no fog nearer than 5 km), so the far sea stood dark and clear in front of hazed cliffs")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_pt_seethrough_picture_Sat19Dec, true, "Render",
+                    "Full path tracing (Sat 19 Dec night, item B: sunglasses were flat grey): a see-through piece that gets no traced reflection "
+                    "(drawn blended after the light, and not taken as a pane of glass) keeps the reflection Rare painted for it. Before, its "
+                    "painted picture was taken away and nothing put in its place. Off = f51")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_pt_person_log_Sat19Dec, false, "Testing",
+                    "TESTING TOOL (Sat 19 Dec night): for each character / gun / see-through draw with a painted reflection: whether it keeps Rare's picture")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_pt_held_gun_one_look_Fri18Dec, true, "Render",
+                    "Full path tracing (Fri 18 Dec, item H): the gun in a character's hand never takes the first-person gun's painted "
+                    "reflection (the Magnum flickered between silver and dark in cover). Off = as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_wind_run_Tue15Dec, false, "Testing",
+                    "TESTING TOOL (Tue 15 Dec): with the world frozen (pdz_test_freeze_Tue01Dec) Rare's wind keeps moving the trees");
+REXCVAR_DEFINE_INT32(pdz_test_rare_light_Thu17Dec, 0, "Testing",
+                     "TESTING TOOL (Thu 17 Dec, item 2; path tracing off): Rare's own picture without part of its light. Add up: 1 the sky / "
+                     "ground ambient of its sun program, 2 that program's shadow-side colour, 4 its sun, 8 every placed light");
 REXCVAR_DEFINE_BOOL(pdz_native_debug_no_cb_reuse, false, "Render",
                     "Native renderer diagnostic: upload the float constants for every draw (no reuse by dirty bits).");
 REXCVAR_DEFINE_BOOL(pdz_native_state_filter, true, "Render",
@@ -138,6 +172,25 @@ REXCVAR_DEFINE_BOOL(pdz_native_geometry_shrink, true, "Render",
                     "at least 2; its cached ranges are dropped first. Checked every 600 frames. A range of such a chunk "
                     "drawn again is copied again, as on a cache miss (same bytes). Off = chunks are kept for the session "
                     "(up to 256 MB, recycled whole only once all 8 exist).");
+REXCVAR_DEFINE_STRING(pdz_pt_draw_skip_Mon07Dec, "", "Testing",
+                      "TESTING TOOL (path tracing rebuild part 3, Mon 7 Dec): Rare's draws whose pixel shader hash starts with one of "
+                      "these hex prefixes (comma separated; 'c' before 8 hex digits = the draw's caller address; 'fp:' before a "
+                      "prefix = only Rare's first-person gun / hands draws; 'fp:*' = all of them, 'fp:rare' = those Rare lights itself (not taken by the tracer), "
+                      "'fp:traced' = those the tracer takes) are left out, to prove which "
+                      "draw makes a picture fault. Empty = off")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_INT32(pdz_pt_draw_list_Mon07Dec, 0, "Testing",
+                     "TESTING TOOL (path tracing rebuild part 3, Mon 7 Dec): each change to a value above 0 logs every draw of that "
+                     "many whole frames ('pdz_pt_draw_list:' lines: caller, shaders, blend, colour mask, depth, viewport depth "
+                     "range, target, whether the tracer takes its material). Works with the native renderer's own output (the "
+                     "draw dump does not). 0 = off")
+    .range(0, 4)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_INT32(pdz_pt_draw_skip_mode_Mon07Dec, 1, "Testing",
+                     "pdz_pt_draw_skip_Mon07Dec: 1 = Rare's draw is not drawn but the tracer still takes its material, "
+                     "2 = neither (the draw is gone for both)")
+    .range(1, 2)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_INT32(pdz_native_draw_memo, 1, "Render",
                      "Native renderer (13 Nov, docs/CPU_STUDY_2.md): 1 = a draw whose register copy equals the "
                      "previous draw's byte for byte reuses that draw's decoded render state and host viewport "
@@ -158,6 +211,7 @@ REXCVAR_DEFINE_BOOL(pdz_native_indexed_up, true, "Render",
                     "hud.md): the UI's indexed shapes (sub_827B5890: TRILIST, 16-bit indices), i.e. the framed top bar "
                     "of Subway / Bridge / Arena and the rings and glow over the front end (20 a frame). Off = not "
                     "drawn natively, as before the hook (A/B).");
+REXCVAR_DECLARE(bool, pdz_pt_scan_log_Sun13Dec);
 REXCVAR_DECLARE(bool, pdz_native_texture_lock_tables); // native_textures.cpp: OnTextureRewritten
 REXCVAR_DECLARE(bool, pdz_fix_water_loop); // game_cvars.cpp: the ripple stack's layers wrap (MarkWaterLoop)
 REXCVAR_DECLARE(bool, pdz_game_fixes);
@@ -211,6 +265,229 @@ REXCVAR_DEFINE_BOOL(pdz_native_split_geometry, true, "Render",
                     "new bytes in the same buffer are drawn, not player 1's copy (one more hash per range and pass). "
                     "Counted in 'pdz_native: split screen (periodic)'. Frames with one scene pass are unchanged.");
 
+namespace pdz::native::drawskip
+{
+  // (Mon 7 Dec, part 3, testing) pdz_pt_draw_skip_Mon07Dec, parsed once a frame
+  struct SkipEntry
+  {
+    bool caller, fp;
+    int kind; // 0 by prefix, 1 fp:rare, 2 fp:traced
+    std::string pre;
+  };
+  static std::vector<SkipEntry> g_list; // (upper-case hex prefix)
+  static int32_t g_mode = 1;
+  static bool g_listing = false;
+  static void NewFrame()
+  {
+    {
+      static int32_t s_list_was = 0, s_arm = 0;
+      const int32_t v = REXCVAR_GET(pdz_pt_draw_list_Mon07Dec);
+      if (v != s_list_was)
+      {
+        s_list_was = v;
+        s_arm = v;
+      }
+      g_listing = s_arm > 0;
+      s_arm = s_arm > 0 ? s_arm - 1 : 0;
+    }
+    static std::string s_was = "";
+    const std::string now = REXCVAR_GET(pdz_pt_draw_skip_Mon07Dec);
+    g_mode = REXCVAR_GET(pdz_pt_draw_skip_mode_Mon07Dec);
+    if (now == s_was)
+    {
+      return;
+    }
+    s_was = now;
+    g_list.clear();
+    size_t a = 0;
+    while (a <= now.size())
+    {
+      size_t b = now.find(',', a);
+      if (b == std::string::npos)
+      {
+        b = now.size();
+      }
+      std::string t;
+      for (size_t i = a; i < b; ++i)
+      {
+        const char c = now[i];
+        if (c != ' ')
+        {
+          t.push_back(char(c >= 'a' && c <= 'z' ? c - 32 : c));
+        }
+      }
+      const bool fp = t.rfind("FP:", 0) == 0;
+      t = fp ? t.substr(3) : t;
+      if (!t.empty() || fp)
+      {
+        const bool caller = !fp && t.size() == 9 && t[0] == 'C';
+        const int kind = fp && t == "RARE" ? 1 : fp && t == "TRACED" ? 2 : 0;
+        g_list.push_back({caller, fp, kind, caller || kind != 0 ? (caller ? t.substr(1) : std::string()) : (t == "*" ? std::string() : t)});
+      }
+      a = b + 1;
+    }
+    REXLOG_INFO("pdz_pt_draw_skip: {} entr(ies), mode {}: '{}'", g_list.size(), g_mode, now);
+  }
+  // 0 = draw; else the mode
+  static int32_t Skip(uint64_t ps_hash, uint32_t caller, bool first_person, bool traced)
+  {
+    if (g_list.empty())
+    {
+      return 0;
+    }
+    char h[24], c[12];
+    std::snprintf(h, sizeof h, "%016llX", static_cast<unsigned long long>(ps_hash));
+    std::snprintf(c, sizeof c, "%08X", caller);
+    for (const SkipEntry &e : g_list)
+    {
+      if (e.fp && !first_person)
+      {
+        continue;
+      }
+      if (e.kind != 0)
+      {
+        if ((e.kind == 2) == traced)
+        {
+          return g_mode;
+        }
+        continue;
+      }
+      if (e.caller ? e.pre == c : std::strncmp(h, e.pre.c_str(), e.pre.size()) == 0)
+      {
+        return g_mode;
+      }
+    }
+    return 0;
+  }
+} // namespace pdz::native::drawskip
+
+// (Sat 19 Dec) the owner: "The LIGHT SHAFTS are the only thing spoiling the image." Rare's volumetric light is one pass of its own,
+// sub_82603AC0: for every light of the view whose own data has a beam (light +821 set, size +756 above 0) sub_82608510 draws its beam as
+// flat added slices: a lamp's cone (3D noise, or the lamp's pattern), or the sun's shafts, which read the sun's shadow map (a depth
+// picture, format 22: seen on Rooftops). sub_8260B4F8 / sub_8260BAB0 (the sun, light type 1) end the pass; never seen drawing so far.
+// Nothing else is drawn by those three, so the routine that made the draw (the record's caller) says what is a shaft; no list of
+// programs or places.
+// OFF BY DEFAULT (the owner, Sat 19 Dec 19:37, after seeing it): the picture needs the shafts, and hiding them also removes the dust motes.
+// Kept for our own traced volumetrics: it finds exactly the draws those would replace. Every shaft program multiplies its light by a
+// 3D noise volume, so there is no separate mote draw in this pass to keep.
+REXCVAR_DEFINE_BOOL(pdz_pt_hide_light_shafts_Sat19Dec, false, "Graphics",
+                    "Path tracing: Rare's painted light shafts (the flat see-through cones under lamps and the sun's shafts) are not drawn, "
+                    "and the dust in them goes too. false (the default) = drawn as Rare did. Rare's own mode always draws them")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_pt_hide_sun_shafts_Sat19Dec, true, "Graphics",
+                    "Path tracing, with pdz_pt_hide_light_shafts_Sat19Dec on: the sun's shafts go too (the rays and the sunlit dust haze over "
+                    "the whole picture on Rooftops and other sunny levels). false = only the sun's are drawn, the lamps' cones stay hidden")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_pt_shaft_census_Sat19Dec, false, "Debug",
+                    "Log only: each see-through program drawn into the scene that is NOT counted as a light shaft, once per level with its "
+                    "texture and the routine that draws it, and how often")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+namespace pdz::native::shafts
+{
+  struct Seen
+  {
+    uint64_t ps = 0, vs = 0;
+    uint32_t caller = 0, tex = 0, blend = 0;
+    uint64_t draws = 0;
+    uint32_t w = 0, h = 0, fmt = 0, count = 0;
+  };
+  static std::string g_level;
+  static std::vector<Seen> g_shafts, g_others;
+  static uint64_t g_frame = 0, g_level_frames = 0, g_hidden = 0, g_drawn = 0, g_said_at = 0;
+  static bool IsShaft(uint32_t caller) { return caller >= 0x82608510u && caller < 0x8260C150u; }
+  static bool IsSun(uint32_t caller, uint32_t texture_format) { return caller >= 0x8260B4F8u || texture_format == 22u; } // (k_24_8: the sun's shadow map)
+  static void Say(const char *why)
+  {
+    if (g_hidden + g_drawn == 0)
+    {
+      return;
+    }
+    REXLOG_INFO("pdz_pt_shafts: {} ({}): {} shaft draws hidden, {} drawn, in {} pictures; {} program / texture pairs", g_level, why, g_hidden, g_drawn,
+                g_level_frames, g_shafts.size());
+    for (const Seen &e : g_shafts)
+    {
+      REXLOG_INFO("pdz_pt_shafts:   {}: program {:016X} (points {:016X}), texture {}x{} format {} at {:08X}: {} draws", IsSun(e.caller, e.fmt) ? "sun shaft" : "lamp cone", e.ps, e.vs, e.w, e.h,
+                  e.fmt, e.tex, e.draws);
+    }
+    for (const Seen &e : g_others)
+    {
+      REXLOG_INFO("pdz_pt_shafts:   left drawn: program {:016X} (points {:016X}), blend {:08X}, texture {}x{} format {} at {:08X}, {} points, from {:08X}: {} draws",
+                  e.ps, e.vs, e.blend, e.w, e.h, e.fmt, e.tex, e.count, e.caller, e.draws);
+    }
+  }
+  static void NewPicture(const uint8_t *base, uint64_t frame)
+  {
+    if (frame == g_frame)
+    {
+      return;
+    }
+    g_frame = frame;
+    ++g_level_frames;
+    if (frame % 64 == 0)
+    {
+      const std::string now = pdz::pace::SpLevelName(base);
+      if (now != g_level)
+      {
+        Say("left");
+        g_level = now;
+        g_shafts.clear();
+        g_others.clear();
+        g_level_frames = g_hidden = g_drawn = 0;
+        g_said_at = 0;
+      }
+    }
+    // (each turn of the switch, either way, says where it stands)
+    const int now_hides = !REXCVAR_GET(pdz_pt_hide_light_shafts_Sat19Dec) || !pt::FullOn() ? 0 : REXCVAR_GET(pdz_pt_hide_sun_shafts_Sat19Dec) ? 1 : 2;
+    const int census = REXCVAR_GET(pdz_pt_shaft_census_Sat19Dec) ? 1 : 0;
+    static int s_hides = -1, s_census = 0;
+    if (s_hides != now_hides)
+    {
+      REXLOG_INFO("pdz_pt_shafts: Rare's light shafts are {} now (path tracing {}, pdz_pt_hide_light_shafts_Sat19Dec {})", now_hides == 1 ? "HIDDEN" : now_hides == 2 ? "HIDDEN, the sun's drawn," : "drawn",
+                  pt::FullOn() ? "on" : "off", REXCVAR_GET(pdz_pt_hide_light_shafts_Sat19Dec));
+      s_hides = now_hides;
+    }
+    if (s_census && !census)
+    {
+      Say("census switched off");
+    }
+    s_census = census;
+    if (g_hidden + g_drawn != 0 && g_level_frames >= g_said_at)
+    {
+      g_said_at = g_level_frames < 1200 ? 1200 : g_level_frames * 4; // (a few lines a level, not one a minute)
+      Say("so far");
+    }
+  }
+  static void Note(std::vector<Seen> &into, uint64_t ps, uint64_t vs, uint32_t caller, uint32_t blend, uint32_t count, const FetchDecoded &f)
+  {
+    for (Seen &e : into)
+    {
+      if (e.ps == ps && e.vs == vs && e.tex == f.base_address && e.blend == blend)
+      {
+        ++e.draws;
+        return;
+      }
+    }
+    if (into.size() < 160)
+    {
+      into.push_back({ps, vs, caller, f.base_address, blend, 1, f.width, f.height, uint32_t(f.format), count});
+    }
+  }
+  // true = one of Rare's light shafts, and it is to be left out
+  static bool Hide(const shadow::DrawRecord &r, uint64_t ps, uint64_t vs)
+  {
+    if (!IsShaft(r.caller))
+    {
+      return false;
+    }
+    const FetchDecoded f = DecodeFetch(r.fetch_be);
+    const bool hide = REXCVAR_GET(pdz_pt_hide_light_shafts_Sat19Dec) && pt::FullOn() &&
+                      (REXCVAR_GET(pdz_pt_hide_sun_shafts_Sat19Dec) || !IsSun(r.caller, uint32_t(f.format)));
+    Note(g_shafts, ps, vs, r.caller, 0, 0, f);
+    ++(hide ? g_hidden : g_drawn);
+    return hide;
+  }
+} // namespace pdz::native::shafts
+
 namespace pdz::native
 {
   namespace reg = rex::graphics::reg;
@@ -235,6 +512,29 @@ namespace pdz::native
 
   namespace
   {
+    // (Sun 6 Dec) the main view's height: the whole target, or with letterbox tracing on (pdz_pt_letterbox_Sun06Dec) a
+    // cutscene's picture between its bars (the width stays the whole: an inset is narrower). Rare's pieces of a cutscene
+    // (its characters, props) were left out of the traced scene by the whole-height test.
+    // (Sat 19 Dec night, item C: pdz_pt_small_view_Sat19Dec) Rare shrinks its ONE view into a frame (the zip wire): that view is
+    // the main one, whatever its size. The last frame whose first light pass was such a view
+    uint64_t g_small_view_frame = ~0ull;
+    bool SmallView()
+    {
+      const NativeDevice *d = NativeDevice::Existing();
+      return g_small_view_frame != ~0ull && d && d->frame_index() - g_small_view_frame <= 1;
+    }
+    bool MainViewWidth(float width, uint32_t whole)
+    {
+      return std::fabs(width - float(whole)) < 2.0f || (SmallView() && width > 0.2f * float(whole) && width < float(whole));
+    }
+    bool MainViewHeight(float height, uint32_t whole)
+    {
+      if (SmallView() && height > 0.2f * float(whole) && height < float(whole))
+      {
+        return true;
+      }
+      return std::fabs(height - float(whole)) < 2.0f || (height < float(whole) && height > 0.6f * float(whole) && pt::LetterboxOn()); // (not a half of a split screen)
+    }
     // 32 dwords = registers 0x4908..0x4927 = g_LoopConstants[i >> 2][i & 3]: loop index i = device +10144 + 4i, VS
     // i0..i15 = index 0..15 (+10144), PS i0..i15 = index 16..31 (+10208); the shaders' loop_id is that absolute
     // index (fork loopConst(16u) in 183 pixel shaders). Settled 2026-10-26 (shadow_assert.md 1.3): the flush emits
@@ -1195,6 +1495,7 @@ namespace pdz::native
       // pipeline (resolve blit, gamma) or a Flush changes the epoch and both are re-bound (log 022 crash: a
       // draw after a resolve in the same frame bound its tables against the blit's 3-parameter root signature).
       uint64_t list_epoch = ~uint64_t(0);
+      bool water_px = false; // (part 5) this draw is water with its reflection traced pixel by pixel
       bool root_signature_set = false;
       ID3D12PipelineState *last_pso = nullptr;
       // pdz_native_state_filter (stage 2 M5 drawcost3): the rest of what the draw path last set on the list, valid for
@@ -1454,6 +1755,7 @@ namespace pdz::native
       {
         g_geometry.SyncVram(vram_dev->list()); // pdz_native_geometry_vram (after Maintain: no released chunk is copied)
       }
+      drawskip::NewFrame(); // pdz_pt_draw_skip_Mon07Dec (testing; a bool test per draw while off)
       drawdump::NewFrame(); // pdz_native_draw_dump (re-reads its cvars; a bool test per draw while off)
       ShortStacksNewFrame(frame); // pdz_fix_short_stacks / pdz_stack_layer_log (re-reads their cvars)
       const int32_t every = REXCVAR_GET(pdz_native_log_frames);
@@ -1995,6 +2297,17 @@ namespace pdz::native
       {
         ApplyFloatLiterals(cb, s);
       }
+      if (s->wind_sway && REXCVAR_GET(pdz_test_wind_run_Tue15Dec))
+      {
+        // (testing) the wind's clock (c17.x) runs on while the world stands still
+        uint32_t t;
+        std::memcpy(&t, dev_ptr + dev_offset + 17 * 16, 4);
+        t = _byteswap_ulong(t);
+        float ft;
+        std::memcpy(&ft, &t, 4);
+        ft += float(double(dev.frame_index() % 360000u) / 60.0);
+        std::memcpy(cb + 17 * 16, &ft, 4);
+      }
       return slice.gpu;
     }
 
@@ -2244,7 +2557,8 @@ namespace pdz::native
     }
 
     bool BindSrvTable(NativeDevice &dev, const shadow::DrawRecord &r, const NativeShader *vs,
-                      const NativeShader *ps, D3D12_GPU_DESCRIPTOR_HANDLE &out)
+                      const NativeShader *ps, D3D12_GPU_DESCRIPTOR_HANDLE &out, bool first_person = false, D3D12_CPU_DESCRIPTOR_HANDLE see_through_light = {}, bool soft_picture = false,
+                      uint64_t light_salt = 0) // (Tue 22 Dec night, T2 item B, part 2) a table of its own for another picture in the light's place
     {
       const bool sim = REXCVAR_GET(pdz_debug_unbarriered_magenta);
       if (sim && g_unbarriered.frame != dev.frame_index())
@@ -2277,8 +2591,20 @@ namespace pdz::native
       // through a single-pass frame, so a table of another pass segment is never found.
       // The optional manga look's material switches (Part B, native_manga_Tue01Dec.h): 0 when none is active.
       const uint64_t manga_salt = manga::MaterialSalt();
+      // (Thu 3 Dec, day) full path tracing: Rare's fake environment reflection (a sphere map) of this material program
+      // is not bound: the traced reflection stands in for it (-1: bound as ever)
+      // (Fri 4 Dec, part 4) not for the first-person hands and gun: they are not traced, so they keep the game's own
+      const int pt_env_slot = pt::On() && !first_person && fx::PathTraced(dev.frame_index()) ? std::max(pt::EnvSlotOff(ps->hash), pt::GlassEnvSlotOff(ps->hash)) : -1;
+      // (part 2) Rare's planar reflection view of this program: the traced one of this frame, when there is one
+      // (Wed 16 Dec, B6) or the painted reflection's slot of Rare's water without one, when this draw's reflection is traced
+      const int pt_painted_slot = pt::On() && g_frame.water_px ? pt::WaterPaintedSlot(ps->hash) : -1;
+      const int pt_planar_slot = pt_painted_slot >= 0 ? pt_painted_slot : pt::On() ? pt::PlanarSlot(ps->hash) : -1;
+      const D3D12_CPU_DESCRIPTOR_HANDLE pt_planar_view = pt_planar_slot < 0 && !g_frame.water_px ? D3D12_CPU_DESCRIPTOR_HANDLE{} : g_frame.water_px ? fx::WaterView() : fx::PlanarView(dev.frame_index());
+      // (Tue 8 Dec, step 3, pdz_pt_water_no_planar_Tue08Dec) never Rare's own on-screen reflection: a planar program the pixel
+      // trace did not take has no reflection picture (its slot stays null)
+      const bool pt_planar_none = pt_planar_slot >= 0 && !g_frame.water_px && !pt_planar_view.ptr && pt::WaterNoPlanarOn();
       const uint64_t fx_salt = ps->fx_flags ? 0xF0F1F2F3F4F5F6F7ull : 0; // the effects lab's slot 31 (its clone only)
-      const uint64_t key = (TableKey(r, vs, ps) ^ (g_split.table_epoch * 0x9E3779B97F4A7C15ull) ^ manga_salt ^ fx_salt) | 2u;
+      const uint64_t key = (TableKey(r, vs, ps) ^ (g_split.table_epoch * 0x9E3779B97F4A7C15ull) ^ manga_salt ^ fx_salt ^ (pt_env_slot >= 0 ? soft_picture ? 0x2545F4914F6CDD1Dull : 0x5851F42D4C957F2Dull : 0ull) ^ (pt_planar_view.ptr ? g_frame.water_px ? 0x9FB21C651E98DF25ull : 0x2545F4914F6CDD1Dull : 0ull) ^ (pt_planar_none ? 0x6A09E667F3BCC909ull : 0ull) ^ (see_through_light.ptr ? 0xBB67AE8584CAA73Bull : 0ull) ^ light_salt) | 2u;
       if (g_frame.srv_tables.Find(key, out))
       {
         bool reuse = true;
@@ -2350,6 +2676,21 @@ namespace pdz::native
       {
         for (const ShaderTexture &t : s->textures)
         {
+          if (pt_env_slot >= 0 && s == ps && t.dim == TexDim::k2D && int(t.slot) == pt_env_slot && !soft_picture)
+          {
+            continue; // (the table keeps its null SRV: the sphere map reads as black)
+          }
+          if (pt_planar_none && s == ps && t.dim == TexDim::k2D && int(t.slot) == pt_planar_slot)
+          {
+            continue; // (Tue 8 Dec, step 3: the table keeps its null SRV)
+          }
+          if (pt_planar_view.ptr && s == ps && t.dim == TexDim::k2D && int(t.slot) == pt_planar_slot)
+          {
+            D3D12_CPU_DESCRIPTOR_HANDLE dst = d.cpu;
+            dst.ptr += SIZE_T(uint32_t(t.dim) * 32 + t.slot) * size;
+            dev.CopySrv(dst, pt_planar_view);
+            continue;
+          }
           const FetchDecoded fetch = DecodeFetch(r.fetch_be + t.slot * shadow::dev::kFetchConstantBytes);
           // Manga look, Part B (only while it is on): a flat normal for a DXN normal map, 0 for a known gloss slot. The
           // slot kind decides the view: Texture2D, the Texture2DArray of a patched tfetch3D, or a Texture3D.
@@ -2392,7 +2733,9 @@ namespace pdz::native
           TextureView view;
           {
             const pdz::timing::PhaseScope phase(pdz::timing::Phase::kDrawTexLookup, 2); // pdz_frame_timing_phases 2
+            Textures::soft_view = soft_picture && s == ps && t.dim == TexDim::k2D && int(t.slot) == pt_env_slot; // (Sun 20 Dec)
             view = Textures::Get().Lookup(fetch);
+            Textures::soft_view = false;
           }
           if (!view.texture || !view.srv.ptr)
           {
@@ -2427,9 +2770,17 @@ namespace pdz::native
           {
             NoteUnnormalizedScaled(*s, t.slot, fetch, *view.texture);
           }
+          if (ps->hash == 0xEDCCE21F19A013D1ull && t.slot == 2u)
+          {
+            fx::NoteRareLa(dev, view.texture, dev.frame_index()); // (Thu 10 Dec) Rare's adapted luminance La, as its tone map reads it
+          }
           D3D12_CPU_DESCRIPTOR_HANDLE dst = d.cpu;
           dst.ptr += SIZE_T(uint32_t(t.dim) * 32 + t.slot) * size;
           D3D12_CPU_DESCRIPTOR_HANDLE src = view.srv;
+          if (see_through_light.ptr && s == ps && t.dim == TexDim::k2D && view.texture->base_address == fx::SceneBase())
+          {
+            src = see_through_light; // (Wed 16 Dec, B7) a see-through draw: the averaged light behind it
+          }
           if (sim)
           {
             bound_textures.push_back(view.texture);
@@ -2445,6 +2796,14 @@ namespace pdz::native
           dev.CopySrv(dst, src);
         }
       }
+      // (Sat 5 Dec) the waterfall has no reflection slot of its own: a free one
+      const uint32_t water_free = hlslfix::IsBareWater(ps->hash) ? hlslfix::BareWaterSlot(ps->hash) : 8u; // (Sat 19 Dec night)
+      if (g_frame.water_px && pt_planar_slot < 0 && pt_planar_view.ptr && count > water_free)
+      {
+        D3D12_CPU_DESCRIPTOR_HANDLE dst = d.cpu;
+        dst.ptr += SIZE_T(water_free) * size;
+        dev.CopySrv(dst, pt_planar_view);
+      }
       if (ps->fx_flags)
       {
         if (const D3D12_CPU_DESCRIPTOR_HANDLE lp = fx::SlotSrv(ps->fx_flags); lp.ptr)
@@ -2452,6 +2811,16 @@ namespace pdz::native
           D3D12_CPU_DESCRIPTOR_HANDLE dst = d.cpu;
           dst.ptr += SIZE_T(fx::kLightPassSlot) * size;
           dev.CopySrv(dst, lp);
+        }
+        // (Wed 2 Dec) the path tracing's bounce at slot 30
+        if (ps->fx_flags & 0x60u)
+        {
+          if (const D3D12_CPU_DESCRIPTOR_HANDLE bs = fx::BounceSrv(); bs.ptr)
+          {
+            D3D12_CPU_DESCRIPTOR_HANDLE dst = d.cpu;
+            dst.ptr += SIZE_T(fx::kLightPassSlot - 1) * size;
+            dev.CopySrv(dst, bs);
+          }
         }
       }
       g_frame.srv_tables.Insert(key, d.gpu);
@@ -2534,8 +2903,10 @@ namespace pdz::native
       return tables != 0;
     }
 
+    // jittered: the draw reads the scene's own pictures (light, normals, depth) at its pixel, a fraction of a pixel off
+    // (path tracing with DLSS): the nearest texel is exactly that pixel.
     bool BindSamplerTable(NativeDevice &dev, const shadow::DrawRecord &r, const NativeShader *s,
-                          D3D12_GPU_DESCRIPTOR_HANDLE &out)
+                          D3D12_GPU_DESCRIPTOR_HANDLE &out, bool jittered = false, int planar_slot = -1)
     {
       if (s->samplers.empty())
       {
@@ -2567,7 +2938,30 @@ namespace pdz::native
       {
         if (sm.index < kSamplerTableSize)
         {
-          descs[sm.index] = GetSampler(r.fetch_be + sm.slot * shadow::dev::kFetchConstantBytes, sm.code);
+          const uint8_t *fetch = r.fetch_be + sm.slot * shadow::dev::kFetchConstantBytes;
+          descs[sm.index] = GetSampler(fetch, sm.code);
+          if (int(sm.slot) == planar_slot)
+          {
+            // (path tracing) the traced reflection view of the water has averaged smaller levels: far ripples read those
+            descs[sm.index].Filter = D3D12_FILTER_ANISOTROPIC;
+            descs[sm.index].MaxAnisotropy = 8;
+            descs[sm.index].MinLOD = 0.0f;
+            descs[sm.index].MaxLOD = 16.0f;
+            descs[sm.index].MipLODBias = 0.0f;
+          }
+          if (jittered)
+          {
+            const FetchDecoded f = DecodeFetch(fetch);
+            if (f.width == 1216 && f.height == 640)
+            {
+              descs[sm.index].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+              descs[sm.index].MaxAnisotropy = 1;
+            }
+            else if (int(sm.slot) != planar_slot)
+            {
+              descs[sm.index].MipLODBias += fx::SceneMipBias();
+            }
+          }
           used[sm.index] = true;
         }
       }
@@ -3318,17 +3712,237 @@ namespace pdz::native
       }
       // The effects lab (off = one test): right before Rare's sun / ambient draw, the AO / contact pass and the copies
       // of its depth and normals (native_fx_Tue01Dec.h).
-      if (fx::On() && ps->hash == fx::kAmbientShader)
+      // (Fri 4 Dec, part 4) The game can show a second camera in a small inset: a second light pass in the frame, in a
+      // smaller viewport. The traced light is the main view's: the inset's pass stays Rare's own.
+      static thread_local bool s_inset_pass = false;
+      static uint64_t g_fx_rebuild_frame = 0; // (Wed 9 Dec 13:20, TRACK B) the frame Rare's see-through depth rebuild was last drawn in
+      // (Sat 5 Dec, night) the inset traced (pdz_pt_inset_Sat05Dec): its state stays the inset's through its light pass
+      static thread_local bool s_inset_traced = false;
+      static thread_local int s_inset_after_log = 0;
+      static thread_local bool s_inset_after_note = false; // the first draw after the inset's light pass: where its picture is
+      static thread_local uint32_t s_inset_after_said = 0;
+      s_inset_traced = s_inset_traced && fx::InsetActive(); // (ended by a resolve or the scene's picture pass)
+      // (the light volumes' marking draws between the lights, program 0, belong to the pass)
+      if (s_inset_traced && ps->hash != 0 && !(fx::IsAmbientShader(ps->hash) || fx::IsLightShader(ps->hash)))
+      {
+        if (pt::LogOn())
+        {
+          // (Sat 5 Dec, night, testing) what ends the inset's light pass
+          static std::vector<uint64_t> s_enders;
+          if (s_enders.size() < 12 && std::find(s_enders.begin(), s_enders.end(), ps->hash) == s_enders.end())
+          {
+            s_enders.push_back(ps->hash);
+            REXLOG_INFO("pdz_pt_full: the inset's traced light pass ended by program {:016X} (vertex program {:016X}), draw {}", ps->hash,
+                        vs ? vs->hash : 0ull, r.sequence);
+          }
+        }
+        fx::InsetComposite(dev);
+        s_inset_after_log = pt::LogOn() ? 8 : 0; // (testing) the draws after the inset's light pass
+        s_inset_after_note = true;
+        fx::InsetEnd(dev);
+        s_inset_traced = false;
+      }
+      if (pt::FullOn() && fx::IsAmbientShader(ps->hash))
+      {
+        if (s_inset_traced)
+        {
+          fx::InsetEnd(dev); // (a light pass of its own)
+          s_inset_traced = false;
+        }
+        HostViewport hv_pass;
+        ComputeHostViewport(r, 1.0f, false, hv_pass);
+        const float fw = float(DecodeFetch(r.fetch_be).width), fh = float(DecodeFetch(r.fetch_be).height);
+        // (Sun 6 Dec) bars above and below only (the whole width): the main view, its camera covering the part between them
+        const bool letterbox = pt::LetterboxOn() && hv_pass.viewport.Width >= 0.9f * fw && hv_pass.viewport.Height < fh - 0.5f && fw > 0.0f && fh > 0.0f &&
+                               hv_pass.viewport.TopLeftY > 0.5f && hv_pass.viewport.TopLeftY + hv_pass.viewport.Height < fh - 0.5f &&
+                               hv_pass.viewport.Height > 0.6f * fh && // (bars on both sides: not a half of a split screen)
+                               // (Sun 20 Dec) room at the sides too = Rare shrinking its view (the zip wire, from its first frame on): not bars
+                               !(pt::SmallViewOn() && hv_pass.viewport.TopLeftX > 0.25f && hv_pass.viewport.TopLeftX + hv_pass.viewport.Width < fw - 0.25f);
+        // (Sat 19 Dec night, item C: pdz_pt_small_view_Sat19Dec) the frame's FIRST light pass in a view with room on all four sides: Rare
+        // has shrunk its one view into a frame (the zip wire). The main view then, traced and steadied inside its rectangle. (A kill's
+        // inset comes after the whole view's own light pass; a split screen's parts touch the picture's edges.)
+        static thread_local uint64_t s_pass_frame = ~0ull;
+        const bool first_pass = s_pass_frame != dev.frame_index();
+        s_pass_frame = dev.frame_index();
+        const D3D12_VIEWPORT &pv = hv_pass.viewport;
+        const bool small_view = pt::SmallViewOn() && !letterbox && first_pass && fw > 0.0f && fh > 0.0f && pv.Width > 0.2f * fw && pv.Height > 0.2f * fh &&
+                                pv.TopLeftX > 0.25f && pv.TopLeftY > 0.25f && pv.TopLeftX + pv.Width < fw - 0.25f && pv.TopLeftY + pv.Height < fh - 0.25f &&
+                                (SmallView() || (pv.Width > 0.9f * fw && pv.Height > 0.9f * fh)); // (Sun 20 Dec) it shrinks FROM the whole picture (a menu's small view does not)
+        if (first_pass)
+        {
+          if (small_view && !SmallView())
+          {
+            REXLOG_INFO("pdz_pt_full: Rare shrank its view: {:.1f} {:.1f} {:.1f}x{:.1f} of {:.0f}x{:.0f} traced as the main view (frame {})", pv.TopLeftX,
+                        pv.TopLeftY, pv.Width, pv.Height, fw, fh, dev.frame_index());
+          }
+          g_small_view_frame = small_view ? dev.frame_index() : ~0ull;
+        }
+        s_inset_pass = !letterbox && !small_view && (hv_pass.viewport.Width < 0.9f * fw || hv_pass.viewport.Height < 0.9f * fh);
+        if (!s_inset_pass)
+        {
+          if (letterbox || small_view)
+          {
+            fxrt::SetViewportUv(hv_pass.viewport.TopLeftX / fw, hv_pass.viewport.TopLeftY / fh, hv_pass.viewport.Width / fw, hv_pass.viewport.Height / fh);
+            fxrt::SetViewportBase(uint32_t(fw), uint32_t(fh));
+          }
+          else
+          {
+            fxrt::SetViewportUv(0.0f, 0.0f, 1.0f, 1.0f);
+          }
+          if (letterbox && pt::LogOn())
+          {
+            static uint32_t s_lb = 0;
+            if (s_lb++ % 600 == 0)
+            {
+              REXLOG_INFO("pdz_pt_full: a letterboxed picture traced as the main view: viewport {:.0f} {:.0f} {:.0f}x{:.0f} of {:.0f}x{:.0f} ({} so far)",
+                          hv_pass.viewport.TopLeftX, hv_pass.viewport.TopLeftY, hv_pass.viewport.Width, hv_pass.viewport.Height, fw, fh, s_lb);
+            }
+          }
+        }
+        if (pt::LogOn())
+        {
+          // (Sat 5 Dec, night, testing) every kind of light pass met: its source size and viewport
+          static std::vector<uint64_t> s_kinds;
+          const FetchDecoded fk = DecodeFetch(r.fetch_be);
+          const uint64_t kind = (uint64_t(fk.width) << 48) | (uint64_t(fk.height) << 32) | (uint64_t(uint32_t(hv_pass.viewport.Width)) << 16) |
+                                uint64_t(uint32_t(hv_pass.viewport.Height) & 0xFFFFu);
+          const bool full_width = std::fabs(hv_pass.viewport.Width - float(fk.width)) < 2.0f && fk.width == 1216; // (letterbox bars)
+          if ((!full_width || s_kinds.empty()) && s_kinds.size() < 48 && std::find(s_kinds.begin(), s_kinds.end(), kind) == s_kinds.end())
+          {
+            s_kinds.push_back(kind);
+            REXLOG_INFO("pdz_pt_full: a light pass of a new kind: source {:08X} {}x{}, viewport {:.0f} {:.0f} {:.0f}x{:.0f}, program {:016X}, frame {}",
+                        fk.base_address, fk.width, fk.height, hv_pass.viewport.TopLeftX, hv_pass.viewport.TopLeftY, hv_pass.viewport.Width,
+                        hv_pass.viewport.Height, ps->hash, dev.frame_index());
+          }
+        }
+        if (s_inset_pass && pt::LogOn())
+        {
+          static uint32_t s_said = 0;
+          const pt::ViewMatrix v = pt::ViewMatrixFor(r.sequence);
+          if (v.have && (s_said++ % 600) == 0)
+          {
+            const auto w = [&](int i) { return -(v.rot[i] * v.pos[0] + v.rot[3 + i] * v.pos[1] + v.rot[6 + i] * v.pos[2]); };
+            REXLOG_INFO("pdz_pt_full: an inset camera at ({:.0f} {:.0f} {:.0f}), looking ({:.2f} {:.2f} {:.2f})", w(0), w(1), w(2), -v.rot[6], -v.rot[7], -v.rot[8]);
+          }
+          fx::NoteInsetPass(dev, r, hv_pass.viewport.TopLeftX, hv_pass.viewport.TopLeftY, hv_pass.viewport.Width, hv_pass.viewport.Height);
+        }
+        // (a true inset: a corner of the picture, not letterbox bars)
+        if (s_inset_pass && pt::InsetOn() && hv_pass.viewport.Width < 0.9f * float(DecodeFetch(r.fetch_be).width))
+        {
+          if (const uint8_t *dpi = view::Ptr(base, r.device, shadow::dev::kDeviceSize))
+          {
+            s_inset_traced = fx::InsetBegin(dev, r, ps->hash, dpi + shadow::dev::kPsAluConstants, hv_pass.viewport.TopLeftX, hv_pass.viewport.TopLeftY,
+                                            hv_pass.viewport.Width, hv_pass.viewport.Height);
+          }
+        }
+      }
+      const bool inset_light = s_inset_pass && pt::FullOn() && !s_inset_traced && (fx::IsAmbientShader(ps->hash) || fx::IsLightShader(ps->hash));
+      if (inset_light && fx::IsLightShader(ps->hash) && pt::InsetOn() && pt::LogOn())
+      {
+        fx::NoteInsetFallback(dev);
+      }
+      if (fx::IsAmbientShader(ps->hash) && pt::FullOn()) // (Sun 6 Dec, smoke check) which of Rare's two sun programs ran
+      {
+        pt::NoteSunProgram(ps->hash == fx::kAmbientPatternShader, dev.frame_index());
+      }
+      // (Sat 19 Dec, snap aim) the depth under a few enemies' points, at the main view's sun / ambient draw (not a split screen's
+      // half or an inset), whatever the effects and path tracing are set to; nobody asking = one test
+      if (fx::IsAmbientShader(ps->hash) && pdz::snap::DepthWanted())
+      {
+        HostViewport hv_snap;
+        ComputeHostViewport(r, 1.0f, false, hv_snap);
+        const float sfw = float(DecodeFetch(r.fetch_be).width), sfh = float(DecodeFetch(r.fetch_be).height);
+        pdz::snap::DepthNote(0);
+        if (hv_snap.viewport.Width >= 0.9f * sfw && hv_snap.viewport.Height >= 0.9f * sfh)
+        {
+          if (const uint8_t *dps = view::Ptr(base, r.device, shadow::dev::kDeviceSize))
+          {
+            fx::SnapAimDepth(dev, r, dps + shadow::dev::kPsAluConstants);
+          }
+        }
+        else
+        {
+          pdz::snap::DepthNote(1);
+        }
+      }
+      // (Sat 19 Dec, cover round A) the depth at the crosshair for the pop-out's aim point: the main view's sun / ambient draw, with the
+      // effects and path tracing on or off (the function itself asks whether the cover rule wants it)
+      if (fx::IsAmbientShader(ps->hash) && !inset_light && !s_inset_traced)
+      {
+        HostViewport hv_cov;
+        ComputeHostViewport(r, 1.0f, false, hv_cov);
+        if (hv_cov.viewport.Width >= 0.9f * float(DecodeFetch(r.fetch_be).width) && hv_cov.viewport.Height >= 0.9f * float(DecodeFetch(r.fetch_be).height))
+        {
+          if (const uint8_t *dpc = view::Ptr(base, r.device, shadow::dev::kDeviceSize))
+          {
+            fx::CoverCrosshairDepth(dev, r, dpc + shadow::dev::kPsAluConstants);
+          }
+        }
+      }
+      if (fx::On() && !inset_light && !s_inset_traced && (fx::IsAmbientShader(ps->hash) || fx::IsLightShader(ps->hash)))
       {
         if (const uint8_t *dp = view::Ptr(base, r.device, shadow::dev::kDeviceSize))
         {
-          fx::BeforeAmbientDraw(dev, r, dp + shadow::dev::kPsAluConstants);
+          if (fx::IsAmbientShader(ps->hash))
+          {
+            fx::BeforeAmbientDraw(dev, r, ps->hash, dp + shadow::dev::kPsAluConstants);
+          }
+          else
+          {
+            fx::BeforeLightDraw(dev, r, dp + shadow::dev::kPsAluConstants); // RT local-light shadows
+          }
+        }
+      }
+      if (r.caller == 0x82600EB4u && fx::On()) // (Fri 4 Dec) Rare's first picture pass: the traced reflections go in before it
+      {
+        fx::NotePicturePass(dev, r, ps->hash); // (Sat 5 Dec, testing)
+        fx::BeforeScenePost(dev, r);
+      }
+      // (Sat 5 Dec, part 6) Rare's vision filter (the threat detector's tint and outlines) is a picture pass of its own, drawn
+      // before that one: the traced reflections go in before it, so the filter tints them like the rest of the picture
+      else if (ps->hash == 0x3A499D914A59453Aull && fx::On())
+      {
+        fx::BeforeVisionPass(dev, r);
+      }
+      fxrt::g_capture_sequence = r.sequence; // (Tue 15 Dec night, 3.1)
+      const int32_t rare_light_off = REXCVAR_GET(pdz_test_rare_light_Thu17Dec);
+      if ((rare_light_off & 8) && fx::IsLightShader(ps->hash))
+      {
+        return false; // (testing) Rare's picture without its placed lights
+      }
+      shafts::NewPicture(base, dev.frame_index());
+      if (shafts::Hide(r, ps->hash, vs ? vs->hash : 0)) // (Sat 19 Dec: pdz_pt_hide_light_shafts_Sat19Dec)
+      {
+        return false;
+      }
+      const int32_t skip_draw = drawskip::Skip(ps->hash, r.caller, (r.pt_info & 0x800000u) != 0, pt::IsMaterialProgram(ps->hash)); // (Mon 7 Dec, testing)
+      if (skip_draw == 2)
+      {
+        return false;
+      }
+      // (Wed 2 Dec) path tracing (off = one test): Rare's material-pass albedo per geometry, the frame's local lights
+      if (pt::On() && !inset_light && !s_inset_traced && (fx::IsLightShader(ps->hash) || pt::IsMaterialProgram(ps->hash)))
+      {
+        if (const uint8_t *dp = view::Ptr(base, r.device, shadow::dev::kDeviceSize))
+        {
+          if (fx::IsLightShader(ps->hash))
+          {
+            pt::OnLightDraw(dev, r, ps->hash, dp + shadow::dev::kPsAluConstants);
+          }
+          else
+          {
+            pt::OnMaterialDraw(dev, r, ps->hash, dp + shadow::dev::kPsAluConstants, vs ? vs->hash : 0, dp + shadow::dev::kVsAluConstants);
+          }
         }
       }
       Lap(kStageShaders);
 
       // Pass dump (one chosen frame): the previous targets are read back when the bound set changes. Before
       // anything is recorded for this draw (the readback flushes the list).
+      if (skip_draw == 1)
+      {
+        return false;
+      }
       passdump::BeforeDraw(base, r.device);
       // Draw dump (pdz_native_draw_dump): the same point; the picked draw's textures and colour target 0 are read back
       // here (flushes). AfterDraw below completes it once the draw is recorded.
@@ -3362,7 +3976,85 @@ namespace pdz::native
         tf.rt0_7e3 = bound.rt[0]->color_format == 3 || bound.rt[0]->color_format == 12;
         tf.rt0_uav = bound.rt[0]->uav_7e3;
       }
-      tf.resolution_scale = any_surface && any_surface->scale ? any_surface->scale : Scale();
+      // (Sun 20 Dec, pdz_pt_small_view_Sat19Dec) while Rare's one view is shrunk: his finished picture (1216x640, its shrunken part new, the
+      // last pictures' edges round it) is laid over the whole screen first, then his HUD. Round the view black after the one and before the
+      // other, as Rare has it
+      if (g_small_view_frame == dev.frame_index() && tf.rt_count && bound.rt[0] && bound.rt[0]->width == 1280 && bound.rt[0]->height == 720)
+      {
+        static thread_local uint64_t s_picture = ~0ull, s_cleared = ~0ull;
+        const FetchDecoded f0 = DecodeFetch(r.fetch_be);
+        if (f0.width == 1216 && f0.height == 640)
+        {
+          s_picture = dev.frame_index();
+        }
+        else if (s_picture == dev.frame_index() && s_cleared != dev.frame_index())
+        {
+          s_cleared = dev.frame_index();
+          float uv[4];
+          fxrt::ViewportUv(uv);
+          const float hw = float(bound.rt[0]->host_width), hh = float(bound.rt[0]->host_height);
+          const LONG w = LONG(hw), h = LONG(hh), x0 = std::clamp<LONG>(LONG(std::ceil(uv[0] * hw)), 0, w), x1 = std::clamp<LONG>(LONG(std::floor((uv[0] + uv[2]) * hw)), x0, w);
+          const LONG y0 = std::clamp<LONG>(LONG(std::ceil(uv[1] * hh)), 0, h), y1 = std::clamp<LONG>(LONG(std::floor((uv[1] + uv[3]) * hh)), y0, h);
+          D3D12_RECT off[4];
+          UINT n = 0;
+          for (const D3D12_RECT q : {D3D12_RECT{0, 0, w, y0}, D3D12_RECT{0, y1, w, h}, D3D12_RECT{0, y0, x0, y1}, D3D12_RECT{x1, y0, w, y1}})
+          {
+            if (q.right > q.left && q.bottom > q.top)
+            {
+              off[n++] = q;
+            }
+          }
+          if (n)
+          {
+            const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            dev.list()->ClearRenderTargetView(bound.rt[0]->view, black, n, off);
+          }
+          static uint32_t s_said = 0;
+          if (s_said++ < 3)
+          {
+            REXLOG_INFO("pdz_pt_full: Rare's view is small: black round {} {} - {} {} of the screen's {}x{} before the HUD (ps {:016X}, frame {})", x0, y0, x1, y1, w, h, ps->hash, dev.frame_index());
+          }
+        }
+      }
+      // (Mon 7 Dec, pdz_pt_rr_before_transparency_Mon07Dec) Rare's see-through depth rebuild: the picture before its see-through layers
+      if (ps->hash == 0x675A96F92D24EC66ull && tf.rt_count && bound.rt[0] && !s_inset_pass)
+      {
+        g_fx_rebuild_frame = dev.frame_index(); // (Wed 9 Dec 13:20, TRACK B: Rare's see-through layers follow)
+      }
+      if (ps->hash == 0x675A96F92D24EC66ull && tf.rt_count && bound.rt[0] && !s_inset_pass && pt::BeforeSeeThroughWanted())
+      {
+        // (Wed 9 Dec, TRACK B: pdz_pt_rr_particles_Wed09Dec) the target bound at this draw is an 8-bit surface, NOT the
+        // scene's (dcfx2: 403C1770 format 28 against the 16-bit scene buffer): its mask was the whole lit picture. With the
+        // particles' mask: the surface Rare resolves into the scene's picture, through that resolve's own rule
+        ColourResolveNote rn;
+        HostSurface *scene_src = nullptr;
+        if (pt::RrParticlesOn() && fx::SceneResolve(rn) && rn.src_guest)
+        {
+          scene_src = Surfaces::Get().Lookup(base, rn.src_guest);
+        }
+        if (scene_src && !scene_src->depth)
+        {
+          fx::BeforeSeeThroughResolved(dev, *scene_src, rn.exp_scale, rn.source_7e3, rn.source_fixed16);
+          // (the copy is a pass of its own: the draw's own targets again, and everything the list had is set anew)
+          D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {};
+          uint32_t n = 0;
+          for (; n < tf.rt_count && n < 4 && bound.rt[n]; ++n)
+          {
+            Surfaces::Get().Transition(*bound.rt[n], D3D12_RESOURCE_STATE_RENDER_TARGET);
+            rtvs[n] = bound.rt[n]->view;
+          }
+          dev.list()->OMSetRenderTargets(n, rtvs, FALSE, bound.ds ? &bound.ds->view : nullptr);
+          Surfaces::Get().ForgetBoundTargets();
+          g_frame.root_signature_set = false;
+          g_frame.last_pso = nullptr;
+          g_frame.ls = {};
+        }
+        else
+        {
+          fx::BeforeSeeThrough(dev, *bound.rt[0]);
+        }
+      }
+      tf.resolution_scale = any_surface && any_surface->scale > 0.0f ? any_surface->scale : float(Scale());
       const uint32_t host_width = any_surface ? any_surface->host_width : 0;
       const uint32_t host_height = any_surface ? any_surface->host_height : 0;
       // MSAA is not modelled (single-sampled surfaces, 80x16-pixel tiles in the EDRAM aliasing maths): the first
@@ -3436,14 +4128,79 @@ namespace pdz::native
       Lap(kStageDecode);
       // The manga look (off = this one test): Part C's cel-lit clone of the pixel shader, and round 2's (Tue 1 Dec) view
       // model bypass and object-id output (an opaque scene draw), chosen here where the targets and states are known.
+      if (s_inset_traced && tf.rt_count && bound.rt[0])
+      {
+        fx::InsetNoteTarget(dev, bound.rt[0]); // (Sat 5 Dec, night) where the inset's lit picture is
+      }
+      // (Sun 6 Dec, testing) a letterboxed frame's draws after Ray Reconstruction (the lines in the bars)
+      if (ps && pt::LetterboxOn() && fx::LetterboxLogFrame(dev))
+      {
+        static uint32_t s_lbd = 0;
+        if (s_lbd < 120)
+        {
+          ++s_lbd;
+          const HostSurface *t0 = tf.rt_count ? bound.rt[0] : nullptr;
+          const auto f0 = DecodeFetch(r.fetch_be);
+          REXLOG_INFO("pdz_pt_full: after Ray Reconstruction (letterboxed): draw {} program {:016X} caller {:08X}: "
+                      "target {:08X} {}x{} (host {}x{}, scale {:.1f}), blend {:08X}, fetch 0 {:08X} {}x{}",
+                      r.sequence, ps->hash, r.caller, t0 ? t0->guest : 0u, t0 ? t0->width : 0u,
+                      t0 ? t0->height : 0u, t0 ? t0->host_width : 0u, t0 ? t0->host_height : 0u, t0 ? t0->scale : 0.0f, rs.blendcontrol[0],
+                      f0.base_address, f0.width, f0.height);
+        }
+      }
+      if (s_inset_after_note)
+      {
+        s_inset_after_note = false;
+        fx::InsetNoteScene(dev, tf.rt_count ? bound.rt[0] : nullptr);
+      }
+      if (s_inset_after_log > 0)
+      {
+        --s_inset_after_log;
+        if (s_inset_after_said < 40)
+        {
+          ++s_inset_after_said;
+          const HostSurface *lt = fx::InsetTargetForLog();
+          const HostSurface *t0 = tf.rt_count ? bound.rt[0] : nullptr;
+          REXLOG_INFO("pdz_pt_full: after the inset's light pass: program {:016X} caller {:08X}: {} targets, first {} ({}x{} fmt {}), the light "
+                      "pass's target {} ({}x{}), blend {:08X}, depthcontrol {:08X}, fetch 0 {:08X} {}x{}",
+                      ps->hash, r.caller, tf.rt_count, t0 == lt ? "THE LIGHT TARGET" : t0 ? "another" : "none", t0 ? t0->host_width : 0u,
+                      t0 ? t0->host_height : 0u, t0 ? t0->color_format : 0u, lt ? "known" : "none", lt ? lt->host_width : 0u, lt ? lt->host_height : 0u,
+                      rs.blendcontrol[0], rs.depthcontrol, DecodeFetch(r.fetch_be).base_address, DecodeFetch(r.fetch_be).width,
+                      DecodeFetch(r.fetch_be).height);
+        }
+      }
       if (manga::On() || fx::On())
       {
         const bool id_draw = manga::IdDraw(tf.rt_count ? bound.rt[0] : nullptr, tf.rt_count, rs.blendcontrol[0], rs.depthcontrol);
         // (overnight C4) Comic's inked effects: Rare's particle draws also write the effect mask
         const bool fx_draw = !id_draw && manga::EffectDraw(r.caller, tf.rt_count ? bound.rt[0] : nullptr, tf.rt_count, rs.blendcontrol[0]);
         manga::BeforeDraw(tf.rt_count ? bound.rt[0] : nullptr, fx_draw);
-        const uint8_t fxf = ps->hash == fx::kAmbientShader && fx::LightPassSrv().ptr ? fx::LightPassFlags() : uint8_t(0);
+        // (Wed 2 Dec) + the path tracing's bounce into the ambient term (0x20)
+        if (fx::IsAmbientShader(ps->hash) && !inset_light && tf.rt_count && bound.rt[0])
+        {
+          fx::NoteLightTarget(bound.rt[0]->guest, dev.frame_index()); // (Wed 16 Dec, B7) the surface of Rare's light picture
+        }
+        uint8_t fxf = inset_light ? uint8_t(0) : fx::IsAmbientShader(ps->hash) ? uint8_t((fx::LightPassSrv().ptr ? fx::LightPassFlags() : 0u) | fx::BounceFlags())
+                      : fx::IsLightShader(ps->hash) ? uint8_t(s_inset_traced ? fx::PhotoLightFlags() : (fx::LightDrawFlags() | fx::PhotoLightFlags()))
+                                                    : uint8_t(0);
+        // (styles, Tue 1 Dec) the late-90s CG look: Rare's specular boosted in the sun and local light passes
+        if (fx::SpecBoostOn() && (fx::IsAmbientShader(ps->hash) || fx::IsLightShader(ps->hash)))
+        {
+          fxf |= 8u;
+        }
         // (Wed 2 Dec) Comic's character bands for real characters only (several bones), not props on one bone
+        if (fx::IsAmbientShader(ps->hash) && pt::On())
+        {
+          static uint32_t s_pt_diag = 0;
+          static uint64_t s_pt_last = 0;
+          if ((pt::BounceOn() || pt::PhotoFrames() > 0) && s_pt_diag < 6 && dev.frame_index() - s_pt_last > 30)
+          {
+            ++s_pt_diag;
+            s_pt_last = dev.frame_index();
+            REXLOG_INFO("pdz_pt: the sun / ambient draw: clone flags {:#x} (bounce / photo {:#x}), frame {} | {}", fxf, fx::BounceFlags(),
+                        dev.frame_index(), fx::PtDiag());
+          }
+        }
         // (Wed 2 Dec fix) Comic's flash steps only for blended draws from Rare's two flash call sites: the same shaders
         // and callers also draw opaque surfaces (the docks' crates, Datacore's door), which came out flat orange
         const bool flash_site = (r.caller == 0x825F1260u || r.caller == 0x82710E30u) && rs.blendcontrol[0] != 0x00010001u;
@@ -3506,7 +4263,22 @@ namespace pdz::native
           ++g_draw_memo_stats.view_misses;
         }
       }
-      const D3D12_VIEWPORT &vp = hv.viewport;
+      D3D12_VIEWPORT vp = hv.viewport;
+      // (Fri 4 Dec, path tracing part 5) DLSS: the main view's scene is drawn a fraction of a pixel off. Full-screen passes
+      // (four corners, no depth test) and other views are not.
+      bool jittered = false;
+      if (float jit[2]; fx::SceneJitter(jit) && (vp.Width >= 1100.0f * float(tf.resolution_scale) || (SmallView() && vp.Width > 240.0f * float(tf.resolution_scale))) &&
+                        vp.Width <= 1300.0f * float(tf.resolution_scale))
+      {
+        reg::RB_DEPTHCONTROL dc;
+        dc.value = ReadReg(r, uint32_t(reg::RB_DEPTHCONTROL::register_index));
+        jittered = !(r.kind == shadow::Kind::kDrawVerticesUP && (!dc.z_enable || uint32_t(dc.zfunc) == 7));
+        if (jittered)
+        {
+          vp.TopLeftX += jit[0];
+          vp.TopLeftY += jit[1];
+        }
+      }
       D3D12_RECT scissor = hv.scissor;
       if (host_width)
       {
@@ -4002,6 +4774,29 @@ namespace pdz::native
         g_frame.ps_cb = UploadFloatConstants(dev, dev_ptr, shadow::dev::kPsAluConstants, kPsFloatCount, ps, literals,
                                              &g_frame.ps_cb_cpu);
         g_frame.ps_cb_shader = ps;
+        if (rare_light_off != 0 && fx::IsAmbientShader(ps->hash) && g_frame.ps_cb_cpu)
+        {
+          // (testing) Rare's sun / ambient program with one of its terms at nothing: c5 / c6 sky and ground, c3 the sun's shadow side, c1 the sun
+          uint8_t *cbw = const_cast<uint8_t *>(g_frame.ps_cb_cpu);
+          // (Fri 25 Dec, testing) its numbers, once for each new value of the switch
+          static int32_t s_told = 0;
+          if (s_told != rare_light_off)
+          {
+            s_told = rare_light_off;
+            float c[7][4];
+            std::memcpy(c, cbw, sizeof(c));
+            REXLOG_INFO("pdz_rare_light: Rare's sun / ambient program {:016X}: sun c1 ({:.4f} {:.4f} {:.4f} {:.4f}), its shadow side c3 ({:.4f} {:.4f} {:.4f} "
+                        "{:.4f}), sky c5 ({:.4f} {:.4f} {:.4f} {:.4f}), ground c6 ({:.4f} {:.4f} {:.4f} {:.4f}); c0 ({:.4f} {:.4f} {:.4f} {:.4f}), c2 ({:.4f} "
+                        "{:.4f} {:.4f} {:.4f}), c4 ({:.4f} {:.4f} {:.4f} {:.4f})", ps->hash, c[1][0], c[1][1], c[1][2], c[1][3], c[3][0], c[3][1], c[3][2], c[3][3],
+                        c[5][0], c[5][1], c[5][2], c[5][3], c[6][0], c[6][1], c[6][2], c[6][3], c[0][0], c[0][1], c[0][2], c[0][3], c[2][0], c[2][1], c[2][2],
+                        c[2][3], c[4][0], c[4][1], c[4][2], c[4][3]);
+          }
+          const auto zero = [&](int reg) { std::memset(cbw + reg * 16, 0, 12); };
+          if (rare_light_off & 1) { zero(5); zero(6); }
+          if (rare_light_off & 2) { zero(3); }
+          if (rare_light_off & 4) { zero(1); }
+          g_frame.ps_cb_shader = nullptr; // (the next draw uploads its own)
+        }
       }
       else
       {
@@ -4011,6 +4806,139 @@ namespace pdz::native
       Lap(kStageCbFloat);
       const D3D12_GPU_VIRTUAL_ADDRESS bool_loop_cb = UploadBoolLoop(dev, r, dev_ptr, vs, ps, literals);
       D3D12_GPU_VIRTUAL_ADDRESS system_cb = 0;
+      // (Fri 4 Dec) path tracing: one of Rare's sky layers in the main view (off = one test)
+      const int sky_layer = pt::sky::On() && r.caller == 0x82710E30u && !args.user_data && !(rs.depthcontrol & 4u) && tf.rt_count >= 1 &&
+                                    bound.rt[0] && bound.rt[0]->width >= 1000 && MainViewWidth(vp.Width, bound.rt[0]->host_width)
+                                ? pt::sky::Layer(ps->hash)
+                                : 0;
+      SystemConstants sky_system{};
+      // (part 5) Rare's water in the main view: its reflection is traced for every one of its pixels
+      const bool waterfall = ps->water_pixel && ps->hash == hlslfix::kWaterfallShader;
+      const bool bare_water = ps->water_pixel && hlslfix::IsBareWater(ps->hash); // (Sat 19 Dec night, pdz_pt_water_bare_Sat19Dec)
+      if (waterfall && pt::On())
+      {
+        pt::NoteWaterfallDraw(pt::GeometryKey(r)); // (Wed 9 Dec, testing under pdz_pt_log)
+      }
+      // (Sun 6 Dec, C) the main view's depth: Rare's 1280x720 surface, or (pdz_pt_water_main_depth_Sun06Dec) one described at the
+      // picture's own size (1216x640) when the viewport is the whole picture: the same wide view (2/3 of its water draws)
+      // (Thu 10 Dec night, TRACK B, pdz_pt_water_part_view_Thu10Dec) or the whole width and PART of the height: Rare draws the sea
+      // only over the rows it can cover, so looking up (the horizon low on the screen) gave a short viewport and no reflection
+      const bool water_part_view = pt::WaterPartViewOn() && ps->water_pixel && tf.rt_count >= 1 && bound.rt[0] && vp.TopLeftX < 1.0f &&
+                                   vp.TopLeftY >= 0.0f && vp.Height >= 16.0f && MainViewWidth(vp.Width, bound.rt[0]->host_width) &&
+                                   vp.TopLeftY + vp.Height < float(bound.rt[0]->host_height) + 2.0f;
+      const bool water_main_depth = bound.ds && tf.rt_count >= 1 && bound.rt[0] &&
+                                    ((bound.ds->width == 1280 && bound.ds->height == 720) ||
+                                     (pt::WaterMainDepthOn() && bound.ds->width == bound.rt[0]->width && bound.ds->height == bound.rt[0]->height &&
+                                      MainViewWidth(vp.Width, bound.rt[0]->host_width) &&
+                                      (std::fabs(vp.Height - float(bound.rt[0]->host_height)) < 2.0f || water_part_view)));
+      // (the water's targets are the whole picture's size: a part-height viewport is checked against the picture it sits in)
+      const float water_vp_h = water_part_view && bound.rt[0] ? float(bound.rt[0]->host_height) : vp.Height;
+      const bool water_px = ps->water_pixel && pt::WaterPixelOn() && !pt::WaterStillGlass(ps->hash) && (pt::WaterPaintedSlot(ps->hash) < 0 || pt::WaterPaintedOn()) && pipe->blend7e3 != blend7e3::kRov && (!waterfall || pt::WaterfallOn()) && (!bare_water || pt::BareWaterOn()) && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 && bound.ds &&
+                            water_main_depth && (rs.depthcontrol & 2u) && !topo.expand && !topo.rects && !topo.points &&
+                            AlphaTestFor(rs).func == 0 && fx::WaterReady(dev.frame_index(), vp.Width, water_vp_h);
+      g_frame.water_px = water_px;
+      if (ps->water_pixel && !water_px && pt::WaterPlanarTooOn() && pt::PlanarSlot(ps->hash) >= 0)
+      {
+        fx::PlanarWanted(dev.frame_index()); // (Mon 7 Dec) the traced planar view is made next frame for it
+      }
+      // (Sun 6 Dec, testing) Rare's water draws in a wide view: how many got the traced reflection, and what kept the rest
+      // from it (the proof that the water's reflection comes from traced rays at every pitch and zoom)
+      if (ps->water_pixel && pt::On() && pt::LogOn() && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000)
+      {
+        static uint32_t s_wn[13] = {};
+        static uint64_t s_wframe = 0;
+        static uint32_t s_wframes = 0;
+        ++s_wn[0];
+        if (water_px)
+        {
+          ++s_wn[1];
+        }
+        else if (!pt::WaterPixelOn() || (waterfall && !pt::WaterfallOn()) || (bare_water && !pt::BareWaterOn()))
+        {
+          ++s_wn[2];
+        }
+        else if (pipe->blend7e3 == blend7e3::kRov)
+        {
+          ++s_wn[3];
+        }
+        else if (!water_main_depth)
+        {
+          ++s_wn[4];
+          // (Mon 7 Dec, testing) what such a draw shows instead: the traced planar view of this frame or the last, an older
+          // one (kept up to 1200 frames: a picture from where the camera was), or Rare's own
+          const uint64_t age = fx::PlanarAge(dev.frame_index());
+          ++s_wn[age <= 1 ? 10 : age < 1200 ? 11 : 12];
+          // (each program and target pair once, 24 at most)
+          static std::vector<uint64_t> s_wseen;
+          const uint64_t id = ps->hash ^ (uint64_t(bound.rt[0]->width) << 48) ^ (uint64_t(bound.ds ? bound.ds->width : 0) << 32) ^
+                              (uint64_t(bound.ds ? bound.ds->height : 0) << 16);
+          if (s_wseen.size() < 24 && std::find(s_wseen.begin(), s_wseen.end(), id) == s_wseen.end())
+          {
+            s_wseen.push_back(id);
+            REXLOG_INFO("pdz_pt_full: water draw kept from the traced reflection: ps {:016x} target {}x{} (host {}x{}) depth {} {}x{} "
+                        "edram {}, viewport {}x{} at y {}, caller {:08X}",
+                        ps->hash, bound.rt[0]->width, bound.rt[0]->height, bound.rt[0]->host_width, bound.rt[0]->host_height,
+                        bound.ds ? "target" : "none", bound.ds ? bound.ds->width : 0, bound.ds ? bound.ds->height : 0,
+                        bound.ds ? bound.ds->edram_base : 0, vp.Width, vp.Height, vp.TopLeftY, r.caller);
+          }
+        }
+        else if (!(rs.depthcontrol & 2u))
+        {
+          ++s_wn[5];
+        }
+        else if (topo.expand || topo.rects || topo.points)
+        {
+          ++s_wn[6];
+        }
+        else if (AlphaTestFor(rs).func != 0)
+        {
+          ++s_wn[7];
+        }
+        else
+        {
+          ++s_wn[8]; // the traced reflection not ready (this frame's, or its size)
+          // (Thu 10 Dec night, TRACK B, testing) why: the water targets' frame and size against this draw's viewport (24 at most)
+          static std::vector<uint64_t> s_nr;
+          const uint64_t nid = ps->hash ^ (uint64_t(vp.Height) << 40) ^ (uint64_t(vp.TopLeftY) << 24);
+          if (s_nr.size() < 24 && std::find(s_nr.begin(), s_nr.end(), nid) == s_nr.end())
+          {
+            s_nr.push_back(nid);
+            uint64_t wf = 0;
+            uint32_t nw = 0, nh = 0, ww = 0, wh = 0;
+            fx::WaterReadyWhy(wf, nw, nh, ww, wh);
+            REXLOG_INFO("pdz_pt_full: water draw NOT READY: ps {:016x} viewport {:.0f},{:.0f} {:.0f}x{:.0f} (target host {}x{}); water targets of frame {} "
+                        "(now {}), normals {}x{}, water {}x{}",
+                        ps->hash, vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height, bound.rt[0]->host_width, bound.rt[0]->host_height, wf,
+                        dev.frame_index(), nw, nh, ww, wh);
+          }
+        }
+        if (s_wframe != dev.frame_index())
+        {
+          s_wframe = dev.frame_index();
+          if (++s_wframes % pt::WaterCountFrames() == 0)
+          {
+            // (part 5, testing) the rows each kind of water draw read its reflection view with, and how old
+            for (int kind = 1; kind <= 2; ++kind)
+            {
+              const pt::PlanarRows pr = pt::PlanarLastOf(kind);
+              if (pr.have)
+              {
+                REXLOG_INFO("pdz_pt_full: water rows ({}): age {} frames, a {:.4f} {:.4f} {:.4f} {:.4f} | b {:.4f} {:.4f} {:.4f} {:.4f} | "
+                            "w {:.4f} {:.4f} {:.4f} {:.4f}",
+                            kind == 1 ? "traced pixel by pixel" : "kept from it", dev.frame_index() - pr.frame, pr.a[0], pr.a[1], pr.a[2], pr.a[3],
+                            pr.b[0], pr.b[1], pr.b[2], pr.b[3], pr.w[0], pr.w[1], pr.w[2], pr.w[3]);
+              }
+            }
+            REXLOG_INFO("pdz_pt_full: water draws (last {} frames): {} in all, traced reflection {}, kept from it: switch {}, ROV "
+                        "blend {}, depth target {} (of those: traced planar view fresh {}, OLD {}, Rare's own {}), no depth write {}, "
+                        "points/rects {}, alpha test {}, not ready {}{}",
+                        pt::WaterCountFrames(), s_wn[0], s_wn[1], s_wn[2], s_wn[3], s_wn[4], s_wn[10], s_wn[11], s_wn[12], s_wn[5], s_wn[6], s_wn[7], s_wn[8],
+                        pt::WaterNoPlanarOn() ? " (pdz_pt_water_no_planar_Tue08Dec on: every draw kept from it has NO reflection picture, not Rare's own)" : "");
+            std::fill(std::begin(s_wn), std::end(s_wn), 0u);
+          }
+        }
+      }
+      SystemConstants water_system{};
       const AlphaTest alpha_test = AlphaTestFor(rs); // RB_COLORCONTROL alpha test + alpha-to-mask (native_pipeline.h)
       {
         // Built in cached memory, then copied up whole (or the previous identical upload reused: UploadSmallCb).
@@ -4029,9 +4957,9 @@ namespace pdz::native
           sc->flags = hv.vte_flags;
           // pdz_native_scale > 1 only (stays 0 at scale 1): the resolution scale in g_Reserved.x, for a translated
           // pixel position (PsParamGen) to be divided by it after flooring, as the SDK does; no shader reads it yet.
-          if (tf.resolution_scale > 1)
+          if (tf.resolution_scale > 1.0f)
           {
-            sc->pad[0] = tf.resolution_scale;
+            sc->pad[0] = uint32_t(tf.resolution_scale);
           }
           sc->pad[1] = WaterLoopMask(r, ps, vs, dev_ptr); // g_Reserved.y: stacked slots whose layers wrap (pdz_fix_water_loop)
           if (ps->manga_flags) // g_Reserved.z: the manga look round 2's object id and view-model depth (its clones only)
@@ -4050,7 +4978,35 @@ namespace pdz::native
             UserClipPlanesToHost(r, ucp, hv, sc->clip_planes);
           }
         }
+        if (water_px)
+        {
+          water_system = system_local;
+          water_system.pad[1] |= 0x40000000u; // its normals and depth (native_hlslfix.h PatchWaterPixel)
+          // (Mon 14 Dec, Part 2: pdz_pt_sea_rare_uv_Mon14Dec) Rare's sea programs: Rare's own reflection coordinate in place of the normal
+          if (pt::SeaRareUv(ps->hash) && (water_system.pad[1] & 0x08000000u) == 0u)
+          {
+            water_system.pad[1] |= 0x08000000u;
+          }
+          system_local.pad[1] |= 0x80000000u; // the reflection of its own pixel
+          // (Fri 11 Dec, features: pdz_pt_water_fresnel_Fri11Dec) the program mixes it by water's own reflectance (bit 29);
+          // bit 28: the draw is blended by its alpha (source alpha / inverse source alpha)
+          if (ps->water_fresnel && pt::WaterFresnelFor(ps->hash) && !pt::SeaRareMix(ps->hash))
+          {
+            system_local.pad[1] |= 0x20000000u | ((rs.blendcontrol[0] & 0x1F1Fu) == 0x0706u ? 0x10000000u : 0u);
+            static std::vector<uint64_t> s_fr_said; // (testing under pdz_pt_log: each program once, 16 at most)
+            if (pt::LogOn() && s_fr_said.size() < 16 && std::find(s_fr_said.begin(), s_fr_said.end(), ps->hash) == s_fr_said.end())
+            {
+              s_fr_said.push_back(ps->hash);
+              REXLOG_INFO("pdz_pt_water_fresnel: water program {:016X} mixes its traced reflection by water's own reflectance (blend {:08X})", ps->hash,
+                          rs.blendcontrol[0]);
+            }
+          }
+        }
         system_cb = UploadSmallCb(dev, system_local, g_frame.last_system, g_frame.last_system_gpu, g_small_cb.system);
+        if (sky_layer)
+        {
+          sky_system = system_local;
+        }
       }
       if (!g_frame.vs_cb || !g_frame.ps_cb || !bool_loop_cb || !system_cb)
       {
@@ -4061,9 +5017,166 @@ namespace pdz::native
       // Descriptor tables.
       Lap(kStageConstants);
       D3D12_GPU_DESCRIPTOR_HANDLE srv_table{}, vs_samplers{}, ps_samplers{};
-      const bool srv_bound = BindSrvTable(dev, r, vs, ps, srv_table);
+      // (Fri 18 Dec, item H: the Magnum in Jo's hand flickered between silver and dark in cover) the gun in a character's hand is the
+      // same mesh as its first-person copy: found by the mesh alone it took Rare's painted picture in every frame that also drew the
+      // copy. The draw itself says which it is: a held object's (0x4000), not Rare's first-person drawer's (0x800000, the gun's depth)
+      const bool held_by_hand = (r.pt_info & 0x4000u) != 0 && (r.pt_info & 0x800000u) == 0 && !(hv.ndc_scale[2] > 0.0f);
+      const bool first_person_key = pt::On() && pt::EnvSlotOff(ps->hash) >= 0 && !fx::GunTraced(dev.frame_index()) && fxrt::FirstPersonPiece(pt::GeometryKey(r), dev.frame_index());
+      const bool first_person = first_person_key && !(held_by_hand && REXCVAR_GET(pdz_pt_held_gun_one_look_Fri18Dec));
+      if (first_person_key && held_by_hand)
+      {
+        static uint32_t s_held = 0;
+        if (++s_held <= 20 || s_held % 2000 == 0)
+        {
+          REXLOG_INFO("pdz_pt_held_gun: frame {}: a held gun's draw found as first-person by its mesh ({} so far), program {:016X}: {}", dev.frame_index(), s_held, ps->hash,
+                      first_person ? "Rare's painted picture" : "kept with the other frames (the real room)");
+        }
+      }
+      if (first_person_key && pt::SayProgram() == "gun")
+      {
+        static std::unordered_map<uint64_t, uint32_t> s_gun_said; // (testing, item D3) the gun's draws and how each is depth-tested
+        const uint64_t what = ps->hash ^ (uint64_t(rs.depthcontrol) << 20) ^ (uint64_t(r.pt_info & 0xFFFFF000u) << 7) ^ uint64_t(hv.ndc_scale[2] * 4096.0f);
+        if (s_gun_said.size() < 200 && ++s_gun_said[what] == 1)
+        {
+          REXLOG_INFO("pdz_pt_say: gun draw {:016X} frame {} depth control {:08X} ndc z {:.4f} + {:.4f} object {:08X} caller {:08X} blend {:08X} mask {:X} held {}", ps->hash,
+                      dev.frame_index(), rs.depthcontrol, hv.ndc_scale[2], hv.ndc_offset[2], r.pt_info, r.caller, rs.blendcontrol[0], rs.color_mask, held_by_hand);
+        }
+      }
+      // (Wed 16 Dec, part C) a character's or third-person gun's draw (object word bit 0x4000; never Rare's first-person drawer's)
+      bool person_picture = false, soft_picture = false;
+      if (pt::On() && pt::PersonRuleOn() && !(hv.ndc_scale[2] > 0.0f) && (r.pt_info & 0x800000u) == 0)
+      {
+        const bool person = (r.pt_info & 0x4000u) != 0;
+        if (person || pt::EnvSlotOff(ps->hash) >= 0)
+        {
+          const uint64_t person_key = pt::GeometryKey(r);
+          if (person)
+          {
+            pt::NotePerson(person_key, dev.frame_index(), (r.pt_info & 0xFFFu) != 0 && pt::HeldGunSlot((r.pt_info & 0xFFFu) - 1u),
+                           (r.pt_info & 0xFFFu) != 0 && pt::HeadSlot((r.pt_info & 0xFFFu) - 1u),
+                           (r.pt_info & 0xFFFu) != 0 && pt::ClubSlot((r.pt_info & 0xFFFu) - 1u));
+          }
+          person_picture = pt::PersonKeepsPicture(ps->hash, person_key, dev.frame_index());
+          if (person_picture && person && pt::PersonSoftPicture(ps->hash, person_key))
+          {
+            person_picture = false;
+            soft_picture = true;
+          }
+        }
+      }
+      // (Sun 20 Dec) the RCP-90's glass keeps the shine Rare painted for it
+      const bool rare_gun_pane = ps && pt::On() && pt::GunPaneRare(ps->hash, (r.pt_info & 0x842000u) != 0 || hv.ndc_scale[2] > 0.0f ||
+                                                                               ((r.pt_info & 0xFFFu) != 0 && pt::HeldGunSlot((r.pt_info & 0xFFFu) - 1u)));
+      // (Wed 23 Dec, the fixes job, item 3) one of the Mansion's listed round-window pieces: Rare's own draw, his painted reflection
+      const bool rare_window_pane = ps && pt::On() && pt::RoundWindowPane(r, ps->hash);
+      person_picture = person_picture || rare_gun_pane || rare_window_pane;
+      // (Wed 16 Dec, B7: pdz_pt_seethrough_light_Wed16Dec) a see-through draw (blended, no depth write, after Rare's see-through depth
+      // rebuild) that reads Rare's light picture gets it averaged: worked out at the frame's first such draw
+      D3D12_CPU_DESCRIPTOR_HANDLE see_through_light{};
+      // (Tue 22 Dec night, T2 item B) a layer Rare blends over a surface: one of its MATERIAL programs drawn by its see-through
+      // drawer, blended, depth tested, no depth written (the snow laid over the rock below the Mansion's snow caps; no other
+      // material program is ever drawn so). pdz_pt_layer_light_as_base_Tue22Dec: it reads the light the surface under it reads
+      const bool layer_draw = ps && pt::FullOn() && !s_inset_pass && !g_frame.water_px && r.caller == 0x82710E30u && (rs.depthcontrol & 2u) != 0 &&
+                              rs.blendcontrol[0] != 0x00010001u && (rs.depthcontrol & 4u) == 0 && pt::IsMaterialProgram(ps->hash);
+      if (pt::SeeThroughLightOn() && !s_inset_pass && !g_frame.water_px && r.caller == 0x82710E30u && (rs.depthcontrol & 2u) != 0 && rs.blendcontrol[0] != 0x00010001u &&
+          (rs.depthcontrol & 4u) == 0 && !fx::IsAmbientShader(ps->hash) && !fx::IsLightShader(ps->hash) && !(layer_draw && pt::LayerLightAsBaseOn()))
+      {
+        static std::vector<uint64_t> s_st_ps;
+        if (pt::LogOn() && s_st_ps.size() < 40 && std::find(s_st_ps.begin(), s_st_ps.end(), ps->hash) == s_st_ps.end())
+        {
+          s_st_ps.push_back(ps->hash);
+          std::string line;
+          for (const ShaderTexture &t : ps->textures)
+          {
+            const FetchDecoded df = DecodeFetch(r.fetch_be + t.slot * shadow::dev::kFetchConstantBytes);
+            if (df.width >= 1000)
+            {
+              line += fmt::format(" | {}: {}", t.slot, fx::LightPictureDiag(df.base_address, dev.frame_index()));
+            }
+          }
+          REXLOG_INFO("pdz_pt_seethrough_light: see-through {:016X}, after the rebuild {}{}", ps->hash, g_fx_rebuild_frame == dev.frame_index(), line);
+        }
+        for (const ShaderTexture &t : ps->textures)
+        {
+          if (t.dim != TexDim::k2D)
+          {
+            continue;
+          }
+          const FetchDecoded lf = DecodeFetch(r.fetch_be + t.slot * shadow::dev::kFetchConstantBytes);
+          if (lf.base_address == 0 || lf.base_address != fx::SceneBase())
+          {
+            continue;
+          }
+          {
+            const TextureView lv = Textures::Get().Lookup(lf);
+            if (lv.texture && lv.srv.ptr)
+            {
+              if (!(lv.texture->state & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
+              {
+                Textures::Get().Transition(*lv.texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+              }
+              if (fx::SeeThroughLight(dev, lv.srv))
+              {
+                // (passes of their own: the draw's own targets again, and everything the list had is set anew)
+                D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {};
+                uint32_t n = 0;
+                for (; n < tf.rt_count && n < 4 && bound.rt[n]; ++n)
+                {
+                  Surfaces::Get().Transition(*bound.rt[n], D3D12_RESOURCE_STATE_RENDER_TARGET);
+                  rtvs[n] = bound.rt[n]->view;
+                }
+                dev.list()->OMSetRenderTargets(n, rtvs, FALSE, bound.ds ? &bound.ds->view : nullptr);
+                Surfaces::Get().ForgetBoundTargets();
+                g_frame.root_signature_set = false;
+                g_frame.last_pso = nullptr;
+                g_frame.ls = {};
+              }
+            }
+            see_through_light = fx::SeeThroughSrv(dev.frame_index());
+          }
+          static uint32_t s_st_said = 0;
+          if (pt::LogOn() && s_st_said < 24)
+          {
+            ++s_st_said;
+            REXLOG_INFO("pdz_pt_seethrough_light: {:016X} reads the copy of the scene {:08X} at slot {} (relit: {})", ps->hash, lf.base_address, t.slot,
+                        see_through_light.ptr != 0);
+          }
+          break;
+        }
+      }
+      // (Sat 19 Dec night, item B) a see-through piece the traced scene has no reflection for: Rare's painted picture stays
+      const bool blended = (r.caller == 0x82710E30u || (rs.depthcontrol & 4u) == 0) && rs.blendcontrol[0] != 0x00010001u;
+      const bool see_through_picture = blended && pt::On() && REXCVAR_GET(pdz_pt_seethrough_picture_Sat19Dec) && pt::EnvSlotOff(ps->hash) >= 0 &&
+                                       pt::GlassEnvSlotOff(ps->hash) < 0 && !g_frame.water_px && pt::PlanarSlot(ps->hash) < 0 &&
+                                       pt::PaneUv(ps->hash, r.census, rs.blendcontrol[0]) < 0;
+      if (REXCVAR_GET(pdz_pt_person_log_Sat19Dec) && pt::On() && pt::EnvSlotOff(ps->hash) >= 0 && (blended || (r.pt_info & 0x4000u) != 0 || person_picture || first_person))
+      {
+        static std::unordered_map<uint64_t, uint32_t> s_seen, s_look;
+        const uint32_t look = (first_person ? 1u : 0u) | (person_picture ? 2u : 0u) | (see_through_picture ? 4u : 0u) | (blended ? 8u : 0u);
+        const uint64_t lk = pt::GeometryKey(r) ^ (uint64_t(r.pt_info & 0xFFFu) << 48) ^ uint64_t(hv.ndc_scale[2] > 0.0f) ^ (uint64_t(r.caller) << 8);
+        const auto it = s_look.find(lk);
+        const bool turned = it != s_look.end() && it->second != look;
+        if (s_look.size() < 5000)
+        {
+          s_look[lk] = look;
+        }
+        const uint64_t what = ps->hash ^ (uint64_t(r.pt_info) << 13) ^ (uint64_t(r.caller) << 31) ^ (uint64_t(rs.blendcontrol[0]) << 7) ^ look;
+        if (s_seen.size() < 1500 && (++s_seen[what] == 1 || (turned && s_seen[what] < 8)))
+        {
+          REXLOG_INFO("pdz_pt_person_log: frame {} {}program {:016X} piece {:016X} object {:08X} caller {:08X} blend {:08X} depth {:08X} ndc z {:.3f} tris {}: first-person {} keeps "
+                      "picture {} see-through keeps {} blended {}", dev.frame_index(), turned ? "CHANGED " : "", ps->hash, pt::GeometryKey(r), r.pt_info, r.caller, rs.blendcontrol[0],
+                      rs.depthcontrol, hv.ndc_scale[2], draw_count / 3, first_person, person_picture, see_through_picture, blended);
+        }
+      }
+      const bool srv_bound = BindSrvTable(dev, r, vs, ps, srv_table, first_person || person_picture || see_through_picture, see_through_light, soft_picture);
+      if (ps->hash == 0xEDCCE21F19A013D1ull && dev_ptr)
+      {
+        float c4[4];
+        DeviceConst(dev_ptr, shadow::dev::kPsAluConstants, 4, c4);
+        fx::NoteRareLaUv(c4[0], c4[1]); // (Thu 10 Dec) where Rare's tone map reads La (its c[4].xy)
+      }
       Lap(kStageTables);
-      if (!srv_bound || !BindSamplerTable(dev, r, vs, vs_samplers) || !BindSamplerTable(dev, r, ps, ps_samplers))
+      if (!srv_bound || !BindSamplerTable(dev, r, vs, vs_samplers) || !BindSamplerTable(dev, r, ps, ps_samplers, jittered, ps && pt::On() && pt::PlanarSlot(ps->hash) >= 0 && fx::PlanarView(dev.frame_index()).ptr ? pt::PlanarSlot(ps->hash) : -1))
       {
         ++g_stats.skipped_descriptors; // a descriptor ring is full (warned once per frame by the device)
         return false;
@@ -4088,6 +5201,292 @@ namespace pdz::native
         list->OMSetRenderTargets(0, nullptr, FALSE, bound.ds ? &bound.ds->view : nullptr);
         Surfaces::Get().ForgetBoundTargets(); // pdz_native_state_filter: the next BindTargets sets its targets again
         rov_table = u.gpu;
+      }
+
+      // (part 5) Rare's water: first its rippled normals and depth, by its own program, then what each of those pixels reflects;
+      // the draw itself follows and reads that
+      if (water_px)
+      {
+        fx::WaterReset(dev);
+        RenderState rs_w = rs;
+        rs_w.depthcontrol &= ~4u;
+        rs_w.stencilrefmask &= ~0x00FF0000u; // (the draw itself writes the stencil, once)
+        rs_w.stencilrefmask_bf &= ~0x00FF0000u;
+        rs_w.blendcontrol[0] = 0x00010001u;
+        rs_w.color_mask = 0xFu;
+        TargetFormats tf_w{};
+        tf_w.rt_count = 1;
+        tf_w.rt[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        tf_w.ds = tf.ds;
+        tf_w.depth_float24 = tf.depth_float24;
+        tf_w.resolution_scale = tf.resolution_scale;
+        // (Mon 7 Dec, TRACK B, pdz_pt_water_mask_Mon07Dec) the normals drawn with a depth target of their own: no depth or stencil
+        // test, depth written, so the trace pass can be run for this draw's pixels alone. (Pixels the game's own depth would have
+        // refused are traced too: the draw that follows never reads them.)
+        const bool mask_w = pt::WaterMaskOn() && tf.ds != DXGI_FORMAT_UNKNOWN;
+        if (mask_w)
+        {
+          rs_w.depthcontrol = (rs_w.depthcontrol & ~0x71u) | 0x76u; // no stencil; depth on, written, always passes
+        }
+        const Pipeline *pipe_w = pipelines.Lookup(vs, ps, args.prim, rs_w, tf_w, reset.cut);
+        const UploadSlice ws = dev.Upload(sizeof(water_system), 256);
+        if (pipe_w && pipe_w->pso && ws.cpu)
+        {
+          std::memcpy(ws.cpu, &water_system, sizeof(water_system));
+          const D3D12_CPU_DESCRIPTOR_HANDLE rtv = fx::WaterBegin(dev);
+          // (the game's own draw is depth-tested, nearer wins: the trace pass leaves out the water behind a solid surface)
+          const uint32_t zfunc_w = (rs.depthcontrol >> 4) & 7u;
+          const bool mask_test = (rs.depthcontrol & 2u) != 0 && (zfunc_w == 1u || zfunc_w == 3u || zfunc_w == 4u || zfunc_w == 6u);
+          const D3D12_CPU_DESCRIPTOR_HANDLE mask_dsv = mask_w ? fx::WaterMaskBegin(dev, tf.ds, mask_test) : D3D12_CPU_DESCRIPTOR_HANDLE{};
+          list->OMSetRenderTargets(1, &rtv, FALSE, mask_dsv.ptr ? &mask_dsv : &bound.ds->view);
+          list->SetGraphicsRootSignature(pipelines.root_signature());
+          list->SetPipelineState(pipe_w->pso);
+          list->IASetPrimitiveTopology(topo.topology);
+          list->RSSetViewports(1, &vp);
+          list->RSSetScissorRects(1, &scissor);
+          if (pipe_w->stencil)
+          {
+            reg::RB_STENCILREFMASK srm;
+            srm.value = rs.stencilrefmask;
+            list->OMSetStencilRef(srm.stencilref);
+          }
+          if (pipe_w->shader_depth_bias)
+          {
+            float depth_constants[kRootConstDepthCount];
+            depth20e4::Constants(rs, topo.type == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, tf.resolution_scale, depth_constants);
+            list->SetGraphicsRoot32BitConstants(kRootConstDepth, kRootConstDepthCount, depth_constants, 0);
+          }
+          list->SetGraphicsRootConstantBufferView(kRootCbvFloatVs, g_frame.vs_cb);
+          list->SetGraphicsRootConstantBufferView(kRootCbvFloatPs, g_frame.ps_cb);
+          list->SetGraphicsRootConstantBufferView(kRootCbvBoolLoop, bool_loop_cb);
+          list->SetGraphicsRootConstantBufferView(kRootCbvSystem, ws.gpu);
+          list->SetGraphicsRootDescriptorTable(kRootSrvTable, srv_table);
+          list->SetGraphicsRootDescriptorTable(kRootSamplerVs, vs_samplers);
+          list->SetGraphicsRootDescriptorTable(kRootSamplerPs, ps_samplers);
+          if (vb_slots)
+          {
+            list->IASetVertexBuffers(0, vb_slots, vbv);
+          }
+          if (use_index)
+          {
+            list->IASetIndexBuffer(&ibv);
+            list->DrawIndexedInstanced(draw_count, 1, 0, base_vertex_location, 0);
+          }
+          else
+          {
+            list->DrawInstanced(draw_count, 1, 0, 0);
+          }
+          // (Mon 21 Dec night, C2: pdz_pt_water_own_fog_Sun20Dec) Rare's fog of this draw (c30: distance scale, offset), for its traced picture
+          const bool own_fog = REXCVAR_GET(pdz_pt_water_own_fog_Sun20Dec);
+          if (own_fog)
+          {
+            float wf[4], wc[4];
+            DeviceConst(dev_ptr, shadow::dev::kPsAluConstants, 30, wf);
+            pt::FogColour(wc);
+            if (std::isfinite(wf[0]) && std::isfinite(wf[1]))
+            {
+              fxrt::SetFog(wf[0], wf[1], wc);
+            }
+          }
+          fx::WaterTrace(dev, waterfall, !waterfall && !bare_water && pt::WaterThrough(ps->hash), !waterfall && !bare_water && ps->water_fresnel && pt::WaterFresnelFor(ps->hash) && !pt::SeaRareMix(ps->hash), bare_water, pt::WaterPaintedSlot(ps->hash) >= 0 && pt::WaterPaintedRippleOn(ps->hash));
+          if (own_fog)
+          {
+            float gf[2], gc[3];
+            pt::Fog(gf);
+            pt::FogColour(gc);
+            fxrt::SetFog(gf[0], gf[1], gc);
+          }
+          // the draw's own targets again, and everything the list had (the state below is set anew)
+          D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {};
+          uint32_t n = 0;
+          for (; n < tf.rt_count && n < 4 && bound.rt[n]; ++n)
+          {
+            rtvs[n] = bound.rt[n]->view;
+          }
+          list->OMSetRenderTargets(n, rtvs, FALSE, &bound.ds->view);
+          Surfaces::Get().ForgetBoundTargets();
+        }
+        g_frame.root_signature_set = false;
+        g_frame.last_pso = nullptr;
+        g_frame.ls = {};
+      }
+
+      // (Wed 9 Dec 13:20, TRACK B: pdz_pt_rr_particles_Wed09Dec) Rare's effects alone, for Ray Reconstruction's mask: a draw into
+      // the scene's picture that is a line (the lasers: opaque lines drawn before the see-through depth rebuild) or a blended
+      // draw without depth writes after that rebuild (sparks, dust, smoke, glows; not glass, not water) is drawn once more, by
+      // its own program, blend and depth test, into a layer cleared to black. The draw itself follows unchanged
+      if (REXCVAR_GET(pdz_pt_shaft_census_Sat19Dec) && ps && vs && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 && bound.ds &&
+          rs.blendcontrol[0] != 0x00010001u && (rs.depthcontrol & 4u) == 0 && !shafts::IsShaft(r.caller))
+      {
+        shafts::Note(shafts::g_others, ps->hash, vs->hash, r.caller, rs.blendcontrol[0], draw_count, DecodeFetch(r.fetch_be));
+      }
+      if (pt::RrParticlesOn() && !water_px && pipe->blend7e3 != blend7e3::kRov && tf.rt_count >= 1 && bound.rt[0] && bound.ds)
+      {
+        const bool lines = args.prim == uint32_t(xenos::PrimitiveType::kLineList) || args.prim == uint32_t(xenos::PrimitiveType::kLineStrip) ||
+                           args.prim == uint32_t(xenos::PrimitiveType::kLineLoop);
+        const bool blended = rs.blendcontrol[0] != 0x00010001u && (rs.depthcontrol & 4u) == 0 && g_fx_rebuild_frame == dev.frame_index() &&
+                             pt::GlassUv(ps->hash) < 0;
+        ColourResolveNote rn_e;
+        if ((lines || blended) && fx::SceneResolve(rn_e) && bound.rt[0]->guest == rn_e.src_guest)
+        {
+          RenderState rs_e = rs;
+          rs_e.depthcontrol &= ~4u; // (the draw itself writes the depth)
+          rs_e.stencilrefmask &= ~0x00FF0000u;
+          rs_e.stencilrefmask_bf &= ~0x00FF0000u;
+          TargetFormats tf_e = tf;
+          tf_e.rt_count = 1;
+          const Pipeline *pipe_e = pipelines.Lookup(vs, ps, args.prim, rs_e, tf_e, reset.cut);
+          const D3D12_CPU_DESCRIPTOR_HANDLE rtv_e = pipe_e && pipe_e->pso && pipe_e->blend7e3 != blend7e3::kRov
+                                                        ? fx::EffectsLayerBegin(dev, tf.rt[0], bound.rt[0]->host_width, bound.rt[0]->host_height)
+                                                        : D3D12_CPU_DESCRIPTOR_HANDLE{};
+          if (rtv_e.ptr)
+          {
+            Surfaces::Get().Transition(*bound.ds, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            list->OMSetRenderTargets(1, &rtv_e, FALSE, &bound.ds->view);
+            list->SetGraphicsRootSignature(pipelines.root_signature());
+            list->SetPipelineState(pipe_e->pso);
+            list->IASetPrimitiveTopology(topo.topology);
+            list->RSSetViewports(1, &vp);
+            list->RSSetScissorRects(1, &scissor);
+            if (pipe_e->stencil)
+            {
+              reg::RB_STENCILREFMASK srm;
+              srm.value = rs.stencilrefmask;
+              list->OMSetStencilRef(srm.stencilref);
+            }
+            if (pipe_e->shader_depth_bias)
+            {
+              float depth_constants[kRootConstDepthCount];
+              depth20e4::Constants(rs, topo.type == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, tf.resolution_scale, depth_constants);
+              list->SetGraphicsRoot32BitConstants(kRootConstDepth, kRootConstDepthCount, depth_constants, 0);
+            }
+            list->SetGraphicsRootConstantBufferView(kRootCbvFloatVs, g_frame.vs_cb);
+            list->SetGraphicsRootConstantBufferView(kRootCbvFloatPs, g_frame.ps_cb);
+            list->SetGraphicsRootConstantBufferView(kRootCbvBoolLoop, bool_loop_cb);
+            list->SetGraphicsRootConstantBufferView(kRootCbvSystem, system_cb);
+            list->SetGraphicsRootDescriptorTable(kRootSrvTable, srv_table);
+            list->SetGraphicsRootDescriptorTable(kRootSamplerVs, vs_samplers);
+            list->SetGraphicsRootDescriptorTable(kRootSamplerPs, ps_samplers);
+            if (vb_slots)
+            {
+              list->IASetVertexBuffers(0, vb_slots, vbv);
+            }
+            if (use_index)
+            {
+              list->IASetIndexBuffer(&ibv);
+              list->DrawIndexedInstanced(draw_count, 1, 0, base_vertex_location, 0);
+            }
+            else
+            {
+              list->DrawInstanced(draw_count, 1, 0, 0);
+            }
+            // the draw's own targets again, and everything the list had (the state below is set anew)
+            D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {};
+            uint32_t n = 0;
+            for (; n < tf.rt_count && n < 4 && bound.rt[n]; ++n)
+            {
+              rtvs[n] = bound.rt[n]->view;
+            }
+            list->OMSetRenderTargets(n, rtvs, FALSE, &bound.ds->view);
+            Surfaces::Get().ForgetBoundTargets();
+            g_frame.root_signature_set = false;
+            g_frame.last_pso = nullptr;
+            g_frame.ls = {};
+          }
+        }
+      }
+
+      // (Tue 22 Dec night, T2 item B, part 2: pdz_pt_layer_guide_Tue22Dec) Rare's blended layers for Ray Reconstruction's colour
+      // guide: the layer draw is drawn twice more by its own program, opacity and depth test into a picture of its own, first
+      // with white in the place of Rare's light picture (colour over, by the layer's opacity; alpha = the cover so far), then
+      // with no light at all, taken away again by the same opacity. What is left is the layer's colour x its opacity (its
+      // glow, its fog colour and its highlight cancel); the guide pass lays it over the traced surface's colour. The draw
+      // itself follows unchanged
+      if (layer_draw && pt::LayerGuideOn() && vs && pipe->blend7e3 != blend7e3::kRov && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 && bound.ds &&
+          bound.ds->width == 1280 && bound.ds->height == 720 && MainViewWidth(vp.Width, bound.rt[0]->host_width) &&
+          MainViewHeight(vp.Height, bound.rt[0]->host_height) && fx::PathTraced(dev.frame_index()) && !(r.reserved & 0x4000u))
+      {
+        RenderState rs_l = rs;
+        rs_l.color_mask = 0xFu;
+        TargetFormats tf_l{};
+        tf_l.rt_count = 1;
+        tf_l.rt[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        tf_l.ds = tf.ds;
+        tf_l.depth_float24 = tf.depth_float24;
+        tf_l.resolution_scale = tf.resolution_scale;
+        rs_l.blendcontrol[0] = 0x07010706u; // colour: source x its alpha + target x (1 - alpha); alpha: source + target x (1 - alpha)
+        const Pipeline *pipe_a = pipelines.Lookup(vs, ps, args.prim, rs_l, tf_l, reset.cut);
+        rs_l.blendcontrol[0] = 0x01000186u; // colour: target - source x its alpha; alpha: the target's
+        const Pipeline *pipe_b = pipelines.Lookup(vs, ps, args.prim, rs_l, tf_l, reset.cut);
+        const D3D12_CPU_DESCRIPTOR_HANDLE white_l = fx::LayerGuideWhite(dev);
+        D3D12_GPU_DESCRIPTOR_HANDLE table_a{}, table_b{};
+        if (pipe_a && pipe_a->pso && pipe_a->blend7e3 != blend7e3::kRov && pipe_b && pipe_b->pso && pipe_b->blend7e3 != blend7e3::kRov && white_l.ptr &&
+            BindSrvTable(dev, r, vs, ps, table_a, first_person || person_picture || see_through_picture, white_l, soft_picture, 0x3C6EF372FE94F82Bull) &&
+            BindSrvTable(dev, r, vs, ps, table_b, first_person || person_picture || see_through_picture, PipelineCache::Get().null_srv_block(), soft_picture,
+                         0xA54FF53A5F1D36F1ull))
+        {
+          const D3D12_CPU_DESCRIPTOR_HANDLE rtv_l = fx::LayerGuideBegin(dev, bound.rt[0]->host_width, bound.rt[0]->host_height);
+          if (rtv_l.ptr)
+          {
+            Surfaces::Get().Transition(*bound.ds, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+            list->OMSetRenderTargets(1, &rtv_l, FALSE, &bound.ds->view);
+            list->SetGraphicsRootSignature(pipelines.root_signature());
+            list->IASetPrimitiveTopology(topo.topology);
+            list->RSSetViewports(1, &vp);
+            list->RSSetScissorRects(1, &scissor);
+            if (pipe_a->stencil)
+            {
+              reg::RB_STENCILREFMASK srm;
+              srm.value = rs.stencilrefmask;
+              list->OMSetStencilRef(srm.stencilref);
+            }
+            if (pipe_a->shader_depth_bias)
+            {
+              float depth_constants[kRootConstDepthCount];
+              depth20e4::Constants(rs, topo.type == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, tf.resolution_scale, depth_constants);
+              list->SetGraphicsRoot32BitConstants(kRootConstDepth, kRootConstDepthCount, depth_constants, 0);
+            }
+            list->SetGraphicsRootConstantBufferView(kRootCbvFloatVs, g_frame.vs_cb);
+            list->SetGraphicsRootConstantBufferView(kRootCbvFloatPs, g_frame.ps_cb);
+            list->SetGraphicsRootConstantBufferView(kRootCbvBoolLoop, bool_loop_cb);
+            list->SetGraphicsRootConstantBufferView(kRootCbvSystem, system_cb);
+            list->SetGraphicsRootDescriptorTable(kRootSamplerVs, vs_samplers);
+            list->SetGraphicsRootDescriptorTable(kRootSamplerPs, ps_samplers);
+            if (vb_slots)
+            {
+              list->IASetVertexBuffers(0, vb_slots, vbv);
+            }
+            if (use_index)
+            {
+              list->IASetIndexBuffer(&ibv);
+            }
+            for (int pass_l = 0; pass_l < 2; ++pass_l)
+            {
+              list->SetPipelineState(pass_l == 0 ? pipe_a->pso : pipe_b->pso);
+              list->SetGraphicsRootDescriptorTable(kRootSrvTable, pass_l == 0 ? table_a : table_b);
+              if (use_index)
+              {
+                list->DrawIndexedInstanced(draw_count, 1, 0, base_vertex_location, 0);
+              }
+              else
+              {
+                list->DrawInstanced(draw_count, 1, 0, 0);
+              }
+            }
+            // the draw's own targets again, and everything the list had (the state below is set anew)
+            D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] = {};
+            uint32_t n = 0;
+            for (; n < tf.rt_count && n < 4 && bound.rt[n]; ++n)
+            {
+              rtvs[n] = bound.rt[n]->view;
+            }
+            list->OMSetRenderTargets(n, rtvs, FALSE, &bound.ds->view);
+            Surfaces::Get().ForgetBoundTargets();
+            g_frame.root_signature_set = false;
+            g_frame.last_pso = nullptr;
+            g_frame.ls = {};
+          }
+        }
       }
 
       // Record.
@@ -4300,11 +5699,848 @@ namespace pdz::native
         {
           ++calls_skipped;
         }
-        list->DrawIndexedInstanced(draw_count, 1, 0, base_vertex_location, 0);
+        if (!(r.reserved & 0x4000u)) // (Thu 3 Dec) not a draw of a room added for the traced scene only
+        {
+          list->DrawIndexedInstanced(draw_count, 1, 0, base_vertex_location, 0);
+        }
       }
-      else
+      else if (!(r.reserved & 0x4000u))
       {
         list->DrawInstanced(draw_count, 1, 0, 0);
+      }
+      // (Thu 3 Dec, testing; off = one test) the census of the main scene's draws by pixel program
+      if (pt::CensusOn() && bound.ds && bound.ds->width == 1280 && bound.ds->height == 720 && tf.rt_count >= 1 && bound.rt[0] &&
+          bound.rt[0]->width >= 1000)
+      {
+        pt::CensusDraw(dev, r, ps->hash, vs ? vs->hash : 0, rs.blendcontrol[0], rs.depthcontrol, alpha_test.func != 0, draw_count,
+                       uint32_t(tf.rt_count),
+                       (uint32_t(args.prim) << 8) | (topo.expand ? 1u : 0u) | (topo.rects ? 2u : 0u) | (topo.points ? 4u : 0u));
+      }
+      // (part 2) a scene draw into Rare's planar reflection view (384x384, with depth): the view matrix Rare set for it
+      // (the pass may draw into a corner of a larger surface: by its viewport, 384 x 384 guest pixels)
+      if (bound.rt[0] && (rs.depthcontrol & 2u) && draw_count > 6 && tf.resolution_scale >= 1 &&
+          std::fabs(vp.Width - 384.0f * float(tf.resolution_scale)) < 2.0f && std::fabs(vp.Height - 384.0f * float(tf.resolution_scale)) < 2.0f &&
+          pt::PlanarSlot(0x8df5155166f5b474ull) >= 0)
+      {
+        pt::PlanarViewNote(dev, r.sequence);
+      }
+      // (part 2) a draw of a program with Rare's planar reflection view, in the main view: its mirrored camera
+      if (ps && bound.rt[0] && bound.rt[0]->width >= 1000 && pt::PlanarSlot(ps->hash) >= 0)
+      {
+        pt::PlanarNote(dev, dev_ptr + shadow::dev::kPsAluConstants, !ps->water_pixel ? 0 : g_frame.water_px ? 1 : 2);
+      }
+      // (day) flash lights: Rare's particle batches (one caller) in the main view
+      if (r.caller == 0x825F1260u && args.user_data && vs && bound.rt[0] && bound.rt[0]->width >= 1000 && pt::FlashOn())
+      {
+        pt::FlashQuads(dev, base, dev_ptr, r, vs->hash, rs.blendcontrol[0], args.data, args.stride, args.vertex_count);
+      }
+      if (args.user_data && vs && ps && bound.rt[0] && bound.rt[0]->width >= 1000 && pt::FxQuadsOn())
+      {
+        pt::FxQuads(dev, dev_ptr, r, vs->hash, ps->hash, rs.blendcontrol[0], view::Ptr(base, args.data, args.vertex_count * args.stride), args.stride, args.vertex_count,
+                    alpha_test.func, alpha_test.ref);
+      }
+      if (pt::FlashProbeOn() && ps && (rs.blendcontrol[0] != 0x00010001u || alpha_test.func != 0) && tf.rt_count >= 1 && bound.rt[0] &&
+          bound.rt[0]->width >= 1000)
+      {
+        pt::FlashProbe(dev, base, dev_ptr, r, ps->hash, vs ? vs->hash : 0, rs.blendcontrol[0], rs.depthcontrol, args.prim, args.user_data,
+                       args.data, args.stride, args.vertex_count, draw_count);
+      }
+      // (Fri 4 Dec, part 4) the level's own draws into Rare's shadow map (marked by the mesh drawer's hook): the pieces only
+      // the shadow map has become part of the traced scene, for the directional light's shadows
+      // (Tue 8 Dec, pdz_pt_sun_rare_casters_Tue08Dec) every piece Rare draws into a shadow map (any program: alpha-tested
+      // leaves and the wind-moved trees too), so the pieces it never draws there can let the traced sun through
+      // (Fri 11 Dec, item 2d census take 3) every draw into a square depth target (Rare's shadow maps), marked or not
+      if (bound.ds && bound.ds->width == bound.ds->height && (r.reserved & 0xA000u) != 0x2000u)
+      {
+        pt::NoteWindPiece(pt::GeometryKey(r), vs ? vs->hash : 0, true, r.reserved | 0x10000u, r.pt_info, draw_count / 3, dev.frame_index());
+      }
+      if ((r.reserved & 0xA000u) == 0x2000u && bound.ds && bound.ds->width == bound.ds->height)
+      {
+        pt::NoteSunCaster(pt::GeometryKey(r), dev.frame_index());
+        pt::NoteWindPiece(pt::GeometryKey(r), vs ? vs->hash : 0, true, r.reserved, r.pt_info, draw_count / 3, dev.frame_index()); // (Fri 11 Dec, item 2d census)
+      }
+      else if (bound.ds && bound.ds->width == 1280 && bound.ds->height == 720)
+      {
+        pt::NoteSunViewPiece(pt::GeometryKey(r), dev.frame_index()); // (the main view: see-through panes, which write no depth, too)
+        pt::NoteWindPiece(pt::GeometryKey(r), vs ? vs->hash : 0, false, r.reserved, r.pt_info, draw_count / 3, dev.frame_index()); // (Fri 11 Dec, item 2d census)
+      }
+      if ((r.reserved & 0xA000u) == 0x2000u && pt::ShadowPiecesOn() && vs && !(ps && ps->hash >> 32) && bound.ds && !topo.expand && !topo.rects && !topo.points &&
+          bound.ds->width == bound.ds->height && pt::DirectionalCasterProgram(vs->hash))
+      {
+        // (Sat 5 Dec) Rare's cull side and depth bias for its shadow map of the level: each combination once
+        {
+          static std::vector<std::array<uint32_t, 5>> s_seen;
+          float f[4] = {rs.poly_offset_front_scale, rs.poly_offset_front_offset, rs.poly_offset_back_scale, rs.poly_offset_back_offset};
+          std::array<uint32_t, 5> k{rs.su_sc_mode_cntl, 0, 0, 0, 0};
+          std::memcpy(&k[1], f, 16);
+          if (s_seen.size() < 16 && std::find(s_seen.begin(), s_seen.end(), k) == s_seen.end())
+          {
+            s_seen.push_back(k);
+            REXLOG_INFO("pdz_pt_full: Rare's shadow map of the level: PA_SU_SC_MODE_CNTL {:08X} (cull front {}, cull back {}, clockwise front {}, "
+                        "offset front {} back {}), poly offset front scale {} offset {}, back scale {} offset {}; depth {}x{} format {}",
+                        rs.su_sc_mode_cntl, rs.su_sc_mode_cntl & 1u, (rs.su_sc_mode_cntl >> 1) & 1u, (rs.su_sc_mode_cntl >> 2) & 1u,
+                        (rs.su_sc_mode_cntl >> 11) & 1u, (rs.su_sc_mode_cntl >> 12) & 1u, f[0], f[1], f[2], f[3], bound.ds->width, bound.ds->height,
+                        uint32_t(tf.ds));
+          }
+        }
+        if (fxrt::CaptureCaster(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index, draw_count,
+                                base_vertex_location, hv.ndc_scale, hv.ndc_offset, pt::GeometryKey(r), dev_ptr + shadow::dev::kVsAluConstants + 7 * 16, bound.ds->width))
+        {
+          g_frame.last_pso = nullptr; // the capture's pipeline is on the list now
+        }
+      }
+      // (Sat 5 Dec, part 6) a glow scaled by a value the vertex program looks up per vertex in the level's vertex-light table
+      // ("glow = map x table.w x scale x Rare's glow colour"): the traced scene keeps no such value per vertex, so the piece
+      // gets its glow only when every one of its vertices has the SAME table value (then it is exact); a piece with mixed
+      // values gets none. The vertices are read once per piece and table, and again every 120 frames (Rare rewrites the table).
+      if (ps && vs && !args.user_data && pt::GlowScaledOn() && pt::IsGlowScaled(ps->hash))
+      {
+        const uint64_t key = pt::GeometryKey(r);
+        const FetchDecoded tf = DecodeFetch(r.fetch_be + 16u * shadow::dev::kFetchConstantBytes);
+        float value = 0.0f;
+        int state = pt::GlowScaledState(key, tf.base_address, dev.frame_index(), &value); // -1 not read yet, 0 none, 1 the same everywhere, 2 mixed, 3 not readable
+        const pt::GlowScaledVs *row = pt::FindGlowScaledVs(vs->hash);
+        if (state >= 0 && state <= 2 && pt::GlowScaledLiveOn())
+        {
+          const int live = pt::GlowScaledLive(key, PhysPtr(tf.base_address), &value); // (the table's values of this frame)
+          state = live >= 0 ? live : state;
+        }
+        if (state < 0)
+        {
+          std::unordered_map<uint32_t, uint32_t> uses;
+          state = 3;
+          const ShaderVertexInput *in = nullptr;
+          for (const ShaderVertexInput &i : vs->inputs)
+          {
+            if (row && i.attr == row->attr && i.format == DXGI_FORMAT_R16G16_SINT && i.stream < shadow::dev::kStreamCount)
+            {
+              in = &i;
+            }
+          }
+          // (the table as Rare makes it: one row of 8-bit entries, tiled, bytes swapped in fours, w = the fourth component)
+          const bool table_ok = tf.base_address && tf.tiled && tf.format == 6 && tf.endian == 2 && tf.height == 1 && tf.width <= 4096 && ((tf.swizzle >> 9) & 7u) == 3u &&
+                                uint64_t(tf.base_address) + 4u * 4096u * 32u <= 0x20000000ull;
+          if (in && table_ok && pt::GlowScaledProgramValue(ps->hash) == row->interp)
+          {
+            const shadow::Stream &st = r.streams[in->stream];
+            const uint32_t stride = st.stride ? st.stride : vs->stream_stride[in->stream];
+            const uint32_t phys = (st.base & 0x1FFFFFFCu) + st.offset, size_bytes = st.size & 0x03FFFFFCu;
+            const uint64_t end = uint64_t(first_vertex + vertex_span) * stride;
+            const uint8_t *src = shadow::IsGuestPointer(st.vb) && stride && (st.size & 3u) == 2u && st.offset + end <= size_bytes && uint64_t(phys) + end <= 0x20000000ull
+                                     ? PhysPtr(phys) : nullptr;
+            const uint8_t *tp = PhysPtr(tf.base_address);
+            if (src && tp && vertex_span <= 400000u)
+            {
+              uint32_t lo = 255, hi = 0;
+              uint64_t sum = 0; // (Fri 18 Dec, pdz_pt_glow_scaled_mean_Fri18Dec)
+              for (uint32_t v = 0; v < vertex_span; ++v)
+              {
+                const uint8_t *p = src + uint64_t(first_vertex + v) * stride + in->offset;
+                // (bytes swapped in fours: x = the second 16 bits, y = the first)
+                const uint32_t x = (row->comp == 0 ? uint32_t(p[2] << 8 | p[3]) : uint32_t(p[0] << 8 | p[1]));
+                if (x >= tf.width)
+                {
+                  lo = 0;
+                  hi = 255; // (past the table: not read)
+                  break;
+                }
+                const uint32_t macro = (x / 32u) << 9, micro = (x & 7u) << 2, off = macro + ((micro & ~0xFu) << 1) + (micro & 0xFu);
+                const uint32_t at = (((off & ~0x1FFu) << 3) + ((off & 0x1C0u) << 2) + (off & 0x3Fu) + (((x >> 3) & 3u) << 6)) >> 2;
+                const uint32_t w = tp[at * 4u]; // (the entry's first byte in memory = its fourth component)
+                lo = std::min(lo, w);
+                hi = std::max(hi, w);
+                sum += w;
+                ++uses[at * 4u];
+              }
+              state = lo != hi ? 2 : hi == 0 ? 0 : 1;
+              value = state == 2 ? float(double(sum) / double(std::max(vertex_span, 1u))) / 255.0f : float(hi) / 255.0f; // (mixed: the mean)
+            }
+          }
+          pt::SetGlowScaledState(key, tf.base_address, dev.frame_index(), state, value, ps->hash, vs->hash, vertex_span);
+          pt::SetGlowScaledUses(key, state <= 2 && uses.size() <= 256 ? std::vector<std::pair<uint32_t, uint32_t>>(uses.begin(), uses.end())
+                                                                       : std::vector<std::pair<uint32_t, uint32_t>>());
+        }
+        // (Fri 18 Dec, pdz_pt_glow_scaled_mean_Fri18Dec) a piece with MIXED values (several lamps in one piece, one of them at another
+        // value) glows by the mean of its vertices' values. Before, it gave no light at all, and a piece went from all its light to none
+        // when one lamp's value changed (the Facility's cavern: 5.9 m2 of ceiling lamps on or off as one)
+        if ((state == 1 || (state == 2 && pt::GlowScaledMeanOn())) && row)
+        {
+          const uint8_t *vc = dev_ptr + shadow::dev::kVsAluConstants + 16u * row->reg + 8u;
+          uint32_t bits = row->reg == 255 ? 0u : uint32_t(vc[0]) << 24 | uint32_t(vc[1]) << 16 | uint32_t(vc[2]) << 8 | vc[3];
+          float scale = row->lit;
+          if (row->reg != 255)
+          {
+            std::memcpy(&scale, &bits, 4);
+          }
+          pt::ApplyGlowScaled(key, ps->hash, r.fetch_be, dev_ptr + shadow::dev::kPsAluConstants, value * scale);
+        }
+      }
+      // (Sat 5 Dec, testing) a glow scaled by the vertex program's table value: which table entries the piece's vertices use
+      if (ps && vs && !args.user_data && pt::GlowScaledLogOn() && pt::IsGlowScaled(ps->hash) && pt::GlowScaledNew(pt::GeometryKey(r)))
+      {
+        std::string text;
+        for (const ShaderVertexInput &in : vs->inputs)
+        {
+          if (in.format != DXGI_FORMAT_R16G16_SINT || in.stream >= shadow::dev::kStreamCount)
+          {
+            continue;
+          }
+          const shadow::Stream &st = r.streams[in.stream];
+          const uint32_t stride = st.stride ? st.stride : vs->stream_stride[in.stream];
+          const uint32_t phys = (st.base & 0x1FFFFFFCu) + st.offset, size_bytes = st.size & 0x03FFFFFCu;
+          const uint64_t end = uint64_t(first_vertex + vertex_span) * stride;
+          if (!shadow::IsGuestPointer(st.vb) || !stride || st.offset + end > size_bytes || uint64_t(phys) + end > 0x20000000ull)
+          {
+            text += fmt::format(" [ATTR{} unreadable]", in.attr);
+            continue;
+          }
+          const uint8_t *src = PhysPtr(phys);
+          std::vector<uint16_t> hi, lo;
+          for (uint32_t v = 0; src && v < vertex_span && v < 60000u; ++v)
+          {
+            const uint8_t *p = src + uint64_t(first_vertex + v) * stride + in.offset;
+            const uint16_t a = uint16_t(p[0] << 8 | p[1]), b = uint16_t(p[2] << 8 | p[3]);
+            if (hi.size() < 40 && std::find(hi.begin(), hi.end(), a) == hi.end()) hi.push_back(a);
+            if (lo.size() < 40 && std::find(lo.begin(), lo.end(), b) == lo.end()) lo.push_back(b);
+          }
+          text += fmt::format(" [ATTR{} stream {} endian {} stride {}: first halves {} distinct (", in.attr, in.stream, st.size & 3u, stride, hi.size());
+          for (size_t i = 0; i < hi.size() && i < 8; ++i) text += fmt::format("{:04X} ", hi[i]);
+          text += fmt::format("), second halves {} distinct (", lo.size());
+          for (size_t i = 0; i < lo.size() && i < 8; ++i) text += fmt::format("{:04X} ", lo[i]);
+          text += ") their table entries:";
+          {
+            const FetchDecoded tf = DecodeFetch(r.fetch_be + 16u * shadow::dev::kFetchConstantBytes);
+            const uint8_t *tp = tf.base_address && uint64_t(tf.base_address) + 4u * 2048u * 32u <= 0x20000000ull ? PhysPtr(tf.base_address) : nullptr;
+            std::vector<uint32_t> tex;
+            for (size_t i = 0; tp && tf.tiled && i < lo.size(); ++i)
+            {
+              const uint32_t x = lo[i] & 2047u, macro = (x / 32u) << 9, micro = (x & 7u) << 2, off = macro + ((micro & ~0xFu) << 1) + (micro & 0xFu);
+              const uint32_t at = (((off & ~0x1FFu) << 3) + ((off & 0x1C0u) << 2) + (off & 0x3Fu) + (((x >> 3) & 3u) << 6)) >> 2;
+              const uint8_t *q = tp + at * 4u;
+              const uint32_t v = uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3];
+              if (std::find(tex.begin(), tex.end(), v) == tex.end()) tex.push_back(v);
+            }
+            for (size_t i = 0; i < tex.size() && i < 12; ++i) text += fmt::format(" {:08X}", tex[i]);
+            text += fmt::format(" ({} distinct, swizzle {:03X})", tex.size(), tf.swizzle);
+          }
+          text += "]";
+        }
+        const FetchDecoded tf16 = DecodeFetch(r.fetch_be + 16u * shadow::dev::kFetchConstantBytes);
+        std::string raw;
+        if (tf16.base_address && uint64_t(tf16.base_address) + 256u <= 0x20000000ull)
+        {
+          const uint8_t *tp = PhysPtr(tf16.base_address);
+          for (int i = 0; tp && i < 32; ++i) raw += fmt::format("{:02X}{}", tp[i], i % 4 == 3 ? " " : "");
+        }
+        const uint8_t *vc = dev_ptr + shadow::dev::kVsAluConstants;
+        std::string consts;
+        for (uint32_t c : {17u, 21u, 25u})
+        {
+          uint32_t w[4];
+          for (int i = 0; i < 4; ++i) w[i] = uint32_t(vc[c * 16 + i * 4] << 24 | vc[c * 16 + i * 4 + 1] << 16 | vc[c * 16 + i * 4 + 2] << 8 | vc[c * 16 + i * 4 + 3]);
+          float f[4];
+          std::memcpy(f, w, 16);
+          consts += fmt::format(" c[{}] {:.6g} {:.6g} {:.6g} {:.6g}", c, f[0], f[1], f[2], f[3]);
+        }
+        REXLOG_INFO("pdz_pt_full: scaled glow: piece {:016X} PS {:016X} VS {:016X}, {} vertices from {};{}; table (slot 16) {}x{} format {} endian {} tiled {} pitch {} at {:08X}, "
+                    "first bytes {};{}", pt::GeometryKey(r), ps->hash, vs->hash, vertex_span, first_vertex, text, tf16.width, tf16.height, tf16.format, tf16.endian, tf16.tiled,
+                    tf16.pitch, tf16.base_address, raw, consts);
+      }
+      // (Sat 5 Dec, testing) how Rare draws each piece of the player's own body
+      if ((r.pt_info & 0x40000u) && ps && pt::BodyLogOn())
+      {
+        pt::NoteBodyDraw(ps->hash, vs ? vs->hash : 0, pt::GeometryKey(r), rs.blendcontrol[0], rs.depthcontrol, rs.colorcontrol, rs.su_sc_mode_cntl,
+                         alpha_test.func, alpha_test.ref, alpha_test.alpha_to_mask, uint32_t(tf.rt_count), draw_count, r.caller);
+      }
+      // (Sat 5 Dec, part 6) a piece Rare lays down as depth only and then draws blended by its texture's alpha (a strap on a
+      // character): the depth draw has no texture coordinate and no material, so in the traced scene the whole piece was a
+      // solid black shape. The blended draw comes after the scene is built: it is taken as a late piece for the next frame's
+      // scene, every frame (its texture, cut by its alpha), and the depth draw is left out while that works.
+      bool blended_depth = false;
+      if (ps && pt::BlendedPiecesOn())
+      {
+        // (p8) Rare has one such program for every number of lights on the character (141 of them): p7 knew only the one a
+        // test run had met, so with other lights on Jo the piece was not taken. The whole family on the player's own body.
+        // (Sat 5 Dec, evening) and on EVERY character (pdz_pt_blended_all_Sat05Dec): a piece of the family whose own
+        // depth-only draw came earlier in this frame or the last: exactly Rare's "depth first, then blended" pieces, no decal.
+        const bool family = rs.blendcontrol[0] != 0x00010001u && ((r.pt_info & 0x40000u) != 0 || pt::BlendedAllOn()) && pt::IsBlendedFamily(ps->hash);
+        // (Sun 6 Dec, testing) a letterboxed frame: what each piece of the family meets (hair missing in cutscenes)
+        if (pt::LogOn() && pt::LetterboxOn() && pt::IsBlendedFamily(ps->hash))
+        {
+          float vpt[4];
+          fxrt::ViewportUv(vpt);
+          static uint32_t s_lbf = 0;
+          if ((vpt[1] != 0.0f || vpt[3] != 1.0f) && s_lbf < 60)
+          {
+            ++s_lbf;
+            const HostSurface *t0 = tf.rt_count ? bound.rt[0] : nullptr;
+            // (and Rare's cut: a pixel is dropped where the texture's alpha is below -c31.w)
+            const uint8_t *wp31 = view::Ptr(base, r.device, shadow::dev::kDeviceSize);
+            float c31w = 0.0f;
+            if (wp31)
+            {
+              uint32_t u;
+              std::memcpy(&u, wp31 + shadow::dev::kPsAluConstants + 16u * 31u + 12u, 4);
+              u = _byteswap_ulong(u);
+              std::memcpy(&c31w, &u, 4);
+            }
+            REXLOG_INFO("pdz_pt_full: letterboxed family draw {} program {:016X}: cut below {:.3f} blend {:08X} own {} depth first {} ds {}x{} rt {}x{} (host {}x{}) "
+                        "vp {:.0f}x{:.0f} main height {} depthcontrol {:X}",
+                        r.sequence, ps->hash, -c31w, rs.blendcontrol[0], (r.pt_info & 0x40000u) != 0, pt::DepthOnlySeen(pt::GeometryKey(r), dev.frame_index()),
+                        bound.ds ? bound.ds->width : 0u, bound.ds ? bound.ds->height : 0u, t0 ? t0->width : 0u, t0 ? t0->height : 0u,
+                        t0 ? t0->host_width : 0u, t0 ? t0->host_height : 0u, vp.Width, vp.Height,
+                        t0 ? MainViewHeight(vp.Height, t0->host_height) : false, rs.depthcontrol);
+          }
+        }
+        // (Wed 9 Dec, TRACK B: pdz_pt_case_glass_Wed09Dec) BB5F781F is Jo's strap program AND the Mansion's display-case glass
+        // (case4: draw-by-draw readback). A strap is laid down depth-only first; a case pane never is: with the switch the bare
+        // program is a blended piece only after a depth-only draw of the same piece, so the cases stay panes of the glass pass
+        const bool bb5f = ps->hash == 0xBB5F781F0F8E3057ull && (!pt::CaseGlassOn() || pt::DepthOnlySeen(pt::GeometryKey(r), dev.frame_index()));
+        if ((bb5f || (family && ((r.pt_info & 0x40000u) != 0 || (pt::BlendedAllOn() && pt::DepthOnlySeen(pt::GeometryKey(r), dev.frame_index()))))) &&
+            rs.blendcontrol[0] != 0x00010001u)
+        {
+          if (fx::RtCapture() && !topo.expand && !topo.rects && !topo.points && bound.ds && bound.ds->width == 1280 && bound.ds->height == 720 &&
+              tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 && MainViewWidth(vp.Width, bound.rt[0]->host_width) &&
+              MainViewHeight(vp.Height, bound.rt[0]->host_height))
+          {
+            const uint64_t raw = pt::GeometryKey(r), key = raw ^ 0xB1E4Dull;
+            const bool taken = fxrt::CaptureDraw(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index, draw_count,
+                                                 base_vertex_location, hv.ndc_scale, hv.ndc_offset, key, 4u, 0,
+                                                 0x600000u | (pt::FirstPersonOutOn() ? (r.pt_info & 0x800000u) : 0u)); // (Tue 15 Dec, item 5: a first-person piece is refused)
+            if (taken)
+            {
+              g_frame.last_pso = nullptr; // the capture's pipeline is on the list now
+            }
+            pt::NoteBlendedPiece(raw, key, r.fetch_be, dev.frame_index(), taken, (r.pt_info & 0x40000u) != 0);
+          }
+        }
+        else if (ps->hash == 0)
+        {
+          const bool all = pt::BlendedAllOn() && bound.ds && bound.ds->width == 1280 && bound.ds->height == 720 && (rs.depthcontrol & 4u);
+          if (all || pt::AnyBlendedPieces())
+          {
+            const uint64_t raw = pt::GeometryKey(r);
+            if (all)
+            {
+              pt::NoteDepthOnly(raw, dev.frame_index());
+            }
+            blended_depth = pt::AnyBlendedPieces() && pt::IsBlendedPiece(raw, dev.frame_index());
+          }
+        }
+      }
+      // (Sat 5 Dec, evening, testing) decals and the colour draw that follows them (pdz_pt_decal_log_Sat05Dec)
+      if (ps && rs.blendcontrol[0] != 0x00010001u && !(rs.depthcontrol & 4u) && (rs.depthcontrol & 2u) && !topo.expand && !topo.rects &&
+          !topo.points && bound.ds && bound.ds->width == 1280 && bound.ds->height == 720 && tf.rt_count >= 1 && bound.rt[0] &&
+          bound.rt[0]->width >= 1000 && pt::DecalLogOn())
+      {
+        pt::NoteDecalDraw(pt::GeometryKey(r), ps->hash, tf.rt_count >= 2, dev.frame_index(), rs.blendcontrol[0], pt::IsMaterialProgram(ps->hash));
+      }
+      // (Sat 5 Dec, evening) the traced scene's second per-vertex slot: a material-pass draw whose program reads a gloss
+      // map, a reflection mask or a glow map with another coordinate than the colour's is issued once more for that
+      // coordinate alone (fxrt::CaptureSecond)
+      if (ps && vs && !args.user_data && pt::SecondSlotOn() && fx::RtCapture() && !topo.expand && !topo.rects && !topo.points)
+      {
+        bool every_frame = false;
+        if (const int32_t interp = pt::SecondInterp(ps->hash, pt::GeometryKey(r), &every_frame); interp >= 0)
+        {
+          if (fxrt::CaptureSecond(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index, draw_count,
+                                  base_vertex_location, pt::GeometryKey(r), uint32_t(interp), every_frame))
+          {
+            g_frame.last_pso = nullptr; // the capture's pipeline is on the list now
+          }
+        }
+      }
+      if (ps)
+      {
+        pt::NoteSinglePassDraw(ps->hash, tf.rt_count, tf.rt_count && bound.rt[0] ? bound.rt[0]->width : 0u,
+                               tf.rt_count && bound.rt[0] ? bound.rt[0]->height : 0u, bound.ds ? bound.ds->width : 0u, bound.ds ? bound.ds->height : 0u,
+                               vp.Width, vp.Height, rs.depthcontrol, rs.blendcontrol[0]);
+      }
+      // (Sun 6 Dec, B, testing under pdz_pt_log) depth-writing draws of Rare's mesh drawer that the traced scene does NOT take:
+      // once a program, the targets and viewport that kept it out (the one-target unlit programs: the main view, or Rare's own
+      // mirrored re-render for its reflections?)
+      if (fx::RtCapture() && pt::LogOn() && (rs.depthcontrol & 4u) && ps && r.caller == 0x82710E30u && tf.rt_count >= 1 && // (depth-only passes: not asked)
+          !(bound.ds && bound.ds->width == 1280 && bound.ds->height == 720 && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 &&
+            MainViewWidth(vp.Width, bound.rt[0]->host_width) && MainViewHeight(vp.Height, bound.rt[0]->host_height)))
+      {
+        static std::vector<uint64_t> s_out;
+        if (s_out.size() < 64 && std::find(s_out.begin(), s_out.end(), ps->hash) == s_out.end())
+        {
+          s_out.push_back(ps->hash);
+          REXLOG_INFO("pdz_pt_full: depth-writing draw NOT taken: program {:016X}, {} targets, target 0 {}x{} (host {}x{}), depth {}x{} (host {}x{}), "
+                      "viewport {:.0f},{:.0f} {:.0f}x{:.0f}", ps->hash, tf.rt_count, bound.rt[0] ? bound.rt[0]->width : 0,
+                      bound.rt[0] ? bound.rt[0]->height : 0, bound.rt[0] ? bound.rt[0]->host_width : 0, bound.rt[0] ? bound.rt[0]->host_height : 0,
+                      bound.ds ? bound.ds->width : 0, bound.ds ? bound.ds->height : 0, bound.ds ? bound.ds->host_width : 0,
+                      bound.ds ? bound.ds->host_height : 0, vp.TopLeftX, vp.TopLeftY, vp.Width, vp.Height);
+        }
+      }
+      // (Wed 9 Dec, TRACK B: pdz_pt_glass_depth_write_Wed09Dec) a glass program drawn with depth write (the Mansion's cases)
+      const bool glass_dw = ps && (rs.depthcontrol & 4u) && pt::GlassUv(ps->hash) >= 0;
+      if (glass_dw && fx::RtCapture())
+      {
+        static std::vector<uint64_t> s_gdw;
+        if (s_gdw.size() < 32 && std::find(s_gdw.begin(), s_gdw.end(), ps->hash) == s_gdw.end())
+        {
+          s_gdw.push_back(ps->hash);
+          REXLOG_INFO("pdz_pt_full: a glass program drawn WITH depth write: {:016X} ({}; pdz_pt_glass_depth_write_Wed09Dec {})", ps->hash,
+                      pt::GlassDepthWriteOn() ? "a pane of the glass pass" : "a solid piece of the traced scene", pt::GlassDepthWriteOn() ? 1 : 0);
+        }
+      }
+      const bool glass_dw_pane = glass_dw && pt::GlassDepthWriteOn();
+      // (Wed 9 Dec 11:00, TRACK B, testing with pdz_pt_log: the Mansion's display cases, BB5F781F, are not panes of the glass
+      // layer) each glass program once per set of failed conditions of the pane capture below
+      if (ps && pt::LogOn() && pt::GlassUv(ps->hash) >= 0)
+      {
+        const uint32_t why = (fx::RtCapture() ? 0u : 1u) | (topo.expand || topo.rects || topo.points ? 2u : 0u) |
+                             (bound.ds && bound.ds->width == 1280 && bound.ds->height == 720 ? 0u : 4u) |
+                             ((!(rs.depthcontrol & 4u) || glass_dw_pane) ? 0u : 8u) | (tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 ? 0u : 16u) |
+                             (bound.rt[0] && MainViewWidth(vp.Width, bound.rt[0]->host_width) ? 0u : 32u) |
+                             (bound.rt[0] && MainViewHeight(vp.Height, bound.rt[0]->host_height) ? 0u : 64u);
+        static std::vector<uint64_t> s_gw;
+        const uint64_t tag = ps->hash ^ (uint64_t(why) << 56);
+        if (s_gw.size() < 64 && std::find(s_gw.begin(), s_gw.end(), tag) == s_gw.end())
+        {
+          s_gw.push_back(tag);
+          REXLOG_INFO("pdz_pt_full: glass program {:016X} draw {}: pane capture conditions failed {:02X} (1 capture off, 2 expanded prim, 4 depth "
+                      "{}x{}, 8 depth write, 16 target {}, 32 viewport width {:.0f} v {}, 64 main height {:.0f}) depthcontrol {:08X} blend {:08X}",
+                      ps->hash, r.sequence, why, bound.ds ? bound.ds->width : 0u, bound.ds ? bound.ds->height : 0u, bound.rt[0] ? bound.rt[0]->width : 0u,
+                      vp.Width, bound.rt[0] ? bound.rt[0]->host_width : 0u, vp.Height, rs.depthcontrol, rs.blendcontrol[0]);
+        }
+      }
+      // The effects lab's ray-traced scene: the main view's depth-writing draws issued again into its capture buffer
+      // (native_fx_rt_Tue01Dec.h; off = one test).
+      if (fx::RtCapture() && !topo.expand && !topo.rects && !topo.points && bound.ds && bound.ds->width == 1280 && bound.ds->height == 720 &&
+          (rs.depthcontrol & 4u) && !blended_depth && !glass_dw_pane &&
+          ((tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 &&
+            MainViewWidth(vp.Width, bound.rt[0]->host_width) && MainViewHeight(vp.Height, bound.rt[0]->host_height)) ||
+           // a depth-only pass of the main view (Rare's depth lay-down): the viewport nearly the whole depth target
+           (tf.rt_count == 0 && (vp.Width >= 0.9f * float(bound.ds->host_width) || (SmallView() && vp.Width > 0.2f * float(bound.ds->host_width))) && (vp.Height >= 0.84f * float(bound.ds->host_height) || MainViewHeight(vp.Height, bound.ds->host_height)))))
+      {
+        // (Wed 2 Dec) path tracing: the geometry's key (its material from the material pass) and its mesh UV
+        const bool pt_on = pt::On();
+        // (day) Rare cuts this geometry out by alpha (its alpha test or alpha-to-mask): not opaque for the rays
+        const bool cutout = pt_on && pt::CutoutsOn() && (alpha_test.alpha_to_mask || (alpha_test.func != 0 && alpha_test.func != 8) || (pt::IsCutoutProgram(ps->hash) && pt::CutoutLive(ps->hash, dev_ptr + shadow::dev::kPsAluConstants)));
+        if (cutout)
+        {
+          pt::NoteCutout(pt::GeometryKey(r), ps->hash, r.fetch_be);
+        }
+        if (pt_on && (r.census & 9u) == 9u && pt::GlassPanesWanted())
+        {
+          pt::NotePaneSolid(pt::GeometryKey(r), ps->hash, cutout); // (Wed 16 Dec, B5) one of Rare's breakable panes
+          if (static uint32_t s_ref = 0; cutout && pt::LogOn() && s_ref < 4)
+          {
+            ++s_ref;
+            uint32_t w31;
+            std::memcpy(&w31, dev_ptr + shadow::dev::kPsAluConstants + 31 * 16 + 12, 4);
+            w31 = (w31 >> 24) | ((w31 >> 8) & 0xFF00u) | ((w31 << 8) & 0xFF0000u) | (w31 << 24);
+            float cut;
+            std::memcpy(&cut, &w31, 4);
+            REXLOG_INFO("pdz_pt_glass_breakable: a cut-out pane's own threshold: alpha below {:.4f} is not drawn (test func {} ref {:.3f} to-mask {})", -cut, alpha_test.func,
+                        alpha_test.ref, alpha_test.alpha_to_mask);
+          }
+        }
+        if (pt_on && pt::BumpSign() != 0.0f)
+        {
+          pt::NoteBump(pt::GeometryKey(r), ps->hash, r.fetch_be);
+        }
+        if (pt_on && pt::ParallaxSign() != 0)
+        {
+          pt::NoteParallax(pt::GeometryKey(r), ps->hash, r.fetch_be);
+        }
+        if (pt_on && pt::HitGlossOn())
+        {
+          pt::NoteGloss(pt::GeometryKey(r), ps->hash, r.fetch_be, dev_ptr + shadow::dev::kPsAluConstants);
+        }
+        if (pt_on)
+        {
+          pt::NoteCapture(alpha_test.func, alpha_test.ref, alpha_test.alpha_to_mask, uint32_t(tf.rt_count), rs.blendcontrol[0], rs.colorcontrol);
+        }
+        // (Sun 6 Dec, B, testing under pdz_pt_log) the one-target programs the tables do not know: do they write colour (unlit pieces) or
+        // only depth (Rare's depth lay-down)? Once a program: its colour write mask and target
+        if (pt_on && pt::LogOn() && tf.rt_count == 1 && !pt::IsMaterialProgram(ps->hash))
+        {
+          static std::vector<uint64_t> s_said;
+          if (s_said.size() < 64 && std::find(s_said.begin(), s_said.end(), ps->hash) == s_said.end())
+          {
+            s_said.push_back(ps->hash);
+            REXLOG_INFO("pdz_pt_full: one-target captured program {:016X} (vs {:016X}): colour write mask {:08X}, target {}x{}, blend {:08X}", ps->hash,
+                        vs->hash, rs.color_mask, bound.rt[0] ? bound.rt[0]->width : 0u, bound.rt[0] ? bound.rt[0]->height : 0u, rs.blendcontrol[0]);
+          }
+        }
+        if (hv.ndc_scale[2] > 0.0f && pt::GunOn())
+        {
+          fxrt::NoteGunCamera(dev_ptr + shadow::dev::kVsAluConstants + 7 * 16);
+        }
+        fxrt::g_census_caller = r.census;
+        // (Sat 19 Dec night, A1: pdz_pt_named_parts_keep_Sat19Dec) a level part inside another room's block: where it stands
+        if (pt_on && (r.reserved & 0xFFFu) != 0 && (r.reserved & 0xA000u) == 0 && (r.pt_info & 0xFFFu) == 0 && fxrt::NamedBoxWanted(pt::GeometryKey(r)))
+        {
+          const auto &st0 = r.streams[0];
+          const uint32_t stride0 = st0.stride ? st0.stride : vs->stream_stride[0], first0 = args.indexed ? args.base_vertex + min_index : args.start_vertex;
+          const uint32_t size0 = st0.size & 0x03FFFFFCu, phys0 = (st0.base & 0x1FFFFFFCu) + st0.offset;
+          const ShaderVertexInput *place = nullptr;
+          for (const ShaderVertexInput &in : vs->inputs)
+          {
+            if (in.stream == 0 && in.format == DXGI_FORMAT_R32G32B32_FLOAT && (!place || in.offset < place->offset)) // (the level's vertices: the place is their only float3)
+            {
+              place = &in;
+            }
+          }
+          float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+          const uint8_t *src0 = PhysPtr(phys0);
+          const uint64_t end0 = uint64_t(first0 + (max_index - min_index + 1u)) * stride0;
+          if (place && src0 && stride0 >= place->offset + 12 && size0 > st0.offset && end0 <= size0 - st0.offset && uint64_t(phys0) + end0 <= 0x20000000ull)
+          {
+            for (uint64_t at = uint64_t(first0) * stride0; at < end0; at += stride0)
+            {
+              for (int a = 0; a < 3; ++a)
+              {
+                uint32_t w;
+                std::memcpy(&w, src0 + at + place->offset + 4 * a, 4);
+                w = _byteswap_ulong(w);
+                float v;
+                std::memcpy(&v, &w, 4);
+                if (std::isfinite(v))
+                {
+                  lo[a] = std::min(lo[a], v);
+                  hi[a] = std::max(hi[a], v);
+                }
+              }
+            }
+          }
+          if (!(lo[0] <= hi[0]))
+          {
+            static uint32_t s_lines = 0;
+            if (s_lines++ < 12)
+            {
+              std::string t;
+              for (const ShaderVertexInput &in : vs->inputs)
+              {
+                t += fmt::format(" [attr {} stream {} offset {} format {}]", in.attr, in.stream, in.offset, int(in.format));
+              }
+              REXLOG_INFO("pdz_pt_named_parts: piece {:016X} place not read: stride {} size {} offset {} first {} span {} memory {}:{}", pt::GeometryKey(r), stride0, size0,
+                          st0.offset, first0, max_index - min_index + 1u, src0 != nullptr, t);
+            }
+          }
+          fxrt::NoteNamedBox(pt::GeometryKey(r), lo, hi);
+        }
+        if (REXCVAR_GET(pdz_pt_scan_log_Sun13Dec) && (r.reserved & 0x8000u))
+        {
+          // (Sun 13 Dec, testing) the level's room draws by their cull / winding state and the view's z scale
+          static std::map<std::tuple<uint32_t, uint32_t, int>, uint64_t> s_w;
+          static uint64_t s_w_frame = 0;
+          ++s_w[{rs.su_sc_mode_cntl & 0x1FFFu, uint32_t(r.reserved & 0x3000u), int(hv.ndc_scale[2] * 1000.0f)}];
+          if (dev.frame_index() >= s_w_frame + 120)
+          {
+            s_w_frame = dev.frame_index();
+            std::string t;
+            for (const auto &[k, n] : s_w)
+            {
+              t += fmt::format(" | mode {:04X} scan {:X} zs {}: {}", std::get<0>(k), std::get<1>(k), std::get<2>(k), n);
+            }
+            REXLOG_INFO("pdz_pt_wind: room draws by cull state:{}", t);
+            s_w.clear();
+          }
+        }
+        if (pt_on && pt::CharNamesWanted()) // (Tue 8 Dec, TRACK B) the character materials census / table: which object's piece
+        {
+          pt::CharCensusNote(pt::GeometryKey(r), r.pt_info, r.census, vs->hash, ps->hash, vs->skinned, vs->multi_bone, hv.ndc_scale[2] > 0.0f, draw_count / 3);
+        }
+        if (pt_on && (r.reserved & 0xA000u) == 0xA000u && (r.pt_info & 0xFFFu) == 0 && pt::NoRooms())
+        {
+          pt::NoteSheet(pt::GeometryKey(r), rs.su_sc_mode_cntl); // (Fri 18 Dec night, item B)
+        }
+        if (fxrt::CaptureDraw(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index,
+                              draw_count, base_vertex_location, hv.ndc_scale, hv.ndc_offset, pt_on ? pt::GeometryKey(r) : 0,
+                              pt_on ? pt::CaptureUv(ps->hash) : 0, r.reserved, r.pt_info | (cutout ? 0x100000u : 0u)))
+        {
+          g_frame.last_pso = nullptr; // the capture's pipeline is on the list now
+        }
+        // (Sat 5 Dec, evening) did this surface draw give the traced scene a coordinate? Only the scene's own draws count
+        // (one after the scene is built, a forward piece or a second view, is not in it)
+        if (pt_on && !fxrt::SceneBuilt())
+        {
+          pt::NoteSurfaceCoord(pt::GeometryKey(r), ps->hash);
+        }
+      }
+      // (part 2) Rare's water (a program with its planar reflection view, drawn after the light pass without depth
+      // write): a late piece for the traced scene, taken once
+      else if (fx::RtCapture() && ps && !topo.expand && !topo.rects && !topo.points && bound.ds && bound.ds->width == 1280 &&
+               bound.ds->height == 720 && !(rs.depthcontrol & 4u) && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 &&
+               MainViewWidth(vp.Width, bound.rt[0]->host_width) && MainViewHeight(vp.Height, bound.rt[0]->host_height) &&
+               (pt::PlanarSlot(ps->hash) >= 0 || (pt::WaterPaintedSlot(ps->hash) >= 0 && pt::WaterPaintedOn()))) // (Wed 16 Dec, B6)
+      {
+        const uint64_t key = pt::GeometryKey(r) ^ 0x57A7E5ull;
+        if (fxrt::CaptureDraw(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index, draw_count,
+                              base_vertex_location, hv.ndc_scale, hv.ndc_offset, key, uint32_t(pt::WaterUv(ps->hash)), 0,
+                              0x200000u | (pt::FirstPersonOutOn() ? (r.pt_info & 0x800000u) : 0u))) // (Tue 15 Dec, item 5)
+        {
+          pt::NotePlanarSurface(key);
+          const uint8_t *wp = view::Ptr(base, r.device, shadow::dev::kDeviceSize);
+          pt::NoteWater(key, r, ps->hash, wp ? wp + shadow::dev::kPsAluConstants : nullptr);
+          g_frame.last_pso = nullptr; // the capture's pipeline is on the list now
+        }
+        // (Sun 6 Dec) a water program whose see-through amount is also per vertex: that value (z, w of its interpolator) into
+        // the second slot under the same key (pdz_pt_water_vertex_alpha_Sun06Dec). On every such draw, not only when the piece
+        // is taken (a refused take, or the switch turned on in the middle of a level, would leave it without); it holds
+        // itself back to once in ten seconds a piece
+        if (const int va = pt::WaterVertexAlpha(ps->hash); va >= 0 && vs && pt::SecondSlotOn())
+        {
+          if (fxrt::CaptureSecond(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index, draw_count,
+                                  base_vertex_location, key, uint32_t(va) | 0x100u, false))
+          {
+            g_frame.last_pso = nullptr;
+          }
+        }
+      }
+      // (Fri 4 Dec, part 4) a pane of Rare's glass: a piece of the next frame's traced scene (taken every frame: glass breaks)
+      // (Wed 9 Dec, TRACK B: pdz_pt_case_glass_Wed09Dec) Rare draws its see-through layers against the depth it rebuilt (the
+      // colour target's own size, 1216x640 at the Mansion: case5's log, condition 4), not the 1280x720 main depth: with the switch
+      // that depth is the main view's too
+      else if (fx::RtCapture() && ps && !topo.expand && !topo.rects && !topo.points && bound.ds &&
+               ((bound.ds->width == 1280 && bound.ds->height == 720) ||
+                (pt::CaseGlassOn() && tf.rt_count >= 1 && bound.rt[0] && bound.ds->width == bound.rt[0]->width && bound.ds->height == bound.rt[0]->height)) &&
+               (!(rs.depthcontrol & 4u) || glass_dw_pane) && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 &&
+               MainViewWidth(vp.Width, bound.rt[0]->host_width) && MainViewHeight(vp.Height, bound.rt[0]->host_height) &&
+               pt::PaneUv(ps->hash, r.census, rs.blendcontrol[0]) >= 0) // (Wed 16 Dec, B5) or one of Rare's breakable panes
+      {
+        // (Wed 9 Dec, TRACK B: pdz_pt_gun_glass_Wed09Dec) a geometry key names the mesh, not the object: every RCP-90 of the level
+        // shares one, so another RCP-90's glass (an enemy's, one lying on the floor) overwrote the pane note of Jo's hidden gun
+        // with 'not hers' and the glass pass's eye ray met her hidden magazine glass: the float after a level load. Her hidden
+        // body's glass gets a key of its own
+        const bool hers_glass = (r.pt_info & 0x40000u) != 0;
+        const uint64_t key0 = pt::GeometryKey(r) ^ 0x61A55ull;
+        // (Sat 12 Dec, milestone 4: pdz_pt_pane_per_object_Sat12Dec) and each model object's glass a key of its own: the Mansion's display
+        // cases share one mesh, and the late capture takes a key once a frame (only the first case drawn had its pane)
+        const uint32_t pane_slot = r.pt_info & 0xFFFu;
+        // (Tue 15 Dec night, 3.1) the held gun's own glass (Rare's first-person bit): one key for its two draws (Rare draws it in two
+        // passes), taken for the next frame like every pane, but laid in with THAT frame's camera (LatePiece.gun)
+        const bool gun_lock = (r.pt_info & 0x2000u) != 0 && hv.ndc_scale[2] <= 0.0f && pt::FirstPersonLockOn();
+        const uint64_t key = gun_lock ? key0 ^ 0x60D10C4A00000000ull : key0 ^ (hers_glass && pt::GunGlassOn() ? 0x4A0E5A1D00000000ull : 0ull) ^
+                             (pane_slot != 0 && !hers_glass && pt::PanePerObjectOn() ? uint64_t(pane_slot) * 0x9E3779B97F4A7C15ull : 0ull);
+        if (pt::JoLogOn())
+        {
+          // (testing) another object's draw of the same glass piece as Jo's hidden one
+          static std::unordered_map<uint64_t, uint64_t> s_hers;
+          static uint32_t s_shared = 0;
+          if (hers_glass)
+          {
+            s_hers[key0] = dev.frame_index();
+          }
+          else if (auto it = s_hers.find(key0); it != s_hers.end() && dev.frame_index() - it->second < 600 && s_shared < 60)
+          {
+            ++s_shared;
+            REXLOG_INFO("pdz_pt gun glass: frame {}: a pane of Rare's glass of ANOTHER object (object word {:08X}, pool slot {}) is the same piece "
+                        "{:016X} as the glass of Jo's hidden gun ({}; switch {})",
+                        dev.frame_index(), r.pt_info, (r.pt_info & 0xFFFu) - 1u, key0,
+                        pt::GunGlassOn() ? "kept apart" : "ONE pane note for both: hers loses its hidden mark", pt::GunGlassOn() ? 1 : 0);
+          }
+        }
+        // (Wed 9 Dec, TRACK B: pdz_pt_gun_glass_Wed09Dec) the first-person gun's own glass (the RCP-90's see-through magazine): by
+        // the gun's depth range or Rare's first-person drawer. Never a pane of the level: Rare draws it on the gun itself
+        // (Sun 13 Dec overnight, Fix 3: pdz_pt_hidden_items_glass_Sun13Dec) the held item's glass drawn with no object word (Rare's
+        // see-through pass after the object loop): the same piece as the glass of the item in Jo's hidden hands, so it is the
+        // first-person copy's (view 26 showed it as an unmarked pane 2 m off, tilted): never a pane of the level either
+        static std::unordered_map<uint64_t, uint64_t> s_hers_glass;
+        if (hers_glass)
+        {
+          if (s_hers_glass.size() > 256)
+          {
+            s_hers_glass.clear();
+          }
+          s_hers_glass[key0] = dev.frame_index();
+        }
+        bool fp_copy = false;
+        if (!hers_glass && !gun_lock && (r.pt_info & ~0x2000u) == 0 && pt::HiddenItemsGlassOn())
+        {
+          const auto it = s_hers_glass.find(key0);
+          fp_copy = it != s_hers_glass.end() && dev.frame_index() - it->second < 600;
+        }
+        // (Wed 16 Dec, 3.1) of the gun's two draws a frame, the one that is the gun object's own (it has its pool slot): the other,
+        // with no object word, comes first
+        static std::unordered_map<uint64_t, uint64_t> s_gun_own;
+        bool gun_twice = false;
+        if (gun_lock && pane_slot != 0)
+        {
+          if (s_gun_own.size() > 256)
+          {
+            s_gun_own.clear();
+          }
+          s_gun_own[key0] = dev.frame_index();
+        }
+        else if (gun_lock)
+        {
+          const auto it = s_gun_own.find(key0);
+          gun_twice = it != s_gun_own.end() && dev.frame_index() - it->second < 4;
+        }
+        const bool fp_glass = !gun_lock && (hv.ndc_scale[2] > 0.0f || (r.pt_info & 0x800000u) != 0 || fp_copy);
+        // (Tue 15 Dec, item 5: pdz_pt_first_person_out_Tue15Dec) with the switch a first-person draw is never a pane, whatever the
+        // other switches say (the mark now comes from Rare's own first-person bit: pt_objects_Thu03Dec.cpp)
+        // (Tue 15 Dec night, 3.1: pdz_pt_first_person_lock_Tue15Dec) the glass of the gun in Jo's hidden hands leaves the traced
+        // scene: it joined it a frame late, in front of the eye; the visible gun's own glass is there, locked to the camera
+        pt::GlassPieceLog(r, ps->hash, key, draw_count / 3, rare_window_pane);
+        const bool fp_skip = rare_gun_pane || rare_window_pane || (fp_glass && (pt::GunGlassOn() || fp_copy || pt::FirstPersonOutOn())) || (hers_glass && pt::FirstPersonLockOn()) ||
+                             (gun_lock && gun_twice);
+        bool fp_taken = false;
+        if (!fp_skip && fxrt::CaptureDraw(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index, draw_count,
+                                          base_vertex_location, hv.ndc_scale, hv.ndc_offset, key, uint32_t(pt::PaneUv(ps->hash, r.census, rs.blendcontrol[0])), 0,
+                                          0x600000u | (gun_lock ? 0x1000000u : pt::GunGlassOn() ? (r.pt_info & 0x800000u) : 0u)))
+        {
+          fp_taken = true;
+          const uint8_t *gp = view::Ptr(base, r.device, shadow::dev::kDeviceSize);
+          // (Mon 7 Dec, TRACK B) a draw of Jo's hidden third-person body or of the gun in its hands (never drawn to the picture)
+          const bool hidden = (r.pt_info & 0x40000u) != 0;
+          pt::NoteGlass(key, r, ps->hash, gp ? gp + shadow::dev::kPsAluConstants : nullptr, hidden, gun_lock);
+          g_frame.last_pso = nullptr; // the capture's pipeline is on the list now
+          if (pt::JoLogOn() && (hidden || (r.reserved & 0x4000u) != 0))
+          {
+            static uint32_t s_said = 0;
+            if (s_said < 400 && (s_said < 40 || dev.frame_index() % 60 == 0))
+            {
+              ++s_said;
+              REXLOG_INFO("pdz_pt jo: frame {}: a pane of Rare's glass taken from a draw that is NOT drawn to the picture: {} (object word {:08X}, pool slot "
+                          "{}), piece {:016X}, program {:016X}, {} indices, caller {:08X}; marked as her hidden body: {}",
+                          dev.frame_index(), hidden ? "Jo's hidden body or held gun" : "a hidden shadow caster", r.pt_info, (r.pt_info & 0xFFFu) - 1u, key, ps->hash,
+                          draw_count, r.caller, hidden && pt::HiddenGlassOn() ? 1 : 0);
+            }
+          }
+        }
+        // (Mon 14 Dec, Part 1, testing: pdz_test_motion_Mon14Dec) each frame of a motion: every pane of glass from Jo's own draws
+        // (the first-person gun, her hidden body and its gun, the held item's first-person copy), and what became of it. A pane
+        // taken here joins the NEXT frame's traced scene (a late piece), placed with this frame's view
+        if (pdz::motion::Active() && (gun_lock || fp_glass || hers_glass || fp_copy || (r.reserved & 0x4000u) != 0 || (r.pt_info & 0x80000u) != 0 || s_hers_glass.count(key0) != 0))
+        {
+          float oat[3];
+          uint32_t omodel = 0, oforced = 0, ochar = 0;
+          const bool oplace = pane_slot != 0 && pt::ObjectPlaceForLog(pane_slot - 1u, oat, &omodel, &oforced, &ochar);
+          if (oplace)
+          {
+            REXLOG_INFO("pdz_motion_glass: frame {} motion {} {}: pane piece {:016X} drawn for pool slot {} (model {:08X}, forced {}, character {}) "
+                        "standing at ({:.1f} {:.1f} {:.1f})",
+                        dev.frame_index(), pdz::motion::Tag(), pdz::motion::Frame(), key0, pane_slot - 1u, omodel, oforced, ochar, oat[0], oat[1], oat[2]);
+          }
+          REXLOG_INFO("pdz_motion_glass: frame {} motion {} {}: pane piece {:016X} (key {:016X}) from {} (object word {:08X}, ndc z scale {:.3f}, caller {:08X}, "
+                      "program {:016X}, {} indices): {}",
+                      dev.frame_index(), pdz::motion::Tag(), pdz::motion::Frame(), key0, key,
+                      gun_lock ? "the first-person gun, LOCKED to the camera" : fp_copy ? "the held item's first-person copy" : hers_glass ? "Jo's hidden body / its held gun" : fp_glass ? "the first-person gun" : "a hidden shadow caster",
+                      r.pt_info, hv.ndc_scale[2], r.caller, ps->hash, draw_count,
+                      fp_skip ? "LEFT OUT" : fp_taken ? "TAKEN (joins the next frame's traced scene)" : "refused by the capture");
+        }
+        if (fp_glass && pt::JoLogOn())
+        {
+          static uint32_t s_fp = 0;
+          if (s_fp < 300 && (s_fp < 30 || dev.frame_index() % 120 == 0))
+          {
+            ++s_fp;
+            REXLOG_INFO("pdz_pt gun glass: frame {}: a pane of Rare's glass drawn for the first-person gun (ndc z scale {:.3f}, Rare's first-person "
+                        "drawer {}, pt_info {:08X}), piece {:016X}, program {:016X}, {} indices, caller {:08X}: {}",
+                        dev.frame_index(), hv.ndc_scale[2], (r.pt_info & 0x800000u) != 0 ? 1 : 0, r.pt_info, key, ps->hash, draw_count, r.caller,
+                        fp_skip ? "left out (pdz_pt_gun_glass_Wed09Dec)" : fp_taken ? "TAKEN as a pane of the level's glass" : "refused by the capture");
+          }
+        }
+      }
+      // (part 2, milestone C) one of Rare's glow cards: an additive draw (One + One) without depth write in the main
+      // view. A part of the level itself is taken once as a late piece; a moving thing's glow is left out (it would
+      // stay where it was first seen)
+      else if (fx::RtCapture() && pt::GlowCardsOn() && ps && !args.user_data && !topo.expand && !topo.rects && !topo.points && bound.ds &&
+               bound.ds->width == 1280 && bound.ds->height == 720 && !(rs.depthcontrol & 4u) && (rs.depthcontrol & 2u) &&
+               (rs.blendcontrol[0] & 0x1F1Fu) == 0x0101u && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 &&
+               MainViewWidth(vp.Width, bound.rt[0]->host_width) && MainViewHeight(vp.Height, bound.rt[0]->host_height))
+      {
+        const uint64_t key = pt::GeometryKey(r) ^ 0xCA2D5ull;
+        // (Rare draws these from a drawer of their own, 82605450 / 8260607C, without the level-part mark: whatever is
+        // not one of Rare's model objects counts as the level's)
+        const bool level_part = (r.reserved & 0x8000u) != 0 || (r.pt_info & 0xFFFu) == 0;
+        bool taken = false;
+        if (level_part && fxrt::CaptureDraw(dev, list, vs, topo.topology, uint32_t(topo.type), uint32_t(reset.cut), uint32_t(tf.ds), use_index,
+                                            draw_count, base_vertex_location, hv.ndc_scale, hv.ndc_offset, key, 0, 0,
+                                            0x600000u | (pt::FirstPersonOutOn() ? (r.pt_info & 0x800000u) : 0u))) // (Tue 15 Dec, item 5)
+        {
+          taken = true;
+          g_frame.last_pso = nullptr; // the capture's pipeline is on the list now
+        }
+        pt::NoteGlowCard(key, r, ps->hash, rs.blendcontrol[0], draw_count, taken);
+      }
+      // (Fri 4 Dec) Rare's sky layer once more, into the sides of the traced scene's sky cube: Rare's programs, textures,
+      // constants and blending; only where its points land is turned to the cube's side
+      if (sky_layer && !topo.expand && !topo.rects && !topo.points)
+      {
+        float c7[16];
+        for (int i = 0; i < 16; ++i)
+        {
+          uint32_t u;
+          std::memcpy(&u, dev_ptr + shadow::dev::kVsAluConstants + 7 * 16 + 4 * i, 4);
+          u = _byteswap_ulong(u);
+          std::memcpy(&c7[i], &u, 4);
+        }
+        RenderState rs_sky = rs;
+        rs_sky.depthcontrol &= ~7u; // no stencil, no depth
+        TargetFormats tf_sky{};
+        tf_sky.rt_count = 1;
+        tf_sky.rt[0] = pt::sky::Format();
+        const Pipeline *pipe_sky = pipelines.Lookup(vs, ps, args.prim, rs_sky, tf_sky, reset.cut);
+        pt::sky::Face faces[pt::sky::kMaxFaces];
+        const uint32_t face_count = pipe_sky ? pt::sky::Begin(dev, sky_layer, r.sequence, c7, faces) : 0;
+        if (face_count)
+        {
+          for (uint32_t i = 0; i < 3; ++i)
+          {
+            sky_system.ndc_scale[i] = 1.0f;
+            sky_system.ndc_offset[i] = 0.0f;
+          }
+          const UploadSlice ss = dev.Upload(sizeof(sky_system), 256);
+          if (ss.cpu)
+          {
+            std::memcpy(ss.cpu, &sky_system, sizeof(sky_system));
+            list->SetPipelineState(pipe_sky->pso);
+            list->SetGraphicsRootConstantBufferView(kRootCbvSystem, ss.gpu);
+            for (uint32_t i = 0; i < face_count; ++i)
+            {
+              const uint8_t *cpu = nullptr;
+              const D3D12_GPU_VIRTUAL_ADDRESS cb = UploadFloatConstants(dev, dev_ptr, shadow::dev::kVsAluConstants, 256, vs, literals, &cpu);
+              if (!cb || !cpu)
+              {
+                break;
+              }
+              std::memcpy(const_cast<uint8_t *>(cpu) + 7 * 16, faces[i].rows, sizeof(faces[i].rows));
+              const float fs = float(faces[i].size);
+              const D3D12_VIEWPORT fv{0.0f, 0.0f, fs, fs, 0.0f, 1.0f};
+              const D3D12_RECT fr{0, 0, LONG(faces[i].size), LONG(faces[i].size)};
+              list->OMSetRenderTargets(1, &faces[i].rtv, FALSE, nullptr);
+              list->RSSetViewports(1, &fv);
+              list->RSSetScissorRects(1, &fr);
+              list->SetGraphicsRootConstantBufferView(kRootCbvFloatVs, cb);
+              if (use_index)
+              {
+                list->DrawIndexedInstanced(draw_count, 1, 0, base_vertex_location, 0);
+              }
+              else
+              {
+                list->DrawInstanced(draw_count, 1, 0, 0);
+              }
+            }
+          }
+          g_frame.last_pso = nullptr;
+          g_frame.ls = {};
+          Surfaces::Get().ForgetBoundTargets(); // the next draw sets its own again
+        }
+      }
+      // (Fri 4 Dec, testing) the main view's draws that write no depth: which of them is the sky
+      if (pt::SkyProbeOn() && ps && vs && tf.rt_count >= 1 && bound.rt[0] && bound.rt[0]->width >= 1000 && !(rs.depthcontrol & 4u))
+      {
+        static std::vector<uint64_t> s_seen;
+        const FetchDecoded sky_fd = DecodeFetch(r.fetch_be);
+        const uint64_t id = ps->hash ^ (vs->hash * 0x9E3779B97F4A7C15ull) ^ rs.blendcontrol[0] ^ (uint64_t(r.caller) << 20) ^ (uint64_t(sky_fd.base_address) << 8);
+        if (s_seen.size() < 400 && std::find(s_seen.begin(), s_seen.end(), id) == s_seen.end())
+        {
+          s_seen.push_back(id);
+          REXLOG_INFO("pdz_pt_full sky probe: frame {} draw {} tex0 {}x{} rts {} ps {:016x} vs {:016x} blend {:08x} depthcontrol {:08x} prim {} count {} caller {:08x} reserved {:04x} "
+                      "pt_info {:08x} user_data {} rt {}x{} ds {} viewport {:.0f}x{:.0f} z {:.4f}..{:.4f} ndc z scale {:.4f} offset {:.4f}",
+                      r.frame, r.sequence, sky_fd.width, sky_fd.height, tf.rt_count, ps->hash, vs->hash, rs.blendcontrol[0], rs.depthcontrol, uint32_t(args.prim),
+                      draw_count, r.caller, r.reserved, r.pt_info,
+                      args.user_data ? 1 : 0, bound.rt[0]->width, bound.rt[0]->height, bound.ds ? 1 : 0, vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth,
+                      hv.ndc_scale[2], hv.ndc_offset[2]);
+        }
       }
       ++g_ei.draws;
       g_ei.runs_now += ei_break ? 1 : 0;
@@ -4354,6 +6590,20 @@ namespace pdz::native
         di.rt0 = bound.rt[0];
         di.pso = static_cast<const void *>(pipe->pso);
         drawdump::AfterDraw(base, r, di);
+      }
+      if (drawskip::g_listing) // (Mon 7 Dec, part 3, testing: pdz_pt_draw_list_Mon07Dec)
+      {
+        const HostSurface *t0 = bound.rt[0];
+        REXLOG_INFO("pdz_pt_draw_list: f{} #{} caller {:08X} vs {:016X} ps {:016X} count {} | blend0 {:08X} mask {:04X} depth {:08X} | "
+                    "vp {:.0f},{:.0f} {:.0f}x{:.0f} z {:.3f}..{:.3f} | rt0 {} {}x{} fmt {} | ds {} | traced material {} light {} | first-person {} "
+                    "(ndc z scale {:.4f}, Rare's drawer {}) pt_info {:08X} key {:016X}",
+                    r.frame, r.sequence, r.caller, vs->hash, ps->hash, args.indexed ? args.index_count : args.vertex_count,
+                    rs.blendcontrol[0], rs.color_mask, rs.depthcontrol, hv.viewport.TopLeftX, hv.viewport.TopLeftY,
+                    hv.viewport.Width, hv.viewport.Height, hv.viewport.MinDepth, hv.viewport.MaxDepth,
+                    t0 ? fmt::format("{:08X}", t0->guest) : std::string("-"), t0 ? t0->width : 0u, t0 ? t0->height : 0u,
+                    t0 ? uint32_t(t0->color_format) : 0u, bound.ds ? 1 : 0, pt::IsMaterialProgram(ps->hash) ? 1 : 0,
+                    fx::IsLightShader(ps->hash) ? 1 : 0, hv.ndc_scale[2] > 0.0f || (r.pt_info & 0x800000u) != 0 ? 1 : 0, hv.ndc_scale[2],
+                    (r.pt_info & 0x800000u) != 0 ? 1 : 0, r.pt_info, pt::GeometryKey(r));
       }
       // Loop diagnostic (draw-stats line): issued draws whose VS / PS loops over a constant with count 0.
       if ((vs->loop_constants_used | ps->loop_constants_used) != 0)
@@ -4470,6 +6720,7 @@ namespace pdz::native
       {
         manga::AfterSceneCopy(dev, base, r, tf.rt_count != 0 ? bound.rt[0] : nullptr, vp, scissor);
         fx::AfterSceneCopy(dev, tf.rt_count != 0 ? bound.rt[0] : nullptr); // the effects lab: SSR, debug views
+        streamline::NotePicture(dev, tf.rt_count != 0 ? bound.rt[0] : nullptr); // (Sat 5 Dec) the picture without its HUD
       }
       if (manga::LogOn())
       {

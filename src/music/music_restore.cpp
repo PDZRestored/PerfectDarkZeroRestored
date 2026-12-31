@@ -153,6 +153,7 @@ void PdzCounterOpLevelSetup(uint8_t *base); // mod/counter_op.cpp (Sun 22 Nov)
 #endif
 // Sun 22 Nov night (audit): level-start resets of the restored sounds' remembered objects (flags only, any thread).
 namespace pdz::restored_sounds { void LevelReset(); } // mod/restored_sounds_Tue17Nov.cpp
+void PdzPtLevelReset();                               // mod/transparency_water.cpp (full path tracing)
 namespace pdz::hums { void LevelReset(); }            // mod/hums_Fri20Nov.cpp
 namespace pdz::r3 { void LevelReset(); }              // mod/restored_sounds_r3_Wed18Nov.cpp
 void PdzCameraKickResetLevelStart(PPCContext &ctx, uint8_t *base); // camera_roll_Sun29Nov.cpp
@@ -183,6 +184,7 @@ REX_HOOK_RAW(sub_82200738)
   PdzCounterOpLevelSetup(base); // Sun 22 Nov (pdz_counterop_restart_keeps): a Restart mission keeps Counter-Op
 #endif
   pdz::signfix::LevelReset(); // pdz_fix_sign_lights: the level's signs are looked up again
+  PdzPtLevelReset();          // (Thu 3 Dec) full path tracing: the static level scene is gathered again
   // Sun 22 Nov night (audit): the restored sounds forget the objects they remembered from the level / attempt before.
   pdz::restored_sounds::LevelReset(); // the body falls' dead figures, controllers and ragdolls
   pdz::hums::LevelReset();            // the hums' props and lights

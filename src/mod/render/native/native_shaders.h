@@ -20,6 +20,7 @@ REXCVAR_DECLARE(bool, pdz_native_literals);
 
 namespace pdz::native
 {
+  bool ShaderFilesBeingRead(); // (Mon 21 Dec) the start's read of the shader files into Windows' file memory still runs
   enum class TexDim : uint8_t
   {
     k2D = 0,   // t<slot> space0
@@ -89,6 +90,11 @@ namespace pdz::native
     // (Wed 2 Dec) BLENDWEIGHT: a mesh skinned over several bones (a character). A rigid prop on one bone (the docks'
     // crates, lamp flames) has BLENDINDICES alone: it counts as skinned above, not here.
     bool multi_bone = false;
+    // (Tue 15 Dec, item 7: pdz_pt_animated_refit_Tue15Dec) Rare's wind programs: the vertex is moved along one of its axes
+    // by a sum of four sines of the time before the matrix (trees, bamboo, foliage). Known by the constants the program
+    // reads, from its sidecar: c17, c18 and c21 to c25 (the time, the wave's scale and its four waves). Checked offline
+    // against the research cache: 69 of 978 vertex programs read all seven, the very 69 whose HLSL takes a sine.
+    bool wind_sway = false;
 
     // Pixel shaders.
     uint32_t color_outputs = 1;    // bit n = writes SV_Target<n>
@@ -98,6 +104,8 @@ namespace pdz::native
     // is the recompiled shader and `coissue_hlsl` its source (the depth20e4 variants start from it instead of the
     // fork's .hlsl).
     bool coissue_checked = false;
+    bool water_pixel = false; // (Fri 4 Dec) path tracing: the program can read a reflection traced for its own pixel
+    bool water_fresnel = false; // (Fri 11 Dec) ... and can mix it by water's own reflectance (native_hlslfix.h PatchWaterPixel)
     std::string coissue_hlsl;
     // pdz_native_stacked_array (native_hlslfix.h): bit n = the patched shader's tfetch3D of slot n reads the space3
     // Texture2DArray t<n> when it holds a view (BindSrvTable puts the array view of a 2D / stacked / mirror texture
@@ -107,6 +115,7 @@ namespace pdz::native
     // The PSO key takes hash ^ salt, the PSO store never records it, and the 7e3 / 20e4 variant maps key it apart.
     // 0 in every shader of the cache (the normal game's keys are unchanged).
     uint64_t variant_salt = 0;
+    const NativeShader *variant_base = nullptr; // (Fri 18 Dec, item A) the cache's own shader a clone was made from; drawn while the clone's pipeline is being made
     // The manga look round 2 (Tue 1 Dec): what the clone's patch added. 1 = the view model keeps Rare's lighting (the
     // cel sites test the pixel's depth against g_Reserved.z's high half), 2 = it writes the draw's object id
     // (g_Reserved.z's low half) to SV_Target7. 0 in every shader of the cache.

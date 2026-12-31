@@ -7816,6 +7816,11 @@ REX_HOOK_RAW(sub_824573A8)
 // sub_82586238(item, character, 4 out bytes): Rare's "can this character pick this item up?", shared by the weapon
 // pick-up (virtual 82584740, which needs out 2) and the other pick-up checks (825845F8, 82554D90, bots 8253ADA8). Its
 // own "no" path (825862A4..825862B8) stores 0 in all four bytes; for player 2 that answer is given without asking.
+namespace pdz::hifps
+{
+  bool FrameLogOn(); // hifps_movement_Mon14Dec.cpp (Tue 15 Dec, log only)
+  void NotePickup(uint32_t lr, uint32_t item, uint32_t answer);
+} // namespace pdz::hifps
 REX_HOOK_RAW(sub_82586238)
 {
   const uint32_t character = ctx.r4.u32;
@@ -7824,6 +7829,18 @@ REX_HOOK_RAW(sub_82586238)
   if (character != g.p2c || !g.started || g.unsupported || !Ptr(character) || !On() || g_giving ||
       !REXCVAR_GET(pdz_counterop_block_pickups))
   {
+    if (pdz::hifps::FrameLogOn()) // (Tue 15 Dec, log only: pdz_hifps_frame_log_Tue15Dec)
+    {
+      const uint32_t item = ctx.r3.u32, lr = uint32_t(ctx.lr), outs[4] = {ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32};
+      __imp__sub_82586238(ctx, base);
+      uint32_t answer = 0;
+      for (const uint32_t out : outs)
+      {
+        answer = (answer << 8) | (Ptr(out) ? base[out] : 0xEEu);
+      }
+      pdz::hifps::NotePickup(lr, item, answer);
+      return;
+    }
     __imp__sub_82586238(ctx, base);
     return;
   }
