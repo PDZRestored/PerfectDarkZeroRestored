@@ -1,8 +1,12 @@
 # Perfect Dark Zero Restored
 
-Perfect Dark Zero Restored (PDZ Restored) is a native PC version of Rare's Xbox 360 launch game Perfect Dark Zero.
+![The Jungle with path tracing](https://pdzrestored.github.io/path-tracing/img/jungle-2-on.jpg)
+
+Perfect Dark Zero Restored (PDZ Restored) is a native PC version of Rare's Xbox 360 launch game Perfect Dark Zero, **now with optional path tracing**.
 
 As well as bringing the game to PC, it restores a number of features cut by Rare during development.
+
+**[Download the latest version](https://github.com/PDZRestored/PerfectDarkZeroRestored/releases/latest)** | **[See path tracing on and off](https://pdzrestored.github.io/path-tracing/)**
 
 The game's own code, including Title Update 3, has been recompiled into a Windows program, and a native Direct3D 12 renderer draws the graphics. The game runs as native code, not in an emulator.
 
@@ -12,9 +16,31 @@ It is built on [nikolaygorb's PerfectDarkZeroRecomp](https://github.com/nikolayg
 
 AI was used to help with the game's code and settings window.
 
+## Path tracing
+
+With path tracing on, the sun, the sky and Rare's lamps give real light and soft shadows. Colour bounces from one surface to the next, and water, metal, glass and polished floors reflect the room around you.
+
+Rare's levels, materials, colours, fog, HUD and menus are untouched, and it never changes how the game plays.
+
+<img width="1920" height="1080" alt="The Nightclub with path tracing" src="https://github.com/user-attachments/assets/f16fbb5c-86a0-40cb-9c13-95a60ed6cb0d" />
+
+<img width="1920" height="1080" alt="River with path tracing" src="https://github.com/user-attachments/assets/e402bea7-7f6d-464c-8c6f-38f86ad3a57b" />
+
+**[Compare it with Rare's original, level by level](https://pdzrestored.github.io/path-tracing/)**
+
+- **It's off until you turn it on,** on the settings window's Path tracing tab. In the game, the Delete key or a click of the right stick (R3) switches between path tracing and Rare's own picture, so you can compare at any time.
+- **It needs a strong NVIDIA GeForce RTX graphics card.** It has been built and tested on one PC with an RTX 5090, and slower cards have not been measured. If you try one, please tell us how it runs. The release notes have the frame rates.
+- **If it runs slowly,** the same tab has a DLSS row (Quality, Balanced, Performance, Ultra Performance) and a Frame generation row (Off, 2x, 3x, 4x or Auto). It starts at 2x where the card can do it (an RTX 40 series card or newer); the window shows which choices your card has.
+- **The first start takes longer.** It takes under a minute on the PC it was made on, and can take several minutes on a slower one. The bar can stand still for a while. This happens once per graphics driver, and once after an update that changes path tracing.
+- **No RTX card?** The rest of the game runs without it, on AMD and Intel cards too.
+
+It uses NVIDIA DLSS Ray Reconstruction, DLSS Frame Generation and Reflex.
+
 ## What this project is about
 
 PDZ Restored focuses on restoring Rare's original game rather than modernising it: finishing what Rare left unfinished, fixing its bugs and making it run well on PC. Anything added is built from what's already in the code, and most of the additions can be turned off.
+
+Path tracing is the one big exception. It's new, but it works from Rare's own levels, lights and materials, and the original picture is always one button away. After experimenting with the path traced renderer it really reminded me of the SGI renders Rare and other companies used to release in the 90s, the same aesthetic I always felt Perfect Dark Zero was aiming for, and I feel it fits very well.
 
 Other projects take the game in different directions, and they're all well worth a look:
 - [PerfectDarkZeroRecomp](https://github.com/nikolaygorb/PerfectDarkZeroRecomp) by nikolaygorb, the recompilation this project is built on, with its own enhancements such as a third-person camera. Now also including some of the fixes and improvements from this project.
@@ -27,32 +53,36 @@ Get the latest version from the [Releases page](https://github.com/PDZRestored/P
 
 ## New in 2.0
 
-- **Path tracing (optional, off by default).** The whole game can now be lit by path tracing: the sun, the sky and every lamp Rare placed give real, soft shadows, light bounces from one surface to the next, and water, metal, glass and polished floors reflect the real level. Rare's levels, materials, colours, fog, HUD and menus are untouched, and it never changes how the game plays. It uses NVIDIA DLSS Ray Reconstruction, DLSS Frame Generation and Reflex.
-- **Turn it on** on the settings window's new Path tracing tab. In the game, the Delete key or a click of the right stick (R3) switches between path tracing and Rare's own picture, so you can compare at any time.
-- **If it runs slowly**, the same tab has a DLSS row (Quality, Balanced, Performance, Ultra Performance) and a Frame generation row, which is on by default where the card can do it (an RTX 40 series card or newer).
-- **What it needs.** A strong NVIDIA GeForce RTX graphics card. It has been built and tested on one PC only, with an RTX 5090: at 4K with DLSS Quality the game's own frames came at 28 to 63 a second at five fixed views, before frame generation. Slower cards have not been measured: if you try one, please tell us how it runs. AMD and Intel cards can't use path tracing in 2.0; the rest of the game runs on them as before.
-- **The first start with path tracing takes about a minute on the PC it was made on, and can take several minutes on a slower one.** The bar can stand still for a while. Once per graphics driver, and once after this update. Later starts take about 15 to 40 seconds.
+- **Path tracing (optional, off by default).** See above.
+- **2.0.3:** path tracing runs faster, and there are more frame generation choices.
+- **2.0.2:** a much quicker first start with path tracing.
 - **Snap aim** on the left trigger, **rolls into and out of cover** and **quicker cover** in the Restored game, and presses that are no longer lost during a roll. The Original game has none of the three.
 - **Getting stuck above 30 fps.** On the Nightclub, Rooftops and the Laboratory, Joanna gets over low edges at 60 and 120 fps as she does on the Xbox 360.
 - **Rare's own snowfall.** Rare finished a snowfall for the game and never switched it on. In the Restored game it falls on the Mansion, on River and on the multiplayer maps Tower and Gasplant. Found by Perfect Dark Zero: Reinstated.
 - **Two looks instead of presets.** The Quality preset is gone: choose Rare's own picture or path tracing.
 - **One loading box** with one progress bar from the settings window to the game.
 
-## New in 1.0.5
+<details>
+<summary><b>New in 1.0.5 and 1.0</b></summary>
+
+### New in 1.0.5
 
 - **Original or Restored: you choose.** The settings window's Gameplay tab asks how you want to play. Original is Rare's Xbox 360 game as it shipped, with only a higher resolution, a higher frame rate, mouse and keyboard, and fixes for crashes and game-breaking problems. Restored (the default) is the game as PDZ Restored intends it. Custom lets you choose for yourself.
 - **Ultrawide and 16:10 screens**, including the Steam Deck's. The game fills 21:9, 32:9 and 16:10 screens while you play, and the HUD keeps its shape. Menus, videos and cutscenes stay 16:9, as they were made.
 - **Your own music in multiplayer**, made easy: put MP3s in the `music` folder and pick them on the match setup screen.
 - A Language choice with the languages on your own disc (the US disc's Spanish too), vibration on / off, Quit in the main menu, and menus at up to 120 fps.
 
-## New in 1.0
+### New in 1.0
 
 - **Counter-Op.** The fan favourite mode from the N64 game returns! Player 1 plays as Joanna and player 2 plays the enemy guards, including taking on the role of bosses in boss battles.
 - **Stealth (optional).** Guards in PDZ can already search, check out noises, run for alarms and find bodies, but in the original game you hardly ever get to see it, and more often than not, being seen resulted in all enemies suddenly knowing your exact location. PDZ Restored V1.0 restores a stealth layer Rare had planned for the game but never finished. Guards now react to shot out lights and Joanna is harder to see in darkness. Players can now lure guards using broken lights for an unseen kill. If you're detected, you will have a short window in which to contain the alarm if you can eliminate the guard who has spotted you quickly enough. Rare's levels already mark which walls should block sound for the guards, but the game only ever used this for footsteps. Gunfire now uses it too, so walls muffle shots and a single gunshot no longer alerts every guard at once. The restored stealth layer is available in Nightclub, Subway, Mansion and Lab levels.
 - **Sounds Rare recorded but never used.** About forty sound effects have been wired into Rare's code, making the game world feel more alive.
-- **Graphics, Path tracing and Gameplay tabs** in the settings window. The Gameplay tab allows you to play the game in Original mode, close to how Rare made it, or in Restored mode which adds in a number of fixes and features found in Rare's code.
+- **Graphics and Gameplay tabs** in the settings window. The Gameplay tab allows you to play the game in Original mode, close to how Rare made it, or in Restored mode which adds in a number of fixes and features found in Rare's code.
 
-## Full list of changes
+</details>
+
+<details>
+<summary><b>Full list of changes</b></summary>
 
 ### Campaign
 
@@ -145,7 +175,7 @@ Get the latest version from the [Releases page](https://github.com/PDZRestored/P
 
 ### Settings and setup
 
-- Settings window with Display, Graphics, Gameplay, Frame rate, Map packs and Controls tabs.
+- Settings window with Display, Graphics, Path tracing, Gameplay, Frame rate, Map packs and Controls tabs.
 - Gameplay presets: Restored, Original or Custom.
 - Fixed Desktop resolution not actually using your desktop's resolution.
 - Fixed fullscreen starting minimised and the mouse cursor popping up in game.
@@ -156,8 +186,11 @@ Get the latest version from the [Releases page](https://github.com/PDZRestored/P
 - If the game ever does crash, it writes a crash file and says so in the log.
 - Safe mode.
 
+</details>
+
 ## Features
 
+- **Optional path tracing** on NVIDIA RTX cards.
 - **Counter-Op** for two players in split screen.
 - **Optional stealth** on the Laboratory, the Nightclub docks, the Subway and the Mansion grounds.
 - **Restored sounds**, using only Rare's own previously unused recordings.
@@ -168,7 +201,7 @@ Get the latest version from the [Releases page](https://github.com/PDZRestored/P
 - A native Direct3D 12 renderer that matches the Xbox 360 graphics, up to 4K, with higher frame rates and much lower GPU use than emulated rendering.
 - Up to 120 fps in the campaign, if your PC and screen support it. Multiplayer is locked at 60 fps.
 - Built on Title Update 3, with all of Rare's tweaks and bug fixes.
-- Dozens of additional bug fixes (full list above).
+- Dozens of additional bug fixes (open the full list above).
 - A music selector for multiplayer matches, which can also play your own MP3s (put them in the `music` folder).
 - Ultrawide (21:9 and 32:9) and 16:10 screens, the Steam Deck's included.
 - A settings window with display, graphics, gameplay, frame rate, map pack and control options, including a field of view slider.
@@ -179,7 +212,7 @@ Get the latest version from the [Releases page](https://github.com/PDZRestored/P
 
 - Windows 10 or 11, 64-bit.
 - A processor with AVX2: Intel 4th generation ("Haswell", 2013) or newer, or AMD Ryzen or newer.
-- A graphics card that supports DirectX 12.
+- A graphics card that supports DirectX 12. Path tracing needs a strong NVIDIA GeForce RTX card.
 - The [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 - Your own Perfect Dark Zero disc, as a disc image (`.iso`) or its extracted files. Any of the five original retail discs works, and so does the US Platinum Hits disc (see below).
 - Title Update 3 for Perfect Dark Zero, copied from your own Xbox 360. Any disc's Title Update 3 works. The US Platinum Hits disc doesn't need it.
@@ -218,7 +251,7 @@ The US Platinum Hits disc works as it is:
 
 ## Status
 
-Status: 1.0.5 is the current release (December 2026). It's playable from start to finish; see the release notes for what's new. So far it has been tested on one PC with an NVIDIA GPU.
+Status: 2.0.3 is the current release (January 2027). It's playable from start to finish; see the release notes for what's new. So far it has been tested on one PC with an NVIDIA GPU.
 
 Reports from other PCs are very welcome, especially with AMD or Intel graphics cards or older processors. Please [open an issue](https://github.com/PDZRestored/PerfectDarkZeroRestored/issues) and attach the newest log from the `logs` folder next to `PDZRestored.exe`. The settings window's Advanced tab has a button that opens it.
 
@@ -233,9 +266,8 @@ Being explored for future versions:
 - **Artefact**, a carry-the-item mode Rare cut early. Only its announcer lines survive, so it would have to be rebuilt.
 - **Online play** with friends over the internet.
 
-## Building from source
-
-This part is for developers. Players only need the release zip.
+<details>
+<summary><b>Building from source (for developers only: players just need the download)</b></summary>
 
 ### Requirements
 
@@ -312,6 +344,8 @@ out\build\win-amd64-release-v3lto\PDZRestored.exe
   [docs/RELEASE_FIRST_RUN.md](docs/RELEASE_FIRST_RUN.md), [docs/RELEASE_SHADERS.md](docs/RELEASE_SHADERS.md),
   [docs/SETTINGS_WINDOW.md](docs/SETTINGS_WINDOW.md).
 
+</details>
+
 ## Credits
 
 - **Rare**, who made Perfect Dark Zero.
@@ -321,8 +355,11 @@ out\build\win-amd64-release-v3lto\PDZRestored.exe
   [Xenia](https://github.com/xenia-project/xenia).
 - **[XenosRecomp](https://github.com/hedge-dev/XenosRecomp)** by hedge-dev, the shader translator built into
   PDZ Restored.
-- **Perfect Dark Zero: Reinstated** (2023PerfectDark / PerfectDark023), for finding that Rare's physics step is a
-  fixed 1/60 s, and for the approach behind the Laboratory keycard fix.
+- **[Perfect Dark Zero: Reinstated](https://github.com/2023PerfectDark/Perfect-Dark-Zero-Reinstated)** (2023PerfectDark /
+  PerfectDark023), for finding Rare's unused snowfall, for finding that Rare's physics step is a fixed 1/60 s, and for
+  the approach behind the Laboratory keycard fix.
+- Everyone on the **[Perfect Dark Discord](https://discord.gg/2QWuXeKcm)** and **[Graslu00's Server](https://discord.com/servers/graslu00-s-server-284861009447878656)**,
+  for all the helpful information.
 - **[xenia-canary/game-patches](https://github.com/xenia-canary/game-patches)**, where the 60 fps and 16:9 patches
   come from.
 - The authors of the other libraries, listed with their licences in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
