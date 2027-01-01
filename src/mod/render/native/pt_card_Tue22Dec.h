@@ -16,6 +16,9 @@ namespace pdz::native
     // name, Windows' graphics scheduling setting and the files in the game's folder; the game's own start has the last word.
     bool fg_ok = false;
     std::string fg_reason; // when not fg_ok: why, in plain words
+    // (Fri 1 Jan 2027, 2.0.3) the row's 3x, 4x and Auto: an RTX 50 card or newer (by the card's name; the game's start and NVIDIA's
+    // own answer have the last word). An RTX 40 card makes one picture between two: 2x only.
+    bool fg_multi = false;
   };
   const PtCard &PathTracingCard(); // asked once (a few tenths of a second on an NVIDIA card: it asks Direct3D for ray tracing)
   void PathTracingStartGuard();    // at the start, after the settings window: pdz_pt_full_Thu03Dec off for a PC that cannot run it

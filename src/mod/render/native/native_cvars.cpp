@@ -663,6 +663,7 @@ namespace pdz::native
         else
         {
           r.fg_ok = true;
+          r.fg_multi = !quadro && number >= 5000 && name.find(" Ada") == std::string::npos; // (Fri 1 Jan 2027) RTX 50 and newer
         }
       }
       const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -670,8 +671,9 @@ namespace pdz::native
                                      r.ok ? "CAN run" : "can NOT run", r.card, (nvidia_name.empty() ? best_mem : nvidia_mem) / (1024 * 1024), tier,
                                      files ? "there" : "missing", r.ok ? "" : ": ", r.reason, ms,
                                      test.empty() ? "" : " | TEST ANSWER (pdz_test_pt_card_Tue22Dec = " + test + ")");
-      g_pt_card_lines += fmt::format("pdz_pt_card: frame generation {} on this PC{}{}\n", r.fg_ok ? "CAN be used" : "can NOT be used",
-                                     r.fg_ok ? "" : ": ", r.fg_reason);
+      g_pt_card_lines += fmt::format("pdz_pt_card: frame generation {} on this PC{}{}{}\n", r.fg_ok ? "CAN be used" : "can NOT be used",
+                                     r.fg_ok ? "" : ": ", r.fg_reason,
+                                     !r.fg_ok ? "" : r.fg_multi ? " (2x, 3x, 4x and auto, by the card's name)" : " (2x only, by the card's name)");
       return r;
     }
   } // namespace

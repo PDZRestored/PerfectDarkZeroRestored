@@ -434,6 +434,11 @@ namespace pdz::native::pt
 {
   bool Recommended(const char *name);
 }
+#include "render/native/native_pt_fixed_switches_Fri01Jan.h" // (Fri 1 Jan 2027) the switches a fixed start has built in
+namespace pdz::native::fxrt
+{
+  bool FixedSetInUse();
+}
 namespace
 {
   int SwitchPanelState(const char *name, bool value)
@@ -448,6 +453,13 @@ namespace
     if (n == "pdz_pt_gilded_both_Tue15Dec" && pdz::native::pt::Recommended("pdz_pt_gilded_material_Tue15Dec"))
     {
       s |= rex::ui::kSwitchOn | rex::ui::kSwitchPreset; // (goes with the preset's gilded_material)
+    }
+    // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) a start that draws the fixed set: its built-in switches do nothing, so they are
+    // listed only under "show old", never among the live ones (nobody judges a switch that does nothing)
+    static const std::unordered_set<std::string_view> built_in(std::begin(pdz::native::fixedsw::kBuiltIn), std::end(pdz::native::fixedsw::kBuiltIn));
+    if (built_in.count(n) != 0 && pdz::native::fxrt::FixedSetInUse())
+    {
+      s |= rex::ui::kSwitchOld;
     }
     return s | (dead.count(n) != 0 ? rex::ui::kSwitchOld : 0);
   }

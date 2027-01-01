@@ -53,7 +53,7 @@ REXCVAR_DEFINE_STRING(pdz_pt_frame_gen_Sat05Dec, "default", "Graphics",
                       "Path tracing: NVIDIA DLSS Frame Generation: 0 = off, 1 to 3 = that many pictures made between two of the "
                       "game's own (an RTX 40 card or newer; 2 and 3 an RTX 50 card), auto = NVIDIA's Dynamic Multi Frame Generation: "
                       "as many as hold the game's own frame rate target (never above the display's refresh; an RTX 50 card and "
-                      "driver 595.41 or newer). On needs a restart; off works at once. default (Wed 30 Dec, while the player never chose) = 1 "
+                      "driver 595.41 or newer). A choice the card or driver does not offer runs as 1. On needs a restart; off works at once. default (Wed 30 Dec, while the player never chose) = 1 "
                       "where the card can make the pictures (the settings window's own check), else 0")
     .allowed({"default", "0", "1", "2", "3", "auto"})
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -150,6 +150,7 @@ namespace pdz::native::streamline
       std::atomic<bool> fg_on{false};
       int fg_count = -99, clean = 0, most = 1, bad = 0; // fg_count: -1 = Dynamic Multi Frame Generation, -99 = not set yet
       int dyn = -1;           // (auto) Dynamic Multi Frame Generation: -1 not asked yet, 0 not here, 1 here
+      bool most_read = false, told_less = false; // (Fri 1 Jan 2027) NVIDIA has said how many it can make; the one log line was written
       float fg_target = 0.0f; // (auto) the frame rate it holds
       int64_t shown_clock = 0;
       std::chrono::steady_clock::time_point shown_at{};
@@ -520,9 +521,18 @@ namespace pdz::native::streamline
               sl::DLSSGState st{};
               g.dyn = c.fg_state(kView, st, nullptr) == sl::Result::eOk && st.bIsDynamicMFGSupported == sl::Boolean::eTrue ? 1 : 0;
               REXLOG_INFO("pdz_streamline: frame generation auto: NVIDIA's Dynamic Multi Frame Generation {} (up to {} made up a picture)",
-                          g.dyn ? "is here" : "is NOT available on this card or driver: frame generation stays off", st.numFramesToGenerateMax);
+                          g.dyn ? "is here" : "is NOT available on this card or driver: 2x is used instead (one picture made up between two)",
+                          st.numFramesToGenerateMax);
             }
-            count = want < 0 ? (g.dyn > 0 ? -1 : 0) : std::min<int>(want, g.most);
+            // (Fri 1 Jan 2027, 2.0.3) a choice this card or driver does not offer becomes 2x, never off: auto without Dynamic Multi
+            // Frame Generation, 3x or 4x where NVIDIA makes fewer (g.most is 1 until NVIDIA has answered, so the first pictures run 2x).
+            count = want < 0 ? (g.dyn > 0 ? -1 : 1) : want <= g.most ? want : 1;
+            if (want > g.most && g.most_read && !g.told_less)
+            {
+              g.told_less = true;
+              REXLOG_INFO("pdz_streamline: frame generation {}x was chosen, this card and driver make up to {} between two pictures: 2x is used instead",
+                          want + 1, g.most);
+            }
           }
           g.n_handed.fetch_add(count != 0 ? 1u : 0u, std::memory_order_relaxed);
         }
@@ -602,6 +612,7 @@ namespace pdz::native::streamline
           g.pictures += s.numFramesActuallyPresented;
           g.vsync_ok = s.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
           g.most = std::max<int>(int(s.numFramesToGenerateMax), 1);
+          g.most_read = true;
           g.bad = s.status != sl::DLSSGStatus::eOk ? g.bad + 1 : 0; // (one bad frame can be a window being moved)
           if (g.bad >= 120 && !g.fg_failed.exchange(true))
           {

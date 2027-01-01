@@ -1768,10 +1768,24 @@ float3 PfEffects(float3 L, float3 O, float3 D, float far)
     float3 o = float3(dot(m0, float4(O, 1.0)), dot(m1, float4(O, 1.0)), dot(m2, float4(O, 1.0)));
     float3 d = float3(dot(m0.xyz, D), dot(m1.xyz, D), dot(m2.xyz, D));
     bool fx_boxes = (uint(rf2.x + 0.5) & 16u) != 0u;
+    // (Fri 1 Jan, the speed job: pdz_pt_fx_place_late_Fri01Jan, wed.x bit 16) A QUAD'S TEXTURE PLACE IS ASKED ONCE THE RAY HAS MET THE QUAD.
+    // The place stands in the second half of the quad's row and the corners in the first; asked first, every quad of every group the
+    // ray passed cost both halves, and nearly all of them are then not met (measured at Trinity Escape, mark 329: the quads' tests
+    // 1.95 ms of the reflection pass, 0.78 ms less this way). The same quads are met and the same ones are left out: a quad without
+    // a place was skipped before its test and is skipped after it now, and nothing is done in between. Off = asked first, as before
+    bool ck_late = (wed.x & 16u) != 0u;
+    // (Fri 1 Jan, the speed job: pdz_pt_fx_balls_together_Fri01Jan) THE GROUPS' BALLS STAND ONCE MORE, SEVEN TO A ROW, after the last
+    // of the effects' rows (this header's col.z: the first such row, 0 = there are none; col.w: the row of the first group of both
+    // spaces). A ray passes most groups by on their ball alone, and read a row of its own for each ball. The same balls, the same
+    // test in the same order; a group the ray does not pass by is read from its own row as before
+    float2 hb = asfloat(lts.Load2((at + s) * 128 + 24));
+    bool together = hb.x > 0.5;
+    uint ball0 = uint(hb.x + 0.5) * 128u, gn0 = first - uint(hb.y + 0.5);
     float3 inv = 1.0 / float3(abs(d.x) > 1e-7 ? d.x : 1e-7, abs(d.y) > 1e-7 ? d.y : 1e-7, abs(d.z) > 1e-7 ? d.z : 1e-7);
     [loop] for (uint g = 0; g < groups; ++g)
     {
-      float4 ball = asfloat(lts.Load4((first + g) * 128));
+      uint gn = gn0 + g;
+      float4 ball = asfloat(lts.Load4(together ? ball0 + (gn / 7u) * 128u + (gn % 7u) * 16u : (first + g) * 128u));
       float3 oc = ball.xyz - o;
       float tc = clamp(dot(oc, d), 0.0, far);
       float3 nc = oc - d * tc;
@@ -1794,10 +1808,14 @@ float3 PfEffects(float3 L, float3 O, float3 D, float far)
       [loop] for (uint k = 0; k < n; ++k)
       {
         uint a = (q0 + 2u * k) * 128u, b = a + 128u;
-        float ck = asfloat(lts.Load(a + 112));
-        if (ck < 0.5)
+        float ck = 1.0;
+        if (!ck_late)
         {
-          continue; // (its texture has no place this frame)
+          ck = asfloat(lts.Load(a + 112));
+          if (ck < 0.5)
+          {
+            continue; // (its texture has no place this frame)
+          }
         }
         float4 v0 = asfloat(lts.Load4(a));
         float3 v1 = asfloat(lts.Load3(a + 16)), v2 = asfloat(lts.Load3(a + 32)), v3 = asfloat(lts.Load3(a + 48));
@@ -1821,6 +1839,14 @@ float3 PfEffects(float3 L, float3 O, float3 D, float far)
         if (!((e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 && e3 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0 && e3 <= 0.0)))
         {
           continue;
+        }
+        if (ck_late)
+        {
+          ck = asfloat(lts.Load(a + 112));
+          if (ck < 0.5)
+          {
+            continue; // (its texture has no place this frame)
+          }
         }
         Texture3D<float4> tx = cookie_tex[NonUniformResourceIndex(PfCkIndex(ck))];
         float4 col = asfloat(lts.Load4(a + 64)), r0 = asfloat(lts.Load4(b)), r1 = asfloat(lts.Load4(b + 16)), r2 = asfloat(lts.Load4(b + 32)),

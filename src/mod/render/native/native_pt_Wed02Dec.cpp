@@ -2844,6 +2844,19 @@ REXCVAR_DEFINE_BOOL(pdz_pt_cones_in_reflections_Wed30Dec, true, "Render",
                     "own slices, texture, colour and fade; a cone is only seen, it gives no light. Sprites, smoke and the cones on the picture "
                     "itself are untouched. Every level with such lamps. Off = as before (no cones in reflections)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_pt_fx_place_late_Fri01Jan, true, "Render",
+                    "Full path tracing, speed (Fri 1 Jan): a ray that looks for Rare's beams, sparks and smoke on its way (reflections, "
+                    "glass, water, the mirror view) asks a quad's texture place once it has met the quad, not before its test. The place "
+                    "stands in the second half of the quad's row, the corners in the first: nearly every quad tested is not met, and cost "
+                    "both halves. Less work, the same quads met, the same picture; on every card and driver. Off = asked first, as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_pt_fx_balls_together_Fri01Jan, true, "Render",
+                    "Full path tracing, speed (Fri 1 Jan): a ray that looks for Rare's beams, sparks and smoke on its way passes most "
+                    "groups of quads by on the group's ball alone, and read a table row of its own for each ball (up to 128 a ray). "
+                    "The balls stand once more seven to a row after the effects' other rows, and the walk reads them there. The same "
+                    "balls, the same test, the same order, the same picture; less work on every card and driver. Off = no such rows, "
+                    "each ball from its group's own row, as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_pt_all_cones_Wed30Dec, true, "Render",
                     "Full path tracing (Wed 30 Dec, the owner: the light beams vanish from reflections at certain angles, and are still culled or "
                     "fade into the distance: turn them all on with path tracing). 1: while the main picture is path traced, Rare's light cones "
@@ -2903,8 +2916,17 @@ REXCVAR_DEFINE_INT32(pdz_pt_full_static_rooms_per_frame_Thu03Dec, 24, "Render",
   std::atomic<int> g_full_frame{-1};
   bool FullNow() { return REXCVAR_GET(pdz_pt_full_Thu03Dec) && !g_full_hold.load(std::memory_order_acquire); }
   void LatchFrame() { g_full_frame.store(REXCVAR_GET(pdz_pt_switch_at_frame_Fri18Dec) ? (FullNow() ? 1 : 0) : -1, std::memory_order_release); }
+  // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) the start's check of the switch words runs behind the loading bar, while path
+  // tracing is still held off until its pipelines are made (g_full_hold): every switch would answer "off". On the checking thread
+  // alone, and only while it makes the words for its check, FullOn() answers what the switch itself says
+  thread_local bool t_full_as_switch = false;
+  void FullAsSwitch(bool on) { t_full_as_switch = on; }
   bool FullOn()
   {
+    if (t_full_as_switch)
+    {
+      return REXCVAR_GET(pdz_pt_full_Thu03Dec);
+    }
     const int v = g_full_frame.load(std::memory_order_acquire);
     return v < 0 ? FullNow() : v == 1;
   }
@@ -4261,10 +4283,11 @@ REXCVAR_DEFINE_INT32(pdz_pt_full_static_rooms_per_frame_Thu03Dec, 24, "Render",
     return on && NormalTrueZStored();
   }
   // (Wed 30 Dec) 8: pdz_pt_cones_in_reflections_Wed30Dec (live)
+  // (Fri 1 Jan) 16: pdz_pt_fx_place_late_Fri01Jan (live)
   uint32_t WedX()
   {
     return (NormalTrueZStored() ? 1u | (REXCVAR_GET(pdz_pt_normal_true_z_Wed16Dec) ? 2u : 0u) | (NormalFineZStored() ? 4u : 0u) : 0u) |
-           (REXCVAR_GET(pdz_pt_cones_in_reflections_Wed30Dec) ? 8u : 0u);
+           (REXCVAR_GET(pdz_pt_cones_in_reflections_Wed30Dec) ? 8u : 0u) | (REXCVAR_GET(pdz_pt_fx_place_late_Fri01Jan) ? 16u : 0u);
   }
   // wed.y: 1 pdz_pt_lantern_flame_size_Wed16Dec (bits 8-15: the flame's height over its width x 16), 2 pdz_pt_flicker_shadowed_Wed16Dec,
   // 4 pdz_pt_flicker_every_lamp_Wed16Dec
@@ -5901,6 +5924,27 @@ REXCVAR_DEFINE_INT32(pdz_pt_full_static_rooms_per_frame_Thu03Dec, 24, "Render",
         }
         std::memcpy(l.fall, q.col, 12);
         push(l, nullptr);
+      }
+      // (Fri 1 Jan, the speed job: pdz_pt_fx_balls_together_Fri01Jan) the groups' balls once more, seven to a row, after every other
+      // row of the effects (nothing before them moves). The row's last 16 bytes (ck) stay zero: no texture is asked for such a row.
+      // The two headers name the first such row (col.z; 0 = none) and the row of the first group (col.w)
+      if (REXCVAR_GET(pdz_pt_fx_balls_together_Fri01Jan) && !groups.empty())
+      {
+        const uint32_t first_ball = uint32_t(lights.size());
+        for (size_t i = 0; i < groups.size(); i += 7)
+        {
+          LightGpu l{};
+          for (size_t k = 0; k < 7 && i + k < groups.size(); ++k)
+          {
+            std::memcpy(reinterpret_cast<uint8_t *>(&l) + 16 * k, groups[i + k].ball, 16);
+          }
+          push(l, nullptr);
+        }
+        for (uint32_t s = 0; s < 2; ++s)
+        {
+          lights[at + s].col[2] = float(first_ball);
+          lights[at + s].col[3] = float(first_group);
+        }
       }
       static uint32_t s_said = 0;
       if (LogOn() && !quads.empty() && s_said % 600 == 0)
@@ -10209,6 +10253,46 @@ REXCVAR_DEFINE_INT32(pdz_pt_full_static_rooms_per_frame_Thu03Dec, 24, "Render",
   bool RestirDiOn() { return RtxdiOn() && REXCVAR_GET(pdz_pt_restir_di_Mon07Dec); } // (Mon 7 Dec, part 2)
   // (Mon 7 Dec, part 6) ReSTIR DI done properly: its switch, its numbers, its parts (testing)
   bool RestirDi2On() { return RtxdiOn() && REXCVAR_GET(pdz_pt_restir_di2_Mon07Dec); }
+  // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) THE GATES. Some bits of the switch words are a development switch AND a
+  // level, scene or pass condition (frosted panes on the Mansion, ReSTIR in the main view's trace...). With the switch off, as
+  // it is in a released game, such a bit is 0 everywhere, and the fixed set has it at 0. The words at the start cannot show
+  // such a switch (its level or scene is not there yet), so each is asked here by name. The table's comments name them
+  const char *FixedGateOpen()
+  {
+    if (!REXCVAR_GET(pdz_pt_full_Thu03Dec))
+    {
+      return "pdz_pt_full_Thu03Dec (path tracing is not on at the start)";
+    }
+    if (REXCVAR_GET(pdz_pt_frosted_panes_Thu10Dec))
+    {
+      return "pdz_pt_frosted_panes_Thu10Dec";
+    }
+    if (REXCVAR_GET(pdz_pt_restir_Sun06Dec))
+    {
+      return "pdz_pt_restir_Sun06Dec";
+    }
+    if (REXCVAR_GET(pdz_pt_rtxdi_Sun06Dec) || REXCVAR_GET(pdz_pt_restir_di_Mon07Dec) || REXCVAR_GET(pdz_pt_restir_di2_Mon07Dec))
+    {
+      return "pdz_pt_rtxdi_Sun06Dec / pdz_pt_restir_di_Mon07Dec / pdz_pt_restir_di2_Mon07Dec";
+    }
+    if (REXCVAR_GET(pdz_pt_glow_lights_Sun06Dec))
+    {
+      return "pdz_pt_glow_lights_Sun06Dec";
+    }
+    if (REXCVAR_GET(pdz_pt_glow_objects_Mon07Dec))
+    {
+      return "pdz_pt_glow_objects_Mon07Dec";
+    }
+    if (REXCVAR_GET(pdz_pt_noise_measure_Mon07Dec) != 0)
+    {
+      return "pdz_pt_noise_measure_Mon07Dec";
+    }
+    if (REXCVAR_GET(pdz_pt_bounce_dark_extra_Thu10Dec) > 0)
+    {
+      return "pdz_pt_bounce_dark_extra_Thu10Dec";
+    }
+    return nullptr;
+  }
   uint32_t RestirDi2Candidates() { return uint32_t(std::clamp(REXCVAR_GET(pdz_pt_restir_di2_candidates_Mon07Dec), 1, 64)); }
   uint32_t RestirDi2History() { return uint32_t(std::clamp(REXCVAR_GET(pdz_pt_restir_di2_history_Mon07Dec), 1, 64)); }
   float RestirDi2CellCm() { return float(std::clamp(REXCVAR_GET(pdz_pt_restir_di2_cell_cm_Mon07Dec), 10, 1000)); }

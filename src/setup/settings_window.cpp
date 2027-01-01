@@ -552,7 +552,7 @@ namespace pdz::settings_ui
       kGfxPathTracingNote = 694, // (no control since Tue 29 Dec: the reason shows in the help strip; the id stays reserved)
       // (Tue 29 Dec) two more path tracing rows, for slower cards
       kGfxDlss = 695,     // Quality / Balanced / Performance / Ultra Performance (pdz_pt_dlss_quality_Fri04Dec)
-      kGfxFrameGen = 696, // switch (pdz_pt_frame_gen_Sat05Dec: "0" / "1"), on the Path tracing row
+      kGfxFrameGen = 696, // Off / 2x / 3x / 4x / Auto (pdz_pt_frame_gen_Sat05Dec: "0", "1", "2", "3", "auto"; a row of choices since 2.0.3)
       // Music (Fri 4 Dec).
       kMusicFolder = 700, kMusicBrowse, kMusicOpen, kMusicDefault, kMusicCount, kMusicVol, kMusicVolValue, kMusicVolDefault, kMusicNote,
     };
@@ -598,6 +598,7 @@ namespace pdz::settings_ui
       // (it then stays whatever the rows say), the hidden-room beams' value (no row), and "a row was touched".
       std::vector<HWND> gfx_custom;
       bool pt_can = false, fg_can = false; // (Tue 29 Dec) this PC can run path tracing / frame generation (pt_card_Tue22Dec.h)
+      bool fg_multi = false;               // (Fri 1 Jan 2027) the card can make more than one picture between two (3x, 4x, Auto)
       bool gfx_custom_pick = false, gfx_far_beams = true, gfx_touched = false;
       bool gfx_earlier_quality = false; // the saved values are the earlier Quality preset (Auto): opened as Quality (60)
       // Gameplay (Thu 19 Nov): the rows shown for Custom only, and Custom picked by hand (kept while it is open).
@@ -662,7 +663,7 @@ namespace pdz::settings_ui
         bool rolls = false, hud_icon = true; // (Sun 20 Dec) Cover rolls; the flashing briefing icon
         bool pt = false;                     // (Tue 22 Dec) Path tracing
         int dlss = 0;                        // (Tue 29 Dec) DLSS: 0 Quality .. 3 Ultra Performance, -1 another value set by hand (kept)
-        bool frame_gen = false;              // (Tue 29 Dec) Frame generation (any number of added pictures set by hand reads On, and is kept)
+        int frame_gen = 1;                   // (Fri 1 Jan 2027) Frame generation: 0 Off, 1 2x, 2 3x, 3 4x, 4 Auto
         int long_shadows = 0; // 0 off, 1 / 2 / 3 = 40 / 60 / 80 m
         int ultrawide = 0;    // Aspect ratio: 0 Auto, 1 16:9, 2 16:10, 3 21:9, 4 32:9, -1 another value set by hand (kept)
         int music_db = 0;     // (Fri 4 Dec) the Music volume as loaded
@@ -1217,10 +1218,14 @@ namespace pdz::settings_ui
           InvalidateRect(b, nullptr, FALSE);
         }
       }
-      if (HWND b = GetDlgItem(ui.window, kGfxFrameGen))
+      // (Fri 1 Jan 2027) a row of choices: 3x, 4x and Auto only on a card that makes more than one picture between two
+      if (auto g = ui.segs.find(kGfxFrameGen); g != ui.segs.end())
       {
-        EnableWindow(b, on && ui.fg_can);
-        InvalidateRect(b, nullptr, FALSE);
+        for (size_t i = 0; i < g->second.parts.size(); ++i)
+        {
+          EnableWindow(g->second.parts[i], on && ui.fg_can && (i < 2 || ui.fg_multi));
+          InvalidateRect(g->second.parts[i], nullptr, FALSE);
+        }
       }
     }
 
@@ -2124,9 +2129,9 @@ namespace pdz::settings_ui
         {
           set("pdz_pt_dlss_quality_Fri04Dec", sel == 0 ? "\"quality\"" : sel == 1 ? "\"balanced\"" : sel == 2 ? "\"performance\"" : "\"ultra\"");
         }
-        if (Checked(ui, kGfxFrameGen) != ui.loaded.frame_gen)
+        if (const int sel = Sel(ui, kGfxFrameGen); sel >= 0 && sel != ui.loaded.frame_gen)
         {
-          set("pdz_pt_frame_gen_Sat05Dec", Checked(ui, kGfxFrameGen) ? "\"1\"" : "\"0\"");
+          set("pdz_pt_frame_gen_Sat05Dec", sel == 0 ? "\"0\"" : sel == 1 ? "\"1\"" : sel == 2 ? "\"2\"" : sel == 3 ? "\"3\"" : "\"auto\"");
         }
         // The Game row (gameplay_preset_Wed02Dec.cpp, applied when the game starts): written only when it was clicked
         // (Fri 4 Dec: it was written at every start and overrode a line set by hand).
@@ -2158,7 +2163,7 @@ namespace pdz::settings_ui
         ui.loaded.hud_icon = Checked(ui, kHudIcon);
         ui.loaded.pt = Checked(ui, kGfxPathTracing);
         ui.loaded.dlss = Sel(ui, kGfxDlss) >= 0 ? Sel(ui, kGfxDlss) : ui.loaded.dlss;
-        ui.loaded.frame_gen = Checked(ui, kGfxFrameGen);
+        ui.loaded.frame_gen = Sel(ui, kGfxFrameGen) >= 0 ? Sel(ui, kGfxFrameGen) : ui.loaded.frame_gen;
       }
       WriteKeys(ui.ctx.settings_file, keys);
       wchar_t sens[32] = {};
@@ -2315,7 +2320,7 @@ namespace pdz::settings_ui
       SetSwitch(ui, kHudIcon, true);    // (Sun 20 Dec) as Rare's
       SetSwitch(ui, kGfxPathTracing, false); // (Tue 22 Dec) its default: off
       SetSel(ui, kGfxDlss, 0);               // (Tue 29 Dec) Quality
-      SetSwitch(ui, kGfxFrameGen, ui.fg_can); // (Wed 30 Dec) its default: on where the card can make the pictures
+      SetSel(ui, kGfxFrameGen, ui.fg_can ? 1 : 0); // (Wed 30 Dec) its default: 2x where the card can make the pictures
       RefreshPathTracingRows(ui);
       ui.play_picked = ui.play_reset = true; // Restored, and the Custom switches on
       ApplyVisualPreset(ui, 0, false); // Performance: far lighting, Rare's shadows and beams (Campaign is 120 fps above)
@@ -3122,7 +3127,7 @@ namespace pdz::settings_ui
         const int group = seg->second;
         Ui::Segmented &g = ui.segs[group];
         const int pick = int(std::find(g.parts.begin(), g.parts.end(), GetDlgItem(ui.window, id)) - g.parts.begin());
-        if (pick != g.sel)
+        if (pick != g.sel && IsWindowEnabled(GetDlgItem(ui.window, id))) // (a greyed-out choice is never picked, also not by the keys)
         {
           SetSel(ui, group, pick);
           OnCommand(ui, group, CBN_SELCHANGE); // as the drop-down list it replaces
@@ -4671,15 +4676,19 @@ namespace pdz::settings_ui
           ui.pt_can = card.ok;
           ui.fg_can = card.fg_ok;
           const std::string fg = rex::cvar::GetFlagByName("pdz_pt_frame_gen_Sat05Dec");
-          ui.loaded.frame_gen = card.fg_ok && !fg.empty() && fg != "0"; // ("default", Wed 30 Dec: never chosen = on where the card can)
+          // (Fri 1 Jan 2027, 2.0.3) a row of choices; what the settings file says is shown as its own choice ("default", never
+          // chosen = 2x where the card can). A PC that cannot make the pictures shows Off, greyed out, and the line is kept.
+          ui.fg_multi = card.fg_multi;
+          ui.loaded.frame_gen = !card.fg_ok || fg == "0" ? 0 : fg == "2" ? 2 : fg == "3" ? 3 : fg == "auto" ? 4 : 1;
           const std::wstring fg_help =
               std::wstring(card.fg_ok ? L"" : L"Frame generation can't be used on this PC: " + W(card.fg_reason) + L". ") +
-              L"With path tracing: the graphics card adds one picture between every two of the game's own, so motion looks "
-              L"smoother. The game does not respond any faster, and fast movement can show small errors. Best when the game "
-              L"already runs at 40 to 60 frames a second without it. Needs an RTX 40 card or newer. Applies the next time you "
-              L"start the game.";
-          Switch(ui, kTabPathTracing, L"Frame generation", x, RowY(2), lw, cx, kGfxFrameGen, ui.loaded.frame_gen,
-                 fg_help);
+              L"With path tracing: the graphics card adds pictures between the game's own, so motion looks smoother. 2x adds "
+              L"one, 3x two, 4x three; Auto lets NVIDIA choose. Higher looks smoother, but on a 120 Hz screen the controls "
+              L"respond a little slower. 2x needs an RTX 40 card or newer; 3x, 4x and Auto an RTX 50 card. Applies the next "
+              L"time you start the game.";
+          Label(ui, kTabPathTracing, L"Frame generation", x, RowY(2) + 4, lw, true);
+          Segments(ui, kTabPathTracing, cx, RowY(2), kGfxFrameGen, {L"Off", L"2x", L"3x", L"4x", L"Auto"}, ui.loaded.frame_gen,
+                   fg_help);
           const std::string dlss = rex::cvar::GetFlagByName("pdz_pt_dlss_quality_Fri04Dec");
           ui.loaded.dlss = dlss == "quality" ? 0 : dlss == "balanced" ? 1 : dlss == "performance" ? 2 : dlss == "ultra" ? 3 : -1;
           Label(ui, kTabPathTracing, L"DLSS", x, RowY(3) + 4, lw, true);
@@ -4702,7 +4711,10 @@ namespace pdz::settings_ui
                            card.ok ? std::string() : ", greyed out: " + card.reason,
                            ui.loaded.dlss < 0 ? "no choice shown" : ui.loaded.dlss == 0 ? "Quality" : ui.loaded.dlss == 1 ? "Balanced"
                                                                     : ui.loaded.dlss == 2 ? "Performance" : "Ultra Performance",
-                           dlss, ui.loaded.frame_gen ? "On" : "Off", fg, card.fg_ok ? std::string() : ", greyed out: " + card.fg_reason));
+                           dlss, ui.loaded.frame_gen == 0 ? "Off" : ui.loaded.frame_gen == 1 ? "2x" : ui.loaded.frame_gen == 2 ? "3x"
+                                 : ui.loaded.frame_gen == 3 ? "4x" : "Auto",
+                           fg, card.fg_ok ? (card.fg_multi ? std::string() : std::string(", 3x / 4x / Auto greyed out: the card makes one picture between two"))
+                                          : ", greyed out: " + card.fg_reason));
         }
         // (Wed 30 Dec) the Visual preset row and the rows Custom showed are not shown any more: two looks, the normal picture
         // (Performance's values) and path tracing. The controls are still made, hidden, so saved Custom and hand-set

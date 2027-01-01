@@ -195,9 +195,11 @@ changes how the game plays: enemies, hits, timing and the controls are the same 
 - **If it runs slowly: two more rows** on the same tab. Both apply the next time you start the game.
   - **DLSS**: Quality (the default), Balanced, Performance or Ultra Performance. The game traces a smaller picture
     and DLSS scales it up to your screen. Each step down is faster and softer. Try this first.
-  - **Frame generation**: On or Off. It is on by default when path tracing is on and your card can do it (an RTX 40
-    series card or newer); on other cards the row is greyed out and says why. The graphics card adds one picture
-    between every two of the game's own, so motion looks smoother. The game does not respond any faster.
+  - **Frame generation**: Off, 2x, 3x, 4x or Auto. 2x is the default when path tracing is on and your card can do it
+    (an RTX 40 series card or newer); on other cards the row is greyed out and says why. 3x, 4x and Auto need an RTX 50
+    series card and are greyed out on an RTX 40. The graphics card adds one (2x), two (3x) or three (4x) pictures
+    between every two of the game's own, so motion looks smoother; Auto lets NVIDIA choose how many. The game does
+    not respond any faster: higher looks smoother, but on a 120 Hz screen the controls respond a little slower.
 - **Multiplayer** runs with path tracing too, at up to 60 fps.
 
 **Please be aware:** path tracing has been built and tested on a single PC, with an NVIDIA RTX 5090 on a 4K

@@ -58,7 +58,7 @@ PROGRAMS_LOG_LINE = re.compile(r"(\d+) programs listed, (\d+) read from disk, (\
                                r"(\d+) of those read came from the build's own pre-compiled programs")
 PT_PROGRAM_NAME = re.compile(r"^[0-9a-f]{16}\.dxil$")
 PT_PROGRAM_MAGIC = b"PDZPTDX1"
-PT_PROGRAM_COUNT = 31  # RELEASE_CHECKLIST: the programs the final exe makes (make_programs_Fri18Dec.sh)
+PT_PROGRAM_COUNT = 32  # RELEASE_CHECKLIST: the programs the final exe makes (make_programs_Fri18Dec.sh); 32 since 2.0.3
 DXIL_PARTS_REFUSED = {b"ILDB", b"ILDN", b"SRCI", b"STAT", b"PDBI"}  # debug info, names, source text, reflection
 FROM_GIT = {  # committed versions (a developer's local edits never go into a release)
     # The player's settings ship as defaults (0.9.2): the exe copies settings\defaults\<file> to settings\<file> only
@@ -318,8 +318,8 @@ def main():
     ap.add_argument("--pt-data", help="the folder of the tables to ship, if not BUILD\\pt_data")
     ap.add_argument("--pt-programs", help="the folder of the compiled programs to ship, if not BUILD\\pt_programs")
     ap.add_argument("--programs-log", help="the log of one start of THIS exe with THESE programs beside it, path tracing "
-                    "on and no cache of its own: it must say '31 programs listed, 31 read from disk, 0 compiled' and "
-                    "that all 31 came from the build's own pre-compiled programs")
+                    "on and no cache of its own: it must say '32 programs listed, 32 read from disk, 0 compiled' and "
+                    "that all 32 came from the build's own pre-compiled programs")
     ap.add_argument("--without-rr", action="store_true", help="leave out nvngx_dlssd.dll (the player fetches it)")
     ap.add_argument("--without-path-tracing", action="store_true", help="no NVIDIA DLLs, no pt_data, no pt_programs")
     ap.add_argument("--dry-run", action="store_true", help="a package to look at, never to publish: no zip")
@@ -427,8 +427,8 @@ def main():
                 proof = "--programs-log can't be read (%s)" % e
         else:
             proof = ("no proof that the %d programs belong to this exe: start this build once with path tracing on from a "
-                     "copy with no cache of its own, and give that log with --programs-log (it must say '31 programs "
-                     "listed, 31 read from disk, 0 compiled')" % PT_PROGRAM_COUNT)
+                     "copy with no cache of its own, and give that log with --programs-log (it must say '32 programs "
+                     "listed, 32 read from disk, 0 compiled')" % PT_PROGRAM_COUNT)
         if proof:
             (blockers if a.dry_run else problems).append(proof)
 

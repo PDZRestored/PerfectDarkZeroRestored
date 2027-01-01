@@ -514,6 +514,12 @@ namespace pdz::native::pt
   uint32_t FriY();
   uint32_t FriYPass(bool trace_pass); // (Tue 22 Dec) FriY for one pass: the place blend only where the surface seen is shaded
   uint32_t FriZ();
+  // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) the name of a development switch that is ON and whose bits the fixed set has
+  // at 0 whatever the level or scene (frosted panes, ReSTIR, RTXDI, the glow lists, the noise measurement, the extra bounce
+  // rays); nullptr = none is on. Asked once, at the start
+  const char *FixedGateOpen();
+  // on the calling thread alone: FullOn() answers what the switch says (the start's check runs while path tracing is still held off)
+  void FullAsSwitch(bool on);
   uint32_t RoundBits(); // (Sat 26 Dec, the River rocks) the four switches of that job, for the passes' rnd.w
   uint32_t FriW();
   bool LaserAfterRrOn(); // (Tue 15 Dec day, item 3c) pdz_pt_laser_after_rr_Tue15Dec (tue.x bit 16, tue.w its test view)

@@ -31,6 +31,9 @@ namespace pdz::native::pt
 }
 namespace pdz::native::fxrt
 {
+  // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) true once this start draws THE FIXED SET of the five large path tracing
+  // programs (the switches of native_pt_fixed_switches_Fri01Jan.h built in): those switches then do nothing in F4
+  bool FixedSetInUse();
   // (styles fix, Tue 1 Dec) the view x sign of the lab's maths (pdz_fx_view_x_sign_Tue01Dec): +1 or -1.
   float ViewXSign();
   // (styles) a view for t7 of the next Trace only (the reflect pass's object ids).
@@ -193,10 +196,13 @@ namespace pdz::native::fxrt
     // (Mon 7 Dec, TRACK B: pdz_pt_nee_cache_Mon07Dec) the NEE cache's update (RTX Remix's, a pixel a cell: kNeeW x kNeeH), an
     // R8 target nothing reads
     kPfNeeUpdate = 43,
+    // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) the wall's distance for the pass drawn next: one pixel, drawn by Trace itself
+    // just before a path tracing pass, with that pass's own constants and tables (never asked for from outside)
+    kPfWall = 44,
   };
   bool WindAsked(uint64_t frame); // (Fri 18 Dec, item C1) such a piece stands in the frame's own scene, asked by the rays
   bool WindPiece(uint64_t geo_key); // (Fri 18 Dec, item C1) a piece Rare sways in the wind
-  constexpr uint32_t kPassCount = 44;
+  constexpr uint32_t kPassCount = 45;
   // (Mon 7 Dec, TRACK B: pdz_pt_nee_cache_Mon07Dec) RTX Remix's NEE cache for Rare's glowing triangles: its cells' update
   // for this frame (main view, before kPfTrace, with the trace's constants and inputs; `target` an R8 kNeeW x kNeeH
   // target). The trace then aims one shadow ray a pixel at a glowing triangle its cell has learnt

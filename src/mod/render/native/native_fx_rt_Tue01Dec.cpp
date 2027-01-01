@@ -16,6 +16,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -38,6 +40,7 @@
 #include "native_reclist.h"
 #include "native_pt_Wed02Dec.h"
 #include "native_pt_keymap_Thu17Dec.h"
+#include "native_pt_fixed_switches_Fri01Jan.h" // (Fri 1 Jan 2027) THE ONE TABLE of the switch words' fixed parts
 #include "native_pt_sky_Fri04Dec.h"
 #include "native_pt_shader_cache_Tue15Dec.h" // (Tue 15 Dec, item 6) the passes' programs and pipelines kept on disk
 #include "../../../setup/setup_window.h"      // (Fri 18 Dec, item A) the loading bar at the start
@@ -193,6 +196,24 @@ REXCVAR_DEFINE_BOOL(pdz_pt_moving_fast_trace_Thu17Dec, false, "Render",
                     "Full path tracing (Thu 17 Dec, D3, testing, speed only): the structure of everything that moves, built anew each frame, is "
                     "built for the rays' speed, not for the build's. Read once at the start")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(pdz_pt_fixed_switches_Fri01Jan, true, "Render",
+                    "Full path tracing (Fri 1 Jan 2027, speed; the same picture): the five large programs (trace, reflections, mirror, "
+                    "glass, water) are in the game twice. THE FIXED SET has the switches that never change in a released game written "
+                    "in as numbers (the one table: native_pt_fixed_switches_Fri01Jan.h), so the graphics driver leaves out what is never "
+                    "used. THE LIVE SET reads every switch each frame, as before. On = at the start the game compares its switches with "
+                    "the table: all equal = the fixed set is built and drawn; anything different = the live set, and one line in the log "
+                    "says which switch. Off = the live set. IN A FIXED START THE BUILT-IN SWITCHES DO NOTHING (F4 lists them only "
+                    "under 'show old'): to judge one of them, start with this switch off. Read once at the start")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(pdz_pt_wall_ray_once_Fri01Jan, true, "Render",
+                    "Full path tracing (Fri 1 Jan 2027, speed; the same picture): the rule of pdz_pt_own_gun_wall_cm_Thu31Dec needs the "
+                    "distance from the eye to the wall in front. Up to 2.0.2 that ray was asked from inside the loop of every shadow and "
+                    "bounce ray, and the graphics driver built every such loop around it: every ray paid for it, also when the rule "
+                    "never acted (measured at the Nightclub's beginning: trace 8.5 -> 6.8 ms, reflections 4.0 -> 2.9 ms without it). "
+                    "On = the same ray with the same numbers is asked once, by a one-pixel draw just before each path tracing pass, and "
+                    "the pass's programs read its answer. Off = as 2.0.2 (the programs with the ray inside the loop; they are compiled "
+                    "at that start, which takes minutes once). Read once at the start")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(pdz_pt_animated_refit_Tue15Dec, true, "Render",
                     "Full path tracing (Tue 15 Dec, item 7; off = as before): what Rare moves by a vertex program (trees, bamboo and "
                     "foliage swaying in the wind: the programs that add a sum of sines of the time to the vertex, 69 of Rare's 978) "
@@ -208,6 +229,25 @@ REXCVAR_DEFINE_BOOL(pdz_pt_start_unrolled_Thu31Dec, false, "Render",
                     "Full path tracing, testing (Thu 31 Dec, the fast first start): the gun-pixel loops of the pass that hands Ray Reconstruction "
                     "its picture unrolled again, as up to 2.0.2 (the programs are then compiled at the start and the driver needs minutes for them: "
                     "only to compare the frame time with the loops)");
+REXCVAR_DEFINE_STRING(pdz_test_pt_variant_dir_Thu31Dec, "", "Render",
+                      "(testing, Thu 31 Dec night: the speed job) a folder with test programs v1.dxil to v10.dxil (compiled outside the "
+                      "game). Empty = none are read. Not for play, not in a release");
+REXCVAR_DEFINE_STRING(pdz_test_pt_variant_Thu31Dec, "", "Render",
+                      "(testing, Thu 31 Dec night: the speed job) which pass is drawn by which test program, as 'pass=number' with "
+                      "commas ('11=1,14=2': the trace pass by v1.dxil, the reflections by v2.dxil). Only the five passes that have a "
+                      "light cache version, only while the light cache is live, and only once the test pipeline is made (a worker "
+                      "makes it; until then the pass's own program draws). Empty = every pass by its own program. Not for play")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pdz_test_pt_tlas_fast_trace_Thu31Dec, false, "Render",
+                    "(testing, Thu 31 Dec night: the speed job) the top level ray structure, rebuilt every frame, is asked for "
+                    "'prefer fast trace' and not 'prefer fast build'. Read once at the start. Not for play");
+REXCVAR_DEFINE_BOOL(pdz_pt_tlas_fast_trace_Fri01Jan, true, "Render",
+                    "Full path tracing, speed (Fri 1 Jan): the top level ray structure (one entry for each traced object; it is built anew "
+                    "every frame) is asked for 'prefer fast trace' and not 'prefer fast build'. Every ray of every pass starts in it, and "
+                    "the better tree saves more than its build costs (Nightclub's beginning, three pairs of runs: the frame 0.25 ms "
+                    "shorter, the build the same). The same scene, the same rays, the same picture; the usual advice for this structure "
+                    "on every card. Live: its buffers are sized at the start for the larger of the two. Off = 'prefer fast build', as before")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pdz_pt_no_make_in_game_Fri18Dec, true, "Render",
                     "PDZ path tracing (Fri 18 Dec night): a path tracing pipeline that is missing during play is made in the background and Rare's own "
                     "picture is shown until it is there; the drawing thread never waits for the graphics driver");
@@ -322,6 +362,7 @@ cbuffer C : register(b0)
   float4 vpl;
   // (Wed 23 Dec, FIXES item 1: pdz_pt_near_once_Wed23Dec) byte 784: x 1 = t_near (t27) holds, for each scene pixel of this pass's
   // own size, whether the surface at its depth is the world (PfNearWorld), worked out once this frame
+  // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) y 1 = t_wall (t28) holds the wall's distance for this pass (PtOwnGunAtWall)
   float4 nrw;
   // (Sat 26 Dec, the River rocks) byte 800: the depth point's rounding for this pass's camera (PfRoundCm): x its share of the distance
   // with no reach, y more of it per cm of reach, z the traced corners' own (cm); w that job's switches (pt::RoundBits)
@@ -1797,10 +1838,51 @@ bool PtPerson(uint gi) { return (mats.Load(gi * 96 + 80) & 0x40000000u) != 0u; }
 // piece is met by a ray that leaves a surface within 300 cm of the eye: one short ray along the flat look against solid pieces only
 // (no cut-out, no glow card, no water, no pane, neither of her own two bodies), and a shadow-only piece or a character there is no wall.
 // Between the switch's length and 20 cm more a ray takes the rule by chance, so it fades. 0 = skipped, no ray is sent
+// (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) THE WALL'S DISTANCE, ONCE A PASS. The ray below was sent from inside the loop of
+// every shadow and bounce ray (a ray inside a ray's loop), and the driver built every such loop around it: every ray paid, also
+// when the rule never acted. Its answer is the same for every pixel of a pass (the eye, the flat look, the switch's length), so
+// Trace now draws one pixel before each path tracing pass (kPtWall: PtWallDistance with that pass's own constants and tables)
+// and the rule reads that pixel (t_wall; nrw.y 1 = it is there). The same ray, the same numbers, the same answer.
+// PDZ_WALL_RAY_IN_LOOP (the switch off) = the text of 2.0.2: the ray is sent here, once a pixel, when the rule first needs it
 static bool pt_ray_noted = false;
 static float3 pt_ray_o = float3(0.0, 0.0, 0.0);
 static float3 pt_ray_d = float3(0.0, 0.0, -1.0);
+#ifdef PDZ_WALL_RAY_IN_LOOP
 static float pt_wall_d = -1.0;
+#else
+Texture2D<float4> t_wall : register(t28);
+#endif
+float3 PtFlatLook()
+{
+  float3 look = float3(0.0, 0.0, -1.0);
+  float ul = length(up.xyz);
+  float3 u = ul > 0.5 ? up.xyz / ul : float3(0.0, 0.0, 0.0);
+  float3 fwd_flat = look - u * dot(look, u);
+  float fl = length(fwd_flat);
+  return fl > 0.05 ? fwd_flat / fl : look;
+}
+float PtWallDistance(float3 fwd_flat, float reach)
+{
+  float d = 1e6;
+  RayDesc wr;
+  wr.Origin = float3(0.0, 0.0, 0.0);
+  wr.Direction = fwd_flat;
+  wr.TMin = 0.0;
+  wr.TMax = reach;
+  RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> wq;
+  wq.TraceRayInline(tlas, 0, 0xFD, wr);
+  wq.Proceed();
+  if (wq.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+  {
+    uint wgi = wq.CommittedInstanceID() + wq.CommittedGeometryIndex();
+    uint wf = mats.Load(wgi * 96 + 4);
+    if (wf != 0x40000000u && (wf & 3968u) == 0u && (wf & 34u) != 34u && !PtPerson(wgi))
+    {
+      d = wq.CommittedRayT();
+    }
+  }
+  return d;
+}
 bool PtRayNote(float3 o, float3 d)
 {
   pt_ray_o = o;
@@ -1819,6 +1901,8 @@ bool PtOwnGunAtWall(uint flags, float t, bool noted)
   {
     return false;
   }
+#ifdef PDZ_WALL_RAY_IN_LOOP
+  // (2.0.2's own lines, word for word: the program compiled from them is 2.0.2's)
   float3 look = float3(0.0, 0.0, -1.0);
   float ul = length(up.xyz);
   float3 u = ul > 0.5 ? up.xyz / ul : float3(0.0, 0.0, 0.0);
@@ -1851,6 +1935,19 @@ bool PtOwnGunAtWall(uint flags, float t, bool noted)
       }
     }
   }
+#else
+  float3 fwd_flat = PtFlatLook();
+  if (dot(pt_ray_o + pt_ray_d * t, fwd_flat) <= 25.0)
+  {
+    return false;
+  }
+  float reach = float(cm) + 20.0;
+  [branch] if (nrw.y < 0.5)
+  {
+    return false; // (no answer for this pass: its pipeline or its target could not be made; the rule is not used)
+  }
+  float pt_wall_d = t_wall.Load(int3(0, 0, 0)).r;
+#endif
   if (pt_wall_d >= reach)
   {
     return false;
@@ -2575,7 +2672,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       uint32_t sh_gen = 0xFFFFFFFEu; // the kept level scene's generation the cache was last emptied for
       float sh_cam[3] = {}, sh_cam_prev[3] = {};
       bool sh_tried = false, sh_ok = false, sh_running = false;
-      std::vector<uint8_t> sh_ps[5];
+      std::vector<uint8_t> sh_ps[15]; // (Thu 31 Dec night) 5 to 14: test programs v1 to v10 (pdz_test_pt_variant_Thu31Dec)
       uint32_t rx_w = 0, rx_h = 0, rx_parity = 0;
       uint64_t rx_frame = ~0ull;
       bool rx_tried = false, rx_ok = false, rx_last_valid = false;
@@ -2778,6 +2875,25 @@ float4 main(float4 pos : SV_Position) : SV_Target
       bool inset_on = false, inst_dyn = false;
       float cbx_main[24] = {}, d2c[12] = {};
       D3D12_CPU_DESCRIPTOR_HANDLE near_srv{}; // (Wed 23 Dec, FIXES item 1: pdz_pt_near_once_Wed23Dec) the near answer of this frame's main view
+      // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) one pixel: the wall's distance for the pass being drawn
+      ID3D12Resource *wall_res = nullptr;
+      D3D12_RESOURCE_STATES wall_state = D3D12_RESOURCE_STATE_COMMON;
+      D3D12_CPU_DESCRIPTOR_HANDLE wall_rtv{}, wall_srv{};
+      bool wall_tried = false;
+      // what the last one-pixel draw's ray read: while a pass would ask the same, its answer stands and is not drawn again
+      struct WallKey
+      {
+        uint64_t frame = ~0ull, tlas = 0, mats = 0;
+        uint32_t builds = 0, cm = 0, keys = 0;
+        uint32_t up[3] = {};
+        bool operator==(const WallKey &o) const
+        {
+          return frame == o.frame && tlas == o.tlas && mats == o.mats && builds == o.builds && cm == o.cm && keys == o.keys && up[0] == o.up[0] &&
+                 up[1] == o.up[1] && up[2] == o.up[2];
+        }
+      } wall_key;
+      uint32_t wall_builds = 0;               // counts every build of a top level ray structure (the main view's, the inset's)
+      uint32_t wall_draws = 0, wall_kept = 0; // (the log line)
       uint32_t near_w = 0, near_h = 0;
       uint64_t near_frame = ~0ull;
       uint32_t near_reads = 0;
@@ -2864,11 +2980,14 @@ float4 main(float4 pos : SV_Position) : SV_Target
       in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
       in.pGeometryDescs = geometry;
     }
-    void TlasInputs(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS &in)
+    // (Fri 1 Jan: pdz_pt_tlas_fast_trace_Fri01Jan) fast: 1 = 'prefer fast trace', 0 = 'prefer fast build', -1 = as the switch says now
+    void TlasInputs(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS &in, int fast = -1)
     {
       in = {};
       in.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-      in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+      static const bool s_test_fast_trace = REXCVAR_GET(pdz_test_pt_tlas_fast_trace_Thu31Dec); // (Thu 31 Dec night, testing)
+      const bool fast_trace = fast >= 0 ? fast != 0 : (s_test_fast_trace || REXCVAR_GET(pdz_pt_tlas_fast_trace_Fri01Jan));
+      in.Flags = fast_trace ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
       in.NumDescs = kMaxInstances; // (the sizes asked for at start; a build sets its own count and address)
       in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
       in.InstanceDescs = g.instances ? g.instances->GetGPUVirtualAddress() : 0;
@@ -2926,8 +3045,21 @@ float4 main(float4 pos : SV_Position) : SV_Target
       BlasInputs(&whole, 1, in);
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO blas_info{}, tlas_info{};
       g.device5->GetRaytracingAccelerationStructurePrebuildInfo(&in, &blas_info);
-      TlasInputs(in);
+      // (Fri 1 Jan: pdz_pt_tlas_fast_trace_Fri01Jan is live) the sizes of both kinds of build, the larger of each
+      TlasInputs(in, 0);
       g.device5->GetRaytracingAccelerationStructurePrebuildInfo(&in, &tlas_info);
+      {
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO other{};
+        TlasInputs(in, 1);
+        g.device5->GetRaytracingAccelerationStructurePrebuildInfo(&in, &other);
+        REXLOG_INFO("pdz_pt_tlas_fast_trace: the top level structure's sizes at the start: 'fast build' {} KB + {} KB of scratch, 'fast trace' {} KB + {} KB; "
+                    "the larger of each is kept",
+                    tlas_info.ResultDataMaxSizeInBytes >> 10, tlas_info.ScratchDataSizeInBytes >> 10, other.ResultDataMaxSizeInBytes >> 10,
+                    other.ScratchDataSizeInBytes >> 10);
+        tlas_info.ResultDataMaxSizeInBytes = std::max(tlas_info.ResultDataMaxSizeInBytes, other.ResultDataMaxSizeInBytes);
+        tlas_info.ScratchDataSizeInBytes = std::max(tlas_info.ScratchDataSizeInBytes, other.ScratchDataSizeInBytes);
+        tlas_info.UpdateScratchDataSizeInBytes = std::max(tlas_info.UpdateScratchDataSizeInBytes, other.UpdateScratchDataSizeInBytes);
+      }
       if (!blas_info.ResultDataMaxSizeInBytes || !tlas_info.ResultDataMaxSizeInBytes)
       {
         REXLOG_WARN("pdz_fx_rt: no acceleration structure size from the driver: the ray-traced effects stay off");
@@ -3522,6 +3654,199 @@ float4 main(float4 pos : SV_Position) : SV_Target
       return root;
     }
 
+    // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) the one-pixel pass drawn before each path tracing pass: the wall's distance
+    // by the rule's own ray (PtWallDistance), with the constants and tables of the pass that follows
+    const char kPtWall[] = R"HLSL(
+float4 main(float4 pos : SV_Position) : SV_Target
+{
+  uint cm = (fri.w >> 13) & 1023u;
+  return float4(PtWallDistance(PtFlatLook(), float(cm) + 20.0), 0.0, 0.0, 1.0);
+}
+)HLSL";
+    bool WallOnce()
+    {
+      static const bool s_on = REXCVAR_GET(pdz_pt_wall_ray_once_Fri01Jan); // (one choice a start: the programs are compiled by it)
+      return s_on;
+    }
+    // the path tracing programs' shared text: with the switch off, the text of 2.0.2 (the wall ray inside the rays' loops)
+    std::string PtCommonText() { return std::string(WallOnce() ? "" : "#define PDZ_WALL_RAY_IN_LOOP 1\n") + kPtCommon; }
+
+    // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) THE SWITCH WORDS, IN THIS ONE PLACE. Every path tracing pass sends the words
+    // rxo, ppx, trb, nee, rfl, rf2, tue, wed and fri made here (this text stood inside Trace() up to now and is unchanged; only what
+    // belongs to the pass being drawn comes in through SwitchIn). The game's start makes them once more, with no pass at all, to
+    // compare their fixed parts with the table (FixedSet below): the same lines, so the two cannot disagree.
+    struct SwitchIn
+    {
+      bool trace_pass = false, reflect_pass = false, mirror_round_pass = false; // the pass: trace; reflect; reflect / water / glass / mirror
+      bool inset = false;                                                        // the small picture-in-picture view
+      bool rx_trace = false, mask_hidden = false, gobj_lights = false, gobj_areas = false, nee_live = false, nee_clear = false;
+      bool plc = false, snow = false; // the level's place buffer is there; traced flakes are in this view's scene
+      uint32_t noise_source = 0, nee_count = 0;
+    };
+    float SwitchRstZ() { return pt::LanternCandleOn() ? 2.0f + std::min(pt::LanternCandleCm(), 20.0f) / 100.0f : pt::LampShadowsOn() ? 1.0f : 0.0f; }
+    float SwitchRstW() { return 2.0f * float(pt::CausticReach()); } // (Sun 13 Dec overnight, Fix 4b: pdz_pt_caustic_reach_Sun13Dec) rst.w / 2
+    void SwitchWords(const SwitchIn &in, uint8_t *cb)
+    {
+      // (y: + 256 x pdz_pt_char_lamps_Tue08Dec, TRACK B: the pixels that weigh every lamp of their place)
+      const float rxo[4] = {in.rx_trace ? 1.0f : 0.0f, float(pt::LightCandidates() + 256 * pt::CharLamps()), pt::GlowOnePassOn() ? 1.0f : 0.0f,
+                              float((pt::FillLightsOn() ? 1u : 0u) | (pt::GlowWhereUnlitOn() ? 2u : 0u) | (pt::OneJoOn() && !in.inset && !pt::PlayerModelOn() ? 4u : 0u) | (pt::RrSpecAlbedoOn() ? 8u : 0u) | (pt::RrGunMotionOn() ? 16u : 0u) | (pt::RrGunOutOn() ? 32u : 0u)) + // (not an inset camera: its eye is not hers)
+                                  64.0f * float(pt::BodyReflMinCm())}; // (y, z: Sun 6 Dec, I; w: CLUB bits 1 2 4 8 16 32, + 64 x cm)
+      // (Mon 7 Dec, part 2: with pdz_pt_player_model_Mon07Dec, RTX Remix's player model rules have no distance rule: bit 4 stays off)
+      std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16, rxo, 16);
+      const float ppx[4] = {float(pt::PathsPerPixel()), pt::GuideMipOn() ? std::exp2(fx::SceneMipBias()) : 1.0f, pt::FogOnceOn() ? 1.0f : 0.0f,
+                              in.trace_pass && !in.inset ? float(in.noise_source + (uint32_t(pt::BounceDarkExtra()) << 8)) : 0.0f}; // (Thu 10 Dec, TRACK C: + bits 8-10 the extra bounce rays where no direct light) // (Mon 7 Dec, part 4; y: the guide's texture footprint scale; w: part 6, the noise measurement's one source)
+      std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16, ppx, 16);
+      // (Mon 7 Dec, TRACK B) x reflections as one path, y the masked water pass, z the glow objects' lights (step 4), w their
+      // areas' lists (step 5)
+      const float trb[4] = {pt::ReflOnePathOn() ? 1.0f : 0.0f, (in.mask_hidden ? 1.0f : 0.0f) + (pt::WaterNormalWorldOn() ? 2.0f : 0.0f) + 4.0f * float(pt::WaterFrame()) + (pt::WaterRippleRareOn() ? 16.0f : 0.0f), // (y + 2: the water normal is a world direction; + 4 x pdz_pt_water_frame_Sun13Dec)
+                            in.gobj_lights && !in.inset ? 1.0f + float(pt::GlowObjectsTest()) : 0.0f, // (z: 1 + the test's bits)
+                            in.gobj_areas && !in.inset ? 1.0f : 0.0f};
+      std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16, trb, 16);
+      // (TRACK B: pdz_pt_nee_cache_Mon07Dec) nee: Remix's own numbers (minRange 400, resolution 8)
+      const float nee[4] = {in.nee_live ? 1.0f + 2.0f * float(pt::NeeCacheTest() | (in.nee_clear ? 32u : 0u)) : 0.0f, 400.0f, 8.0f,
+                            float(in.nee_count & 0xFFFFFu)};
+      std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48, nee, 16);
+      const float rfl[4] = {pt::ReflLobeChoiceOn() ? 1.0f : 0.0f, pt::ReflRouletteOn() ? 1.0f : 0.0f,
+                            (pt::GlassOneSampleOn() ? 1.0f : 0.0f) + (pt::GlassLobeChoiceOn() ? 2.0f : 0.0f) + (pt::GlassFresnelOn() ? 4.0f : 0.0f), float(pt::FireflyRemix() | pt::LampFittingBits())};
+      std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16, rfl, 16);
+      const float rf2[4] = {float(pt::ReflCostTest() | (pt::FxBoxesOn() ? 16u : 0u) | ((pt::ReferenceRefl() & 7u) << 5) | ((pt::CostTest() & 63u) << 8) | (pt::EyeRayShortOn() ? 16384u : 0u) | (pt::NoiseModelsOn() ? 32768u : 0u) | (pt::ReflPartTest() << 16) | (pt::GlassFlatMirror() << 20) | (pt::SmoothNormalsOn() ? 1u << 22 : 0u) | (pt::TerminatorOn() ? 1u << 23 : 0u)), pt::SharcKeyNormalOn() ? (pt::CacheLiteOn() ? 3.0f : 1.0f) : 0.0f, (pt::ReflFxChanceOn() ? 1.0f : 0.0f) + (pt::LeafThroughOn() ? 2.0f : 0.0f) + (pt::CharCoatPhysical() ? 4.0f : 0.0f) + (pt::FrostedOn() ? 4096.0f : 0.0f) + float(pt::PolishBits()),
+                            float(pt::ReflLightRis() + 256u * pt::ReflSide() + (pt::SoftWholeOn() ? 65536u : 0u) + pt::RareRuleBits())}; // (Tue 8 Dec, TRACK B; Sat 12 Dec: + 256 x pdz_pt_refl_side)
+      std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 16, rf2, 16);
+      // (Tue 15 Dec day) tue, after rf2 (byte 720 of 768). Today's switches go here and nowhere else
+      static_assert(256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 16 + 16 + 16 == 736, "tue sits at byte 720 of the 768-byte block (32 bytes stay free after it)");
+      const float tue[4] = {float(pt::TueBits()), pt::TueY(), pt::TueZ(), pt::TueW()};
+      std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 16 + 16, tue, 16);
+      const uint32_t wed[4] = {pt::WedX(), pt::WedY(), pt::WedZ(), pt::WedW()}; // (Wed 16 Dec day) byte 736
+      std::memcpy(cb + 736, wed, 16);
+      // (Mon 21 Dec, snow job part 3; Wed 30 Dec, into 2.0) fri.y bit 256: the traced flakes are in this frame's scene. Their other
+      // bits are in rnd.w (bits 4-23, above): fri.y's bits 9-23 belong to the 22 and 25 Dec switches
+      const uint32_t fri[4] = {(pt::FriX() & ~(in.plc ? 0u : 1u)) | (in.plc && in.trace_pass && !in.inset ? 2u : 0u), pt::FriYPass(in.trace_pass) | (in.snow ? 256u : 0u), pt::FriZ(),
+                               pt::FriW() & (in.mirror_round_pass ? ~0u : ~16u)}; // (Fri 18 Dec) byte 752
+      std::memcpy(cb + 752, fri, 16);
+      {
+        // the proof that every packed word still reads right: each is a whole number below 2^24 (a float's exact range). Logged
+        // when a word changes (a switch turned), never per frame
+        static uint32_t s_seen[4] = {~0u, ~0u, ~0u, ~0u};
+        const uint32_t now[4] = {uint32_t(rf2[0]), uint32_t(rf2[2]), uint32_t(rf2[3]), uint32_t(tue[0])};
+        if (in.reflect_pass && std::memcmp(s_seen, now, sizeof(now)) != 0)
+        {
+          std::memcpy(s_seen, now, sizeof(now));
+          const bool exact = rf2[0] == float(now[0]) && rf2[2] == float(now[1]) && rf2[3] == float(now[2]) && tue[0] == float(now[3]) &&
+                             now[0] < 16777216u && now[1] < 16777216u && now[2] < 16777216u && now[3] < 16777216u;
+          REXLOG_INFO("pdz_pt packed words: rf2.x {:#x} rf2.z {:#x} rf2.w {:#x} tue.x {:#x} ({})", now[0], now[1], now[2], now[3],
+                      exact ? "each exact, below 2^24" : "NOT EXACT: A PACKED WORD IS OVER ITS RANGE");
+        }
+      }
+    }
+    // one part of the table against a block: true = equal (a live part is always equal)
+    bool FixedPartEqual(const fixedsw::Word &w, uint32_t c, const uint8_t *cb, uint32_t *got_out)
+    {
+      const fixedsw::Comp &k = w.c[c];
+      if (k.kind == fixedsw::kLive)
+      {
+        return true;
+      }
+      uint32_t raw = 0;
+      std::memcpy(&raw, cb + w.byte + 4u * c, 4);
+      uint32_t got = raw;
+      if (k.kind == fixedsw::kBits)
+      {
+        if (w.type == 'f')
+        {
+          float f = 0.0f;
+          std::memcpy(&f, &raw, 4);
+          got = f >= 0.0f && f < 16777216.0f ? uint32_t(f + 0.5f) : ~0u; // (as the programs read it: uint(x + 0.5))
+        }
+        got &= k.mask;
+      }
+      *got_out = got;
+      return got == k.value;
+    }
+    std::atomic<bool> g_fixed_in_use{false};
+    // the start's one choice: true = the fixed set is asked for (SharcPrograms() then takes it, if this build carries it)
+    bool FixedSet()
+    {
+      static const bool s_fixed = [] {
+        if (!REXCVAR_GET(pdz_pt_fixed_switches_Fri01Jan))
+        {
+          REXLOG_INFO("pdz_pt_fixed_switches: THE LIVE SET (the switch is off): every switch is read each frame and can be judged in F4");
+          return false;
+        }
+        if (!WallOnce())
+        {
+          REXLOG_INFO("pdz_pt_fixed_switches: THE LIVE SET: pdz_pt_wall_ray_once_Fri01Jan is off (the fixed set exists with that switch on only)");
+          return false;
+        }
+        if (const char *gate = pt::FixedGateOpen())
+        {
+          REXLOG_INFO("pdz_pt_fixed_switches: THE LIVE SET: {} is not as in the released game (the fixed set has its bits at 0)", gate);
+          return false;
+        }
+        // the words as this start would send them, with no pass: their fixed parts against the table
+        alignas(16) uint8_t cb[1024] = {};
+        pt::FullAsSwitch(true); // (the pipelines are not made yet: path tracing is held off, and every switch would say "off")
+        SwitchWords(SwitchIn{}, cb);
+        const float rst[4] = {0.0f, 0.0f, SwitchRstZ(), SwitchRstW()};
+        std::memcpy(cb + 256 + sizeof(g.cbx) + 16 + 48 + 16, rst, 16);
+        const float rnd_w = float(pt::RoundBits());
+        std::memcpy(cb + 800 + 12, &rnd_w, 4);
+        pt::FullAsSwitch(false);
+        uint32_t parts = 0;
+        for (const fixedsw::Word &w : fixedsw::kWords)
+        {
+          for (uint32_t c = 0; c < 4; ++c)
+          {
+            uint32_t got = 0;
+            parts += w.c[c].kind != fixedsw::kLive ? 1u : 0u;
+            if (!FixedPartEqual(w, c, cb, &got))
+            {
+              REXLOG_INFO("pdz_pt_fixed_switches: THE LIVE SET: the word {}.{} is {:#x} with this start's settings, the fixed set has {:#x} there"
+                          "{} (bits {:#x} differ): a switch is not at its released value (a line in a settings file, the command line, "
+                          "or the preset of the Path tracing row is off). The picture follows the switch, as before",
+                          w.name, "xyzw"[c], got, w.c[c].value, w.c[c].kind == fixedsw::kBits ? fmt::format(" under the mask {:#x}", w.c[c].mask) : std::string(),
+                          got ^ w.c[c].value);
+              return false;
+            }
+          }
+        }
+        REXLOG_INFO("pdz_pt_fixed_switches: THE FIXED SET is asked for: {} parts of the switch words equal the table "
+                    "(native_pt_fixed_switches_Fri01Jan.h)", parts);
+        return true;
+      }();
+      return s_fixed;
+    }
+    // every pass of the five: a fixed part that is not the table's value is said once in the log (per part and value; 48 lines a
+    // start at most). With the fixed set drawn the program goes on with the table's value: that switch does nothing this start
+    void FixedWatch(uint32_t pass, const uint8_t *cb, bool fixed_drawn)
+    {
+      for (uint32_t wi = 0; wi < uint32_t(std::size(fixedsw::kWords)); ++wi)
+      {
+        const fixedsw::Word &w = fixedsw::kWords[wi];
+        for (uint32_t c = 0; c < 4; ++c)
+        {
+          uint32_t got = 0;
+          if (FixedPartEqual(w, c, cb, &got))
+          {
+            continue;
+          }
+          static std::mutex s_mutex;
+          static std::vector<uint64_t> s_said;
+          const uint64_t key = (uint64_t(wi * 4u + c) << 40) | (uint64_t(fixed_drawn ? 1u : 0u) << 39) | got;
+          std::lock_guard<std::mutex> lock(s_mutex);
+          if (s_said.size() >= 48 || std::find(s_said.begin(), s_said.end(), key) != s_said.end())
+          {
+            continue;
+          }
+          s_said.push_back(key);
+          REXLOG_INFO("pdz_pt_fixed_switches: pass {} sends {}.{} = {:#x}, the table has {:#x} (bits {:#x} differ): {}", pass, w.name, "xyzw"[c], got,
+                      w.c[c].value, got ^ w.c[c].value,
+                      fixed_drawn ? "THE FIXED SET IS DRAWN AND GOES ON WITH THE TABLE'S VALUE: this switch does nothing this start (to try it, "
+                                    "start with pdz_pt_fixed_switches_Fri01Jan=false)"
+                                  : "the live set is drawn and follows the switch");
+        }
+      }
+    }
+
     // (Wed 2 Dec) the path-tracing passes: b0, t0..t12 (space 0), the frame's albedo textures (space 1), samplers
     // point / linear clamp and linear wrap.
     ID3D12RootSignature *MakePtRoot(NativeDevice &dev)
@@ -3541,7 +3866,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       // (Wed 23 Dec, FIXES item 1: pdz_pt_near_once_Wed23Dec) t27, the table's 24th descriptor: the near answer (t23 to t26 are root descriptors)
       srv2[0] = srv;
       srv2[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-      srv2[1].NumDescriptors = 1;
+      srv2[1].NumDescriptors = 2; // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) + t28, the 25th: the wall's distance for this pass
       srv2[1].BaseShaderRegister = 27;
       srv2[1].OffsetInDescriptorsFromTableStart = 23;
       params[1].DescriptorTable.NumDescriptorRanges = 2;
@@ -3633,7 +3958,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       g.pt_tried = true;
       const auto t0 = std::chrono::steady_clock::now();
       g.root_pt = MakePtRoot(dev);
-      const std::string common = std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + kPtCommon;
+      const std::string common = std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + PtCommonText();
       g.pt_ok = g.root_pt && EnsureShaders(dev) && CompileDxil(common + kPtDebug, g.ps[3], "path-tracing debug") &&
                 CompileDxil(common + kPtBounce, g.ps[4], "path-tracing bounce") &&
                 CompileDxil(common + kPtTemporal, g.ps[5], "path-tracing temporal") &&
@@ -3641,7 +3966,8 @@ float4 main(float4 pos : SV_Position) : SV_Target
                 CompileDxil(common + kPtUpsample, g.ps[7], "path-tracing upsample") &&
                 CompileDxil(common + kPtTemporalRt, g.ps[8], "path-tracing temporal (real time)") &&
                 CompileDxil(common + kPtPhoto, g.ps[9], "path-tracing photo") &&
-                CompileDxil(common + kPtLights, g.ps[10], "path-tracing light classes");
+                CompileDxil(common + kPtLights, g.ps[10], "path-tracing light classes") &&
+                CompileDxil(common + kPtWall, g.ps[uint32_t(Pass::kPfWall)], "path tracing: the wall's distance"); // (Fri 1 Jan 2027)
       REXLOG_INFO("pdz_pt: passes {} ({:.0f} ms to compile)", g.pt_ok ? "ready" : "FAILED",
                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
       return g.pt_ok;
@@ -3656,7 +3982,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       }
       g.pf_tried = true;
       const auto t0 = std::chrono::steady_clock::now();
-      const std::string common = std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + kPtCommon + PfText();
+      const std::string common = std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + PtCommonText() + PfText();
       g.pf_ok = EnsurePtShaders(dev) && CompileDxil(common + kPfTrace, g.ps[11], "full path tracing: trace") &&
                 CompileDxil(common + kPfTemporal, g.ps[12], "full path tracing: temporal") &&
                 CompileDxil(common + kPfAtrous, g.ps[13], "full path tracing: a-trous") &&
@@ -3707,6 +4033,65 @@ float4 main(float4 pos : SV_Position) : SV_Target
       return ok;
     }
 
+    // (Thu 31 Dec night, the speed job; TESTING ONLY: pdz_test_pt_variant_Thu31Dec) the place in g.sh_ps, plus 1, of the test program
+    // named for this pass; 0 = none. The folder's files are read once, at the first call with a folder named.
+    uint32_t TestVariant(uint32_t pass)
+    {
+      static bool s_read = false;
+      static std::string s_text;
+      static uint32_t s_of_pass[kPassCount] = {};
+      const std::string dir = REXCVAR_GET(pdz_test_pt_variant_dir_Thu31Dec);
+      if (dir.empty())
+      {
+        return 0;
+      }
+      if (!s_read)
+      {
+        s_read = true;
+        for (uint32_t k = 1; k <= 10; ++k)
+        {
+          const std::string path = dir + "\\v" + std::to_string(k) + ".dxil";
+          if (FILE *f = std::fopen(path.c_str(), "rb"))
+          {
+            std::fseek(f, 0, SEEK_END);
+            const long size = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            std::vector<uint8_t> data(size > 0 ? size_t(size) : 0);
+            const size_t got = data.empty() ? 0 : std::fread(data.data(), 1, data.size(), f);
+            std::fclose(f);
+            if (got == data.size() && got > 0)
+            {
+              g.sh_ps[4 + k] = std::move(data);
+              REXLOG_INFO("pdz_test_pt_variant: test program {} read from {} ({} bytes)", k, path, got);
+            }
+          }
+        }
+      }
+      const std::string text = REXCVAR_GET(pdz_test_pt_variant_Thu31Dec);
+      if (text != s_text)
+      {
+        s_text = text;
+        std::fill(std::begin(s_of_pass), std::end(s_of_pass), 0u);
+        size_t at = 0;
+        while (at < text.size())
+        {
+          const size_t end = std::min(text.find(',', at), text.size());
+          const size_t eq = text.find('=', at);
+          if (eq != std::string::npos && eq < end)
+          {
+            const int p = std::atoi(text.substr(at, eq - at).c_str());
+            const int k = std::atoi(text.substr(eq + 1, end - eq - 1).c_str());
+            if (p >= 0 && p < int(kPassCount) && k >= 1 && k <= 10 && !g.sh_ps[4 + k].empty())
+            {
+              s_of_pass[p] = uint32_t(5 + k);
+            }
+          }
+          at = end + 1;
+        }
+        REXLOG_INFO("pdz_test_pt_variant: now '{}'", text);
+      }
+      return pass < kPassCount ? s_of_pass[pass] : 0;
+    }
     // mask: (Mon 7 Dec, TRACK B) the format of a depth target that marks the pass's pixels (SetDepthMask): the pass's triangle is
     // at depth 0, and only pixels whose depth is not 0 are shaded
     // (Mon 7 Dec, TRACK B, step 3) cache: 1 + the place in g.sh_ps of the pass's program with NVIDIA's SHaRC cache in it
@@ -3833,7 +4218,10 @@ float4 main(float4 pos : SV_Position) : SV_Target
       PsoJob job;
       job.key = key;
       g_pso_jobs.push_back(job);
-      ptcache::NotePso(key); // (Fri 18 Dec, item A) the next start makes it behind the loading bar
+      if (cache <= 5) // (Thu 31 Dec night) not a test program's (pdz_test_pt_variant_Thu31Dec)
+      {
+        ptcache::NotePso(key); // (Fri 18 Dec, item A) the next start makes it behind the loading bar
+      }
       ID3D12Device *device = dev.device();
       device->AddRef();
       std::thread([device, key, pass, format, mask, cache]() {
@@ -3909,7 +4297,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       return;
     }
     const std::string base = std::string("// pdz_dxc_profile ps_6_5\n") + kCommon;
-    const std::string ptc = base + kPtCommon, pfc = ptc + PfText();
+    const std::string ptc = base + PtCommonText(), pfc = ptc + PfText();
     std::vector<ptcache::Source> list;
     auto add = [&list](std::string text, const char *what) { list.push_back({std::move(text), what}); };
     add(kVs, "vertex");
@@ -3919,6 +4307,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
     add(base + kLight, "local light");
     add(base + kReflect, "reflection");
     add(ptc + kPtDebug, "path-tracing debug");
+    add(ptc + kPtWall, "path tracing: the wall's distance"); // (Fri 1 Jan 2027)
     add(ptc + kPtBounce, "path-tracing bounce");
     add(ptc + kPtTemporal, "path-tracing temporal");
     add(ptc + kPtSpatial, "path-tracing spatial");
@@ -4018,17 +4407,45 @@ float4 main(float4 pos : SV_Position) : SV_Target
     }
     s_found = 0;
 #if defined(PDZ_HAVE_SHARC)
-    static const char *const kNames[7] = {"sh_update", "sh_resolve", "sh_trace", "sh_reflect", "sh_mirror", "sh_glass", "sh_water"};
-    for (uint32_t i = 0; i < 7; ++i)
-    {
-      for (const offline::OfflineProgram &op : offline::kOfflinePrograms)
+    // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) the switch off: the versions with 2.0.2's text (the wall ray inside the loops)
+    static const char *const kNamesOnce[7] = {"sh_update", "sh_resolve", "sh_trace", "sh_reflect", "sh_mirror", "sh_glass", "sh_water"};
+    static const char *const kNamesLoop[7] = {"sh_update_wl", "sh_resolve", "sh_trace_wl", "sh_reflect_wl", "sh_mirror_wl", "sh_glass_wl", "sh_water_wl"};
+    // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) THE FIXED SET or THE LIVE SET: one of them a start, chosen here, before any
+    // pipeline is made (the start's list behind the loading bar makes the pipelines of what is taken here, and of nothing else)
+    // (the mirror program stays the live one: no test place draws a mirror, so its fixed version was never pictured or measured)
+    static const char *const kNamesFixed[7] = {"sh_update", "sh_resolve", "sh_trace_fx", "sh_reflect_fx", "sh_mirror", "sh_glass_fx", "sh_water_fx"};
+    const auto take = [](const char *const *names) {
+      int found = 0;
+      uint64_t bytes = 0;
+      for (uint32_t i = 0; i < 7; ++i)
       {
-        if (std::strcmp(op.name, kNames[i]) == 0)
+        for (const offline::OfflineProgram &op : offline::kOfflinePrograms)
         {
-          (i < 2 ? g.ps[uint32_t(Pass::kShUpdate) + i] : g.sh_ps[i - 2]).assign(op.dxil, op.dxil + op.size);
-          ++s_found;
+          if (std::strcmp(op.name, names[i]) == 0)
+          {
+            (i < 2 ? g.ps[uint32_t(Pass::kShUpdate) + i] : g.sh_ps[i - 2]).assign(op.dxil, op.dxil + op.size);
+            bytes += i >= 2 ? op.size : 0;
+            ++found;
+          }
         }
       }
+      REXLOG_INFO("pdz_pt_fixed_switches: the five large programs taken: {} {} {} {} {} ({} KB of DXIL)", names[2], names[3], names[4], names[5], names[6], bytes >> 10);
+      return found;
+    };
+    const bool fixed = WallOnce() && FixedSet();
+    s_found = take(!WallOnce() ? kNamesLoop : fixed ? kNamesFixed : kNamesOnce);
+    if (fixed && s_found != 7)
+    {
+      REXLOG_INFO("pdz_pt_fixed_switches: THE LIVE SET after all: this build carries {} of the fixed set's 7 programs", s_found);
+      s_found = take(kNamesOnce);
+    }
+    else if (fixed)
+    {
+      g_fixed_in_use.store(true, std::memory_order_relaxed);
+      REXLOG_INFO("pdz_pt_fixed_switches: THE FIXED SET is drawn this start (trace, reflections, glass, water; the mirror program stays "
+                  "live): {} switches are built into the programs and do nothing in F4 (F4 lists them under 'show old'); to judge "
+                  "one, start with pdz_pt_fixed_switches_Fri01Jan=false",
+                  uint32_t(std::size(fixedsw::kBuiltIn)));
     }
 #endif
     return uint32_t(s_found);
@@ -4039,7 +4456,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
     if (!g.nee_tried)
     {
       g.nee_tried = true;
-      const std::string common = std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + kPtCommon + PfText();
+      const std::string common = std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + PtCommonText() + PfText();
       g.nee_ok = CompileDxil(common + kPfNeeUpdate, g.ps[uint32_t(Pass::kPfNeeUpdate)], "full path tracing: NEE cache update");
       REXLOG_INFO("pdz_pt_full: NEE cache (RTX Remix's) update pass {}", g.nee_ok ? "ready" : "FAILED (the trace goes on without the cache)");
     }
@@ -4175,6 +4592,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
             {13, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN},
             {15, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN},
             {43, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_UNKNOWN},
+            {44, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_UNKNOWN}, // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) the wall's distance, one pixel
             {24, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_UNKNOWN},
             {23, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_UNKNOWN},
             {12, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN}, // (Fri 18 Dec, item A: made at first use in the first proof run)
@@ -7455,6 +7873,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       }
     }
     g.built = true;
+    ++g.wall_builds; // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) a new scene: the wall's distance is asked again
     static uint32_t s_logged = 0;
     if (s_logged == 300)
     {
@@ -7563,6 +7982,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       return false;
     }
     std::memcpy(is.cpu, inst.data(), ib);
+    ++g.wall_builds; // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan)
     TopArgs a{is.gpu, uint32_t(inst.size()), g.tlas2};
     dev.list()->Call(DoBuildTop, &a, sizeof(a));
     // the passes' camera rows: the inset's now and last (its own last inset frame, or now)
@@ -7919,6 +8339,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       }
     }
   } // namespace
+  bool FixedSetInUse() { return g_fixed_in_use.load(std::memory_order_relaxed); } // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan)
   bool Trace(NativeDevice &dev, Pass pass, DXGI_FORMAT out_format, D3D12_CPU_DESCRIPTOR_HANDLE out, uint32_t w, uint32_t h,
              const D3D12_RECT &scissor, const float *constants, const D3D12_CPU_DESCRIPTOR_HANDLE *srvs, uint32_t srv_count)
   {
@@ -7955,7 +8376,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       if (!s_tried)
       {
         s_tried = true;
-        s_ok = CompileDxil(std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + kPtCommon + PfText() + kPfNoise, g.ps[uint32_t(Pass::kPfNoise)],
+        s_ok = CompileDxil(std::string("// pdz_dxc_profile ps_6_5\n") + kCommon + PtCommonText() + PfText() + kPfNoise, g.ps[uint32_t(Pass::kPfNoise)],
                            "full path tracing: noise measurement");
       }
       if (!s_ok)
@@ -8000,6 +8421,17 @@ float4 main(float4 pos : SV_Position) : SV_Target
     // (its pipeline is made on a worker thread: until it is there the pass is drawn by its own program, as with the switch off)
     ID3D12PipelineState *pso = sh_ps ? PsoLater(dev, uint32_t(pass), out_format, mask_format, sh_ps) : nullptr;
     sh_ps = pso ? sh_ps : 0u;
+    if (pso && sh_ps)
+    {
+      // (Thu 31 Dec night, the speed job; TESTING ONLY) a test program in place of the pass's own, once its pipeline is there
+      if (const uint32_t test_ps = TestVariant(uint32_t(pass)))
+      {
+        if (ID3D12PipelineState *test_pso = PsoLater(dev, uint32_t(pass), out_format, mask_format, test_ps))
+        {
+          pso = test_pso;
+        }
+      }
+    }
     if (!pso && ptp && pt::SharcOn() && REXCVAR_GET(pdz_pt_start_needed_only_Fri18Dec) && pt::StartBarOn() && !REXCVAR_GET(pdz_pt_no_make_in_game_Fri18Dec) &&
         (pass == Pass::kPfTrace || pass == Pass::kPfReflect || pass == Pass::kPfMirror || pass == Pass::kPfGlass || pass == Pass::kPfWater))
     {
@@ -8052,12 +8484,57 @@ float4 main(float4 pos : SV_Position) : SV_Target
       }
     }
     UploadSlice cb = dev.Upload(1024, 256);
-    Descriptor table = dev.AllocSrv(ptp ? 24 : 8); // (Wed 23 Dec: + t27, the near answer)
+    Descriptor table = dev.AllocSrv(ptp ? 25 : 8); // (Wed 23 Dec: + t27, the near answer; Fri 1 Jan 2027: + t28, the wall's distance)
     if (!cb.cpu || !table.cpu.ptr)
     {
       return false;
     }
     bool near_bound = false;
+    // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) the wall's distance for this pass: one pixel, drawn below just before the pass
+    // with the pass's own constants and tables, and read by the pass at t28 (nrw.y). Only while the rule is on (its length is not 0)
+    ID3D12PipelineState *wall_pso = nullptr;
+    if (ptp && pass != Pass::kPfWall && WallOnce() && ((pt::FriW() >> 13) & 1023u) != 0u && !g.ps[uint32_t(Pass::kPfWall)].empty())
+    {
+      if (!g.wall_tried)
+      {
+        g.wall_tried = true;
+        D3D12_RESOURCE_DESC wd{};
+        wd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        wd.Width = 1;
+        wd.Height = 1;
+        wd.DepthOrArraySize = 1;
+        wd.MipLevels = 1;
+        wd.Format = DXGI_FORMAT_R32_FLOAT;
+        wd.SampleDesc.Count = 1;
+        wd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        g.wall_res = dev.CreateTexture(wd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, "pdz_pt the wall's distance, one pixel");
+        if (g.wall_res)
+        {
+          g.wall_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+          g.wall_srv = dev.AllocStagingSrv();
+          g.wall_rtv = dev.AllocRtv();
+          if (g.wall_srv.ptr && g.wall_rtv.ptr)
+          {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.Format = DXGI_FORMAT_R32_FLOAT;
+            sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sd.Texture2D.MipLevels = 1;
+            dev.device()->CreateShaderResourceView(g.wall_res, &sd, g.wall_srv);
+            D3D12_RENDER_TARGET_VIEW_DESC rd{};
+            rd.Format = DXGI_FORMAT_R32_FLOAT;
+            rd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+            dev.device()->CreateRenderTargetView(g.wall_res, &rd, g.wall_rtv);
+          }
+        }
+        REXLOG_INFO("pdz_pt_wall_ray_once: the wall's distance is asked once before each path tracing pass (one pixel): target {}",
+                    g.wall_res && g.wall_srv.ptr && g.wall_rtv.ptr ? "made" : "NOT made (the rule of pdz_pt_own_gun_wall_cm_Thu31Dec is not used)");
+      }
+      if (g.wall_res && g.wall_srv.ptr && g.wall_rtv.ptr)
+      {
+        wall_pso = Pso(dev, uint32_t(Pass::kPfWall), DXGI_FORMAT_R32_FLOAT);
+      }
+    }
     std::memcpy(cb.cpu, constants, 256);
     std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256, g.cbx, sizeof(g.cbx)); // (day) the matrices, the static count
     std::memset(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx), 0, 768 - sizeof(g.cbx));
@@ -8076,7 +8553,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       // (Wed 23 Dec, FIXES item 1: pdz_pt_near_once_Wed23Dec) nrw.x: this pass may read the near answer (the main view, this
       // frame's, a target of the answer's own size: its pixels are the answer's pixels)
       near_bound = ptp && !g.inset_on && g.near_srv.ptr && g.near_frame == dev.frame_index() && w == g.near_w && h == g.near_h;
-      const float nrw[4] = {near_bound ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
+      const float nrw[4] = {near_bound ? 1.0f : 0.0f, wall_pso ? 1.0f : 0.0f, 0.0f, 0.0f}; // (Fri 1 Jan 2027: y, the wall's distance is at t28)
       std::memcpy(static_cast<uint8_t *>(cb.cpu) + 784, nrw, 16);
       // (Sat 26 Dec, the River rocks) rnd (byte 800) and rel (byte 816), from this pass's own camera rows and depth constant
       {
@@ -8168,7 +8645,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
     {
       float rst[4] = {};
       // (Sun 6 Dec) pdz_pt_lamp_shadows_Sun06Dec = 1; (Wed 9 Dec) pdz_pt_lantern_candle_Wed09Dec = 2 + the candle's radius / 100
-      rst[2] = pt::LanternCandleOn() ? 2.0f + std::min(pt::LanternCandleCm(), 20.0f) / 100.0f : pt::LampShadowsOn() ? 1.0f : 0.0f;
+      rst[2] = SwitchRstZ();
       const uint64_t need = std::max<uint64_t>(uint64_t(w) * h * 32, 256);
       if (reuse && g.rs_bytes < need)
       {
@@ -8203,23 +8680,27 @@ float4 main(float4 pos : SV_Position) : SV_Target
         rs_last = g.rs[1]->GetGPUVirtualAddress();
       }
       rst[3] = glow ? 1.0f : 0.0f;
-      rst[3] += 2.0f * float(pt::CausticReach()); // (Sun 13 Dec overnight, Fix 4b: pdz_pt_caustic_reach_Sun13Dec) rst.w / 2
+      rst[3] += SwitchRstW();
       std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16, rst, 16);
-      // (y: + 256 x pdz_pt_char_lamps_Tue08Dec, TRACK B: the pixels that weigh every lamp of their place)
-      const float rxo[4] = {rx_trace ? 1.0f : 0.0f, float(pt::LightCandidates() + 256 * pt::CharLamps()), pt::GlowOnePassOn() ? 1.0f : 0.0f,
-                              float((pt::FillLightsOn() ? 1u : 0u) | (pt::GlowWhereUnlitOn() ? 2u : 0u) | (pt::OneJoOn() && !g.inset_on && !pt::PlayerModelOn() ? 4u : 0u) | (pt::RrSpecAlbedoOn() ? 8u : 0u) | (pt::RrGunMotionOn() ? 16u : 0u) | (pt::RrGunOutOn() ? 32u : 0u)) + // (not an inset camera: its eye is not hers)
-                                  64.0f * float(pt::BodyReflMinCm())}; // (y, z: Sun 6 Dec, I; w: CLUB bits 1 2 4 8 16 32, + 64 x cm)
-      // (Mon 7 Dec, part 2: with pdz_pt_player_model_Mon07Dec, RTX Remix's player model rules have no distance rule: bit 4 stays off)
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16, rxo, 16);
-      const float ppx[4] = {float(pt::PathsPerPixel()), pt::GuideMipOn() ? std::exp2(fx::SceneMipBias()) : 1.0f, pt::FogOnceOn() ? 1.0f : 0.0f,
-                              pass == Pass::kPfTrace && !g.inset_on ? float(g.noise_source + (uint32_t(pt::BounceDarkExtra()) << 8)) : 0.0f}; // (Thu 10 Dec, TRACK C: + bits 8-10 the extra bounce rays where no direct light) // (Mon 7 Dec, part 4; y: the guide's texture footprint scale; w: part 6, the noise measurement's one source)
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16, ppx, 16);
-      // (Mon 7 Dec, TRACK B) x reflections as one path, y the masked water pass, z the glow objects' lights (step 4), w their
-      // areas' lists (step 5)
-      const float trb[4] = {pt::ReflOnePathOn() ? 1.0f : 0.0f, (mask_hidden ? 1.0f : 0.0f) + (pt::WaterNormalWorldOn() ? 2.0f : 0.0f) + 4.0f * float(pt::WaterFrame()) + (pt::WaterRippleRareOn() ? 16.0f : 0.0f), // (y + 2: the water normal is a world direction; + 4 x pdz_pt_water_frame_Sun13Dec)
-                            tables.gobj && tables.gobj_lights && !g.inset_on ? 1.0f + float(pt::GlowObjectsTest()) : 0.0f, // (z: 1 + the test's bits)
-                            tables.gobj && tables.gobj_areas && !g.inset_on ? 1.0f : 0.0f};
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16, trb, 16);
+      // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) the switch words rxo ppx trb nee rfl rf2 tue wed fri: SwitchWords (above)
+      {
+        SwitchIn in;
+        in.trace_pass = pass == Pass::kPfTrace;
+        in.reflect_pass = pass == Pass::kPfReflect;
+        in.mirror_round_pass = pass == Pass::kPfReflect || pass == Pass::kPfWater || pass == Pass::kPfGlass || pass == Pass::kPfMirror;
+        in.inset = g.inset_on;
+        in.rx_trace = rx_trace;
+        in.mask_hidden = mask_hidden;
+        in.gobj_lights = tables.gobj && tables.gobj_lights;
+        in.gobj_areas = tables.gobj && tables.gobj_areas;
+        in.nee_live = nee_live;
+        in.nee_clear = nee_update && g.nee_clear;
+        in.plc = g.plc != nullptr;
+        in.snow = SnowInScene() && !g.inset_on;
+        in.noise_source = g.noise_source;
+        in.nee_count = g.nee_count;
+        SwitchWords(in, static_cast<uint8_t *>(cb.cpu));
+      }
       // (Mon 7 Dec, TRACK B, step 3) shc, shp, shq: NVIDIA SHaRC's numbers (zero: no cache). The voxels' scale 50 is
       // NVIDIA's own (a voxel is 2 to 4 % of its distance to the camera); the radiance scale 5e4: the sums are whole
       // numbers, a step of 0.00002 of light; a voxel's light is averaged over 30 frames
@@ -8233,47 +8714,17 @@ float4 main(float4 pos : SV_Position) : SV_Target
                               g.sh_cam_prev[0], g.sh_cam_prev[1], g.sh_cam_prev[2], 30.0f};
         std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16, sh, 48);
       }
-      // (TRACK B: pdz_pt_nee_cache_Mon07Dec) nee: Remix's own numbers (minRange 400, resolution 8)
-      const float nee[4] = {nee_live ? 1.0f + 2.0f * float(pt::NeeCacheTest() | (nee_update && g.nee_clear ? 32u : 0u)) : 0.0f, 400.0f, 8.0f,
-                            float(g.nee_count & 0xFFFFFu)};
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48, nee, 16);
-      const float rfl[4] = {pt::ReflLobeChoiceOn() ? 1.0f : 0.0f, pt::ReflRouletteOn() ? 1.0f : 0.0f,
-                            (pt::GlassOneSampleOn() ? 1.0f : 0.0f) + (pt::GlassLobeChoiceOn() ? 2.0f : 0.0f) + (pt::GlassFresnelOn() ? 4.0f : 0.0f), float(pt::FireflyRemix() | pt::LampFittingBits())};
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16, rfl, 16);
-      const float rf2[4] = {float(pt::ReflCostTest() | (pt::FxBoxesOn() ? 16u : 0u) | ((pt::ReferenceRefl() & 7u) << 5) | ((pt::CostTest() & 63u) << 8) | (pt::EyeRayShortOn() ? 16384u : 0u) | (pt::NoiseModelsOn() ? 32768u : 0u) | (pt::ReflPartTest() << 16) | (pt::GlassFlatMirror() << 20) | (pt::SmoothNormalsOn() ? 1u << 22 : 0u) | (pt::TerminatorOn() ? 1u << 23 : 0u)), pt::SharcKeyNormalOn() ? (pt::CacheLiteOn() ? 3.0f : 1.0f) : 0.0f, (pt::ReflFxChanceOn() ? 1.0f : 0.0f) + (pt::LeafThroughOn() ? 2.0f : 0.0f) + (pt::CharCoatPhysical() ? 4.0f : 0.0f) + (pt::FrostedOn() ? 4096.0f : 0.0f) + float(pt::PolishBits()),
-                            float(pt::ReflLightRis() + 256u * pt::ReflSide() + (pt::SoftWholeOn() ? 65536u : 0u) + pt::RareRuleBits())}; // (Tue 8 Dec, TRACK B; Sat 12 Dec: + 256 x pdz_pt_refl_side)
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 16, rf2, 16);
-      // (Tue 15 Dec day) tue, after rf2 (byte 720 of 768). Today's switches go here and nowhere else
-      static_assert(256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 16 + 16 + 16 == 736, "tue sits at byte 720 of the 768-byte block (32 bytes stay free after it)");
-      const float tue[4] = {float(pt::TueBits()), pt::TueY(), pt::TueZ(), pt::TueW()};
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx) + 16 + 48 + 16 + 16 + 16 + 16 + 16 + 48 + 16 + 16 + 16, tue, 16);
-      const uint32_t wed[4] = {pt::WedX(), pt::WedY(), pt::WedZ(), pt::WedW()}; // (Wed 16 Dec day) byte 736
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 736, wed, 16);
-      // (Mon 21 Dec, snow job part 3; Wed 30 Dec, into 2.0) fri.y bit 256: the traced flakes are in this frame's scene. Their other
-      // bits are in rnd.w (bits 4-23, above): fri.y's bits 9-23 belong to the 22 and 25 Dec switches
-      const uint32_t fri[4] = {(pt::FriX() & ~(g.plc ? 0u : 1u)) | (g.plc && pass == Pass::kPfTrace && !g.inset_on ? 2u : 0u), pt::FriYPass(pass == Pass::kPfTrace) | (SnowInScene() && !g.inset_on ? 256u : 0u), pt::FriZ(),
-                               pt::FriW() & (pass == Pass::kPfReflect || pass == Pass::kPfWater || pass == Pass::kPfGlass || pass == Pass::kPfMirror ? ~0u : ~16u)}; // (Fri 18 Dec) byte 752
-      std::memcpy(static_cast<uint8_t *>(cb.cpu) + 752, fri, 16);
-      {
-        // the proof that every packed word still reads right: each is a whole number below 2^24 (a float's exact range). Logged
-        // when a word changes (a switch turned), never per frame
-        static uint32_t s_seen[4] = {~0u, ~0u, ~0u, ~0u};
-        const uint32_t now[4] = {uint32_t(rf2[0]), uint32_t(rf2[2]), uint32_t(rf2[3]), uint32_t(tue[0])};
-        if (pass == Pass::kPfReflect && std::memcmp(s_seen, now, sizeof(now)) != 0)
-        {
-          std::memcpy(s_seen, now, sizeof(now));
-          const bool exact = rf2[0] == float(now[0]) && rf2[2] == float(now[1]) && rf2[3] == float(now[2]) && tue[0] == float(now[3]) &&
-                             now[0] < 16777216u && now[1] < 16777216u && now[2] < 16777216u && now[3] < 16777216u;
-          REXLOG_INFO("pdz_pt packed words: rf2.x {:#x} rf2.z {:#x} rf2.w {:#x} tue.x {:#x} ({})", now[0], now[1], now[2], now[3],
-                      exact ? "each exact, below 2^24" : "NOT EXACT: A PACKED WORD IS OVER ITS RANGE");
-        }
-      }
     }
     if (ptp)
     {
       fx::SceneJitterUv(reinterpret_cast<float *>(static_cast<uint8_t *>(cb.cpu) + 256 + sizeof(g.cbx))); // jit
       const float lights = float(tables.light_count);
       std::memcpy(static_cast<uint8_t *>(cb.cpu) + 31 * 4, &lights, 4); // prm.w
+    }
+    // (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) the five large passes: the words just written against the table
+    if (ptp && (pass == Pass::kPfTrace || pass == Pass::kPfReflect || pass == Pass::kPfMirror || pass == Pass::kPfGlass || pass == Pass::kPfWater))
+    {
+      FixedWatch(uint32_t(pass), static_cast<const uint8_t *>(cb.cpu), sh_ps != 0u && pass != Pass::kPfMirror && g_fixed_in_use.load(std::memory_order_relaxed));
     }
     const uint32_t inc = dev.srv_descriptor_size();
     auto at = [&](uint32_t i) {
@@ -8329,6 +8780,7 @@ float4 main(float4 pos : SV_Position) : SV_Target
       // (Sat 5 Dec, evening) the second per-vertex slot
       dev.CopySrv(at(22), g.sec && g.sec_srv.ptr ? g.sec_srv : g.null_srv);
       dev.CopySrv(at(23), near_bound ? g.near_srv : g.null_srv); // (Wed 23 Dec, FIXES item 1) t27
+      dev.CopySrv(at(24), wall_pso ? g.wall_srv : g.null_srv);   // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) t28
     }
     RecList *list = dev.list();
     const D3D12_VIEWPORT vp{0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
@@ -8420,6 +8872,55 @@ float4 main(float4 pos : SV_Position) : SV_Target
       list->Call([](ID3D12GraphicsCommandList *l, const void *data) {
         l->SetGraphicsRootUnorderedAccessView(20, *static_cast<const D3D12_GPU_VIRTUAL_ADDRESS *>(data));
       }, &plc_va, sizeof(plc_va));
+    }
+    bool wall_draw = false;
+    if (wall_pso)
+    {
+      // (the answer of the last one-pixel draw stands while everything its ray reads is the same: the frame, the ray structure and
+      // its build, the material table, the hemisphere's axis and the rule's length. 60 water draws a frame share one answer)
+      decltype(g.wall_key) key;
+      key.frame = dev.frame_index();
+      key.tlas = (g.inset_on && g.tlas2 ? g.tlas2 : g.tlas)->GetGPUVirtualAddress();
+      key.mats = uint64_t(tables.materials.ptr);
+      key.builds = g.wall_builds;
+      key.cm = (pt::FriW() >> 13) & 1023u;
+      key.keys = uint32_t(g.all_keys.size());
+      std::memcpy(key.up, constants + 16, 12); // (c[4], `up`, as the pass's programs read it)
+      wall_draw = !(key == g.wall_key);
+      g.wall_key = key;
+      ++(wall_draw ? g.wall_draws : g.wall_kept);
+      if (g.wall_draws + g.wall_kept >= 20000)
+      {
+        static uint32_t s_said = 0; // (three lines a session: the log is not for this)
+        if (++s_said <= 3)
+        {
+          REXLOG_INFO("pdz_pt_wall_ray_once: the last {} path tracing draws: the wall's distance asked {} times, kept from the draw before {} times ({} of 3 such lines)",
+                      g.wall_draws + g.wall_kept, g.wall_draws, g.wall_kept, s_said);
+        }
+        g.wall_draws = g.wall_kept = 0;
+      }
+    }
+    if (wall_draw)
+    {
+      // (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) the one-pixel draw: everything the pass reads is bound by now (its constants,
+      // its tables, the ray structure), so the ray is the pass's own; then the pixel is turned to reading for the pass itself
+      if (g.wall_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
+      {
+        const D3D12_RESOURCE_BARRIER to_target = Tr(g.wall_res, g.wall_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        list->ResourceBarrier(1, &to_target);
+      }
+      const D3D12_VIEWPORT wall_vp{0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
+      const D3D12_RECT wall_rect{0, 0, 1, 1};
+      list->SetPipelineState(wall_pso);
+      list->OMSetRenderTargets(1, &g.wall_rtv, FALSE, nullptr);
+      list->RSSetViewports(1, &wall_vp);
+      list->RSSetScissorRects(1, &wall_rect);
+      list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      list->DrawInstanced(3, 1, 0, 0);
+      const D3D12_RESOURCE_BARRIER to_read = Tr(g.wall_res, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &to_read);
+      g.wall_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+      list->SetPipelineState(pso);
     }
     if (pass == Pass::kPfGuide)
     {

@@ -368,6 +368,21 @@ if(WIN32 AND PDZ_SHARC_SDK AND EXISTS "${PDZ_SHARC_SDK}/include/SharcCommon.h")
     list(APPEND _pdz_programs "sh_update=${_pdz_sh}:main_update:ps_6_6#SHARC_UPDATE=1,SHARC_ENABLE_CACHE_RESAMPLING=0,${_pdz_sh_opt}" "sh_resolve=${_pdz_sh}:main_resolve:ps_6_6#${_pdz_sh_opt}"
         "sh_trace=@kPfTrace:main:ps_6_6#${_pdz_sh_opt}" "sh_reflect=@kPfReflect:main:ps_6_6#${_pdz_sh_opt}" "sh_mirror=@kPfMirror:main:ps_6_6#${_pdz_sh_opt}"
         "sh_glass=@kPfGlass:main:ps_6_6#${_pdz_sh_opt}" "sh_water=@kPfWater:main:ps_6_6#${_pdz_sh_opt}")
+    # (Fri 1 Jan 2027, pdz_pt_wall_ray_once_Fri01Jan) the same six with 2.0.2's text (the wall ray inside the rays' loops): drawn
+    # only with that switch off, to compare
+    set(_pdz_sh_wl "PDZ_WALL_RAY_IN_LOOP=1,${_pdz_sh_opt}")
+    list(APPEND _pdz_programs "sh_update_wl=${_pdz_sh}:main_update:ps_6_6#SHARC_UPDATE=1,SHARC_ENABLE_CACHE_RESAMPLING=0,${_pdz_sh_wl}"
+        "sh_trace_wl=@kPfTrace:main:ps_6_6#${_pdz_sh_wl}" "sh_reflect_wl=@kPfReflect:main:ps_6_6#${_pdz_sh_wl}" "sh_mirror_wl=@kPfMirror:main:ps_6_6#${_pdz_sh_wl}"
+        "sh_glass_wl=@kPfGlass:main:ps_6_6#${_pdz_sh_wl}" "sh_water_wl=@kPfWater:main:ps_6_6#${_pdz_sh_wl}")
+    # (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) four of the five large ones once more as THE FIXED SET (the mirror program
+    # is not: no test place draws a mirror, so a fixed one could not be pictured or measured): the switch words of the one
+    # table (native_pt_fixed_switches_Fri01Jan.h) written in as numbers by offline/pt_fixed_switches_Fri01Jan.py. The live five
+    # above stay: a start draws one set or the other
+    set(_pdz_sh_fx "PDZ_FIXED_SWITCHES=1,${_pdz_sh_opt}")
+    list(APPEND _pdz_programs "sh_trace_fx=@kPfTrace:main:ps_6_6#${_pdz_sh_fx}" "sh_reflect_fx=@kPfReflect:main:ps_6_6#${_pdz_sh_fx}"
+        "sh_glass_fx=@kPfGlass:main:ps_6_6#${_pdz_sh_fx}" "sh_water_fx=@kPfWater:main:ps_6_6#${_pdz_sh_fx}")
+    list(APPEND _pdz_off_deps "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/native_pt_fixed_switches_Fri01Jan.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/pt_fixed_switches_Fri01Jan.py")
     list(APPEND _pdz_off_includes "${PDZ_SHARC_SDK}/include")
     list(APPEND _pdz_off_deps "${_pdz_sh}" "${CMAKE_CURRENT_SOURCE_DIR}/src/mod/render/native/offline/sharc_glue_Mon07Dec.hlsli")
     # (Fri 11 Dec, p43) only the file that reads it: a definition on the whole target recompiles every file when the SDK is

@@ -51,7 +51,15 @@ def main():
             if not prefix:
                 sys.exit('pt_dxil: %s needs --strings' % name)
             whole = os.path.join(tmp, name + '.hlsl')
-            open(whole, 'w', encoding='utf-8', newline='\n').write(prefix[:-len('\n#line 1\n')] + ''.join(text[k] for k in path[1:].split('+')))
+            whole_text = prefix[:-len('\n#line 1\n')] + ''.join(text[k] for k in path[1:].split('+'))
+            if 'PDZ_FIXED_SWITCHES=1' in opts.split(','):
+                # (Fri 1 Jan 2027, pdz_pt_fixed_switches_Fri01Jan) the fixed set: the switch words of the one table as numbers
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import pt_fixed_switches_Fri01Jan as fixed_switches
+                fixed_table = os.path.join(native, 'native_pt_fixed_switches_Fri01Jan.h')
+                # (a pass may keep some words live: the table's second part, by the program's name sh_<pass>_fx)
+                whole_text = fixed_switches.apply(whole_text, fixed_switches.read_table(fixed_table), fixed_switches.read_live(fixed_table).get(name.split('_')[1], ()))
+            open(whole, 'w', encoding='utf-8', newline='\n').write(whole_text)
             includes_here = includes
             path = whole
         elif prefix:
